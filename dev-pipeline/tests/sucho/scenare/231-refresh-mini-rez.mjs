@@ -1,5 +1,6 @@
 // 231 · stavba a PRD · 1.11.0 (spec H7; řez 23: čtvrtá kontrola nad nezměněným stromem, $3,57, 13 min): u prd_lehke s prázdným prd_stale se refresh nekoná
-// a zapracovaný nález jde implementátorovi jako hypotéza. Se zestárlým PRD nebo u běžného řezu refresh zůstává.
+// a zapracovaný nález jde implementátorovi jako hypotéza. Se zestárlým PRD nebo u běžného řezu refresh zůstává. Od 1.13.0 dostává prd_lehke
+// i řez lehké cesty běhu: zadání implementace i log proto mluví o lehkém PRD (mini-řez nebo řez lehké cesty běhu), ne jen o mini-řezu.
 import { argsStavby, argsPrd, kontrola } from '../stuby.mjs'
 import { spust } from '../harness.mjs'
 
@@ -14,8 +15,9 @@ export default {
     const k = kontrola(volani)
     k.navrat(v, { ok: true, vysledek: 'hotovo' })
     k.nic(/^prd-refresh/, 'refresh mini-řezu')
-    k.obsahuje(k.jeden('implement:řez 05:1'), 'Tyto nálezy zapracoval blok PRD bez další kontroly a refresh se u mini-řezu nekoná; ověř, že zapracování platí: N1', 'hypotéza pro implementaci')
-    k.ok(logy.some(l => /refresh PRD se u mini-řezu nekoná/.test(l)), 'log')
+    k.obsahuje(k.jeden('implement:řez 05:1'), 'Tyto nálezy zapracoval blok PRD bez další kontroly a refresh se u lehkého PRD (mini-řez nebo řez lehké cesty běhu) nekoná; ověř, že zapracování platí: N1', 'hypotéza pro implementaci')
+    k.neobsahuje(k.jeden('implement:řez 05:1'), 'u mini-řezu nekoná', 'zadání, které tvrdí, že agent staví mini-řez')
+    k.ok(logy.some(l => l.includes('refresh PRD se u lehkého PRD nekoná (mini-řez nebo řez lehké cesty běhu; strom se od bloku PRD nezměnil)')), `log: ${logy.filter(l => /refresh PRD/.test(l)).join(' | ')}`)
     const stale = await spust({ blok: 'blok-stavby', args: argsStavby({ prd_lehke: true, hypotezy: HYP, prd_stale: ['řez 03'] }), odpoved: () => null })
     k.ok(stale.volani.some(x => x.label === 'prd-refresh:řez 05'), 'zestárlé PRD refresh má')
     const bezny = await spust({ blok: 'blok-stavby', args: argsStavby({ hypotezy: HYP }), odpoved: () => null })

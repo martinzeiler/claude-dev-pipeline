@@ -2,14 +2,26 @@
 """Přehled docs/follow-ups.md podle osudu a oblasti, aby nikdo nemusel číst celý soubor.
 
 Použití:
-  follow-ups.py <cwd> [--osud <osud>] [--oblast <text>] [--rez <NN|kolecko>] [--text <text>] [--json] [--soubor <cesta>]
+  follow-ups.py <cwd> [--osud <osud>] [--oblast <text>] [--rez <NN|kolecko>] [--text <text>] [--od-commitu <hash> | --beh] [--json] [--soubor <cesta>]
 
 Bez voleb: počty osud × oblast a seznam položek [rozhodnutí] (ty jediné potřebují majitele).
   --osud oprava      položky daného osudu seskupené podle oblasti a cesty (adresář první cesty v textu)
   --oblast <text>    jen oblasti, které text obsahují (bez ohledu na velikost písmen)
   --rez 5 | 05 | kolecko   jen položky daného řezu (ze značky, jinak z nadpisu sekce)
   --text <text>      jen položky, jejichž text za značkami řetězec obsahuje (bez ohledu na velikost písmen)
-  --json             strojový výstup pro agenty: {soubor, otevrene, uzavrene, pocty, polozky[]}
+  --od-commitu <hash>  jen položky vzniklé od commitu (start_commit běhu z docs/.orchestrator-run): položka, kterou verze
+                     souboru v commitu (git show <hash>:docs/follow-ups.md) mezi otevřenými položkami neměla. Porovnává
+                     se celý text položky za značkami (i pokračovací řádky), ne čísla řádků: po sjednocení mezer a odrážky
+                     a s archivními cestami docs/archive/<slug>/(e2e|prd)/… zpět v živém tvaru docs/(e2e|prd)/… (odkazy
+                     přepisuje setup při archivaci; vzor nese scripts/odkazy-archivu.py). Stará položka, které archivace
+                     přepsala odkaz, kterou formátovač přeformátoval, kterou někdo přesunul nebo jí dopsal osud, nová není;
+                     stejný text dvakrát je nový jen tolikrát, kolikrát přibyl. Necommitnuté položky jsou nové a soubor,
+                     který commit ještě neměl, je nový celý. Jde kombinovat s ostatními filtry. Číslo řezu se mezi vizemi
+                     opakuje, commit ne. Neexistující hash nebo projekt bez gitu je kód 2.
+  --beh              totéž co --od-commitu <start_commit z <cwd>/docs/.orchestrator-run>: položky vzniklé v běžícím běhu
+                     (orchestrátor marker nečte, hash za něj vezme skript). Bez markeru nebo bez start_commit v něm kód 2;
+                     spolu s --od-commitu je to chyba argumentů (kód 2).
+  --json             strojový výstup pro agenty: {soubor, otevrene, uzavrene, pocty, polozky[]} (s --od-commitu a --beh i od_commitu)
   --soubor <cesta>   jiný soubor než <cwd>/docs/follow-ups.md
 
 Tvar položky (TVAR-DOKUMENTU, sekce Follow-ups): „- [řez NN · <oblast>] [<osud>] text“, kolečko „[kolečko · <oblast>]“;
@@ -18,10 +30,13 @@ osud je rozhodnutí | oprava | nápad | obsah a smí stát i jako první značka
 uzavřená položka a do přehledu nejde. Odsazené řádky pod odrážkou patří k ní. Nadpisy „## Řez NN …“ dávají řez položkám
 bez značky řezu.
 """
+import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
+from collections import Counter
 
 OSUDY = ("rozhodnutí", "oprava", "nápad", "obsah")
 OSUD_ALIAS = {"rozhodnuti": "rozhodnutí", "rozhodnutí": "rozhodnutí", "oprava": "oprava", "napad": "nápad", "nápad": "nápad",
@@ -127,6 +142,84 @@ def polozky(text):
     return out, uzavrene
 
 
+class ChybaGitu(Exception):
+    pass
+
+
+def text_v_commitu(cwd, soubor, commit):
+    """Obsah souboru v commitu (git show <commit>:<soubor>); None = soubor commit ještě neměl. ChybaGitu, když cwd není
+    repozitář, commit neexistuje nebo git selže."""
+    def git(*args, v=cwd):
+        try:
+            return subprocess.run(["git", "-C", v, "-c", "core.quotepath=off", *args], capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise ChybaGitu(f"git nejde spustit ({e})")
+    if git("rev-parse", "--git-dir").returncode != 0:
+        raise ChybaGitu(f"{cwd} není git repozitář; položky běhu se určují proti verzi souboru v commitu")
+    if git("rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}").returncode != 0:
+        raise ChybaGitu(f"commit {commit} v repozitáři {cwd} neexistuje (čeká se start_commit z docs/.orchestrator-run)")
+    koren = git("rev-parse", "--show-toplevel").stdout.decode("utf-8", "replace").strip()
+    rel = os.path.relpath(os.path.realpath(soubor), os.path.realpath(koren)) if koren else ""
+    if not rel or rel.startswith(".."):
+        raise ChybaGitu(f"{soubor} leží mimo repozitář {koren or cwd}")
+    rel = rel.replace(os.sep, "/")
+    # cesta od kořene repozitáře: projekt smí být jeho podadresář, proto git od kořene
+    if git("cat-file", "-e", f"{commit}:{rel}", v=koren).returncode != 0:
+        return None
+    d = git("show", f"{commit}:{rel}", v=koren)
+    if d.returncode != 0:
+        raise ChybaGitu(f"git show {commit}:{rel} selhal: {d.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    return d.stdout.decode("utf-8", "replace")
+
+
+def ziva_cesta():
+    """Funkce ziva_cesta ze scripts/odkazy-archivu.py: archivní cesty v textu zpět v živém tvaru (opak přepisu setupu)."""
+    cesta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "odkazy-archivu.py")
+    try:
+        spec = importlib.util.spec_from_file_location("odkazy_archivu_pro_follow_ups", cesta)
+        modul = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modul)
+        return modul.ziva_cesta
+    except Exception as e:
+        raise ChybaGitu(f"scripts/odkazy-archivu.py nejde načíst ({e}); bez vzoru archivních cest nejde poznat staré položky")
+
+
+def vznikle_od(items, stary_text):
+    """Položky, které verze souboru v commitu mezi otevřenými neměla. Klíč je celý text položky za značkami po sjednocení
+    mezer (odrážku, odsazení a zalomení sjednotil už rozbor) a s archivními cestami v živém tvaru: stará položka přepsaná
+    archivací, přeformátovaná, přesunutá nebo s dopsaným osudem tak nová není. Stejný text se páruje po kusech."""
+    ziva = ziva_cesta()
+
+    def klic(it):
+        return " ".join(ziva(it["text"]).split())
+    zbyva = Counter(klic(it) for it in polozky(stary_text)[0])
+    nove = []
+    for it in items:
+        k = klic(it)
+        if zbyva[k] > 0:
+            zbyva[k] -= 1
+        else:
+            nove.append(it)
+    return nove
+
+
+def start_commit_behu(cwd):
+    """start_commit z docs/.orchestrator-run (píše ho orchestrate-setup.sh); ChybaGitu s tím, co chybí."""
+    marker = os.path.join(cwd, "docs", ".orchestrator-run")
+    try:
+        with open(marker, encoding="utf-8") as f:
+            m = json.load(f)
+    except OSError:
+        raise ChybaGitu("chybí docs/.orchestrator-run (běh neběží nebo je uklizený); hash dej přes --od-commitu <hash>")
+    except ValueError:
+        raise ChybaGitu("docs/.orchestrator-run není čitelný JSON; hash dej přes --od-commitu <hash>")
+    sc = str(m.get("start_commit") or "").strip() if isinstance(m, dict) else ""
+    if not sc:
+        raise ChybaGitu("docs/.orchestrator-run nenese start_commit (běh založil starší setup); "
+                        "hash dej přes --od-commitu <hash>")
+    return sc
+
+
 def pocty(items):
     p = {}
     for it in items:
@@ -157,19 +250,23 @@ def main(argv):
         print(__doc__.strip())
         return 0
     cwd = os.path.abspath(argv[0])
-    opt = {"osud": None, "oblast": None, "rez": None, "text": None, "json": False, "soubor": None}
+    opt = {"osud": None, "oblast": None, "rez": None, "text": None, "json": False, "soubor": None, "od-commitu": None,
+           "beh": False}
     i = 1
     while i < len(argv):
         a = argv[i]
-        if a == "--json":
-            opt["json"] = True
-        elif a in ("--osud", "--oblast", "--rez", "--text", "--soubor") and i + 1 < len(argv):
+        if a in ("--json", "--beh"):
+            opt[a[2:]] = True
+        elif a in ("--osud", "--oblast", "--rez", "--text", "--soubor", "--od-commitu") and i + 1 < len(argv):
             opt[a[2:]] = argv[i + 1]
             i += 1
         else:
             print(f"follow-ups: neznámý nebo neúplný argument {a}", file=sys.stderr)
             return 2
         i += 1
+    if opt["beh"] and opt["od-commitu"] is not None:
+        print("follow-ups: --beh a --od-commitu nejdou dohromady (--beh bere hash z docs/.orchestrator-run)", file=sys.stderr)
+        return 2
     soubor = opt["soubor"] or os.path.join(cwd, "docs", "follow-ups.md")
     try:
         with open(soubor, encoding="utf-8") as f:
@@ -178,6 +275,20 @@ def main(argv):
         print(f"follow-ups: {soubor} nejde přečíst ({e})", file=sys.stderr)
         return 2
     items, uzavrene = polozky(text)
+    od_commitu = (opt["od-commitu"] or "").strip()
+    if opt["od-commitu"] is not None or opt["beh"]:
+        volba = "--beh" if opt["beh"] else "--od-commitu"
+        try:
+            if opt["beh"]:
+                od_commitu = start_commit_behu(cwd)
+            elif not od_commitu:
+                raise ChybaGitu("chybí hash commitu")
+            stary_text = text_v_commitu(cwd, soubor, od_commitu)
+            if stary_text is not None:
+                items = vznikle_od(items, stary_text)
+        except ChybaGitu as e:
+            print(f"follow-ups: {volba}: {e}", file=sys.stderr)
+            return 2
     if opt["osud"]:
         chci = OSUD_ALIAS.get(opt["osud"].strip().lower(), opt["osud"].strip().lower())
         if chci not in OSUDY and chci != BEZ_OSUDU:
@@ -197,11 +308,14 @@ def main(argv):
     rel = os.path.relpath(soubor, cwd) if soubor.startswith(cwd) else soubor
 
     if opt["json"]:
-        print(json.dumps({"soubor": rel, "otevrene": len(items), "uzavrene": uzavrene, "pocty": p, "polozky": items},
-                         ensure_ascii=False, indent=1))
+        out = {"soubor": rel, "otevrene": len(items), "uzavrene": uzavrene, "pocty": p, "polozky": items}
+        if od_commitu:
+            out["od_commitu"] = od_commitu
+        print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
 
-    print(f"follow-ups: {len(items)} otevřených položek, {uzavrene} uzavřených ({rel})")
+    print(f"follow-ups: {len(items)} otevřených položek, {uzavrene} uzavřených ({rel})"
+          + (f"; jen položky přidané od commitu {od_commitu[:12]}" if od_commitu else ""))
     if not items:
         return 0
     if opt["osud"]:

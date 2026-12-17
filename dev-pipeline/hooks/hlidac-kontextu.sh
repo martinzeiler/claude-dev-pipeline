@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # dev-pipeline hlídač kontextu subagentů běhu (PreToolUse i PostToolUse, matcher *).
 #
-# Aktivní JEN pro subagenta (vstup s agent_id) session, jejíž session_id nese docs/.orchestrator-run; jinak exit 0 bez výstupu.
+# Aktivní JEN pro subagenta (vstup s agent_id) session, jejíž session_id nese docs/.orchestrator-run, nebo některé
+# z předchozích session běhu (historie_session markeru: agent rozběhnutý před převzetím po /login); jinak exit 0 bez výstupu.
 # Kontext agenta měří z jeho transkriptu (usage poslední odpovědi) a vývoj zapisuje do docs/.kontext.jsonl (čte co-dela.sh).
 # Nad měkkým prahem vrací po každém nástroji výzvu PŘEDÁVKA, nad tvrdým zamítne vše kromě zápisu předávky a strukturovaného
 # návratu; blok pak pustí nástupce se stejným zadáním (runSePredavkou). Proč: nad ~300 k agenti pracují hůř a compact
@@ -34,7 +35,7 @@ marker="$proj/docs/.orchestrator-run"
 # Jedno volání jq: pole vstupu, session z markeru, jestli Bash sahá na soubor předávky, příkaz (nové řádky jako \x1e),
 # offset a limit Read a délka obsahu odpovědi nástroje (PostToolUse; obrázek a chybová odpověď bez obsahu = 0).
 IFS=$'\037' read -r ev sid msid aid typ tool fp bash_predavka cmd off lim resp_len <<EOF
-$(printf '%s' "$input" | jq -r --slurpfile m "$marker" '. as $i | [$i.hook_event_name, $i.session_id, ($m[0].session_id? // ""), $i.agent_id, $i.agent_type, $i.tool_name, ($i.tool_input.file_path? // ""), (($i.tool_input.command? // "") | tostring | contains("predavka-" + ($i.agent_id // "") + ".md")), (($i.tool_input.command? // "") | tostring | gsub("\n"; "\u001e")), ($i.tool_input.offset? // ""), ($i.tool_input.limit? // ""), (($i.tool_response? // "") | if type == "object" then ((.file.content? // .stdout? // "") | tostring) else "" end | length)] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)
+$(printf '%s' "$input" | jq -r --slurpfile m "$marker" '. as $i | [$i.hook_event_name, $i.session_id, (($m[0] // {}) as $mm | ($i.session_id // "") as $s | if ($i.agent_id // "") != "" and $s != "" and (((($mm.historie_session // []) | map(.id)) + [$mm.predchozi_session // empty]) | index($s)) != null then $s else ($mm.session_id? // "") end), $i.agent_id, $i.agent_type, $i.tool_name, ($i.tool_input.file_path? // ""), (($i.tool_input.command? // "") | tostring | contains("predavka-" + ($i.agent_id // "") + ".md")), (($i.tool_input.command? // "") | tostring | gsub("\n"; "\u001e")), ($i.tool_input.offset? // ""), ($i.tool_input.limit? // ""), (($i.tool_response? // "") | if type == "object" then ((.file.content? // .stdout? // "") | tostring) else "" end | length)] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)
 EOF
 [ -n "${aid:-}" ] && [ -n "${sid:-}" ] && [ "$sid" = "${msid:-}" ] || exit 0
 

@@ -3,9 +3,9 @@ export const meta = {
   description: 'dev-pipeline blok PRD jednoho řezu: architekt napíše PRD a E2E scénáře (velký řez jako kostru s Kontraktem a Částmi, PRD částí píšou autoři souběžně), kontrola proti kódu a prostředí, zapracování nálezů, delta jen nad blokujícími; režim zapracovani zapracuje nálezy orchestrátora.',
   whenToUse: 'Spouští orchestrátor /dev-pipeline:orchestrate před blokem stavby každého řezu s args {cwd, plugin_root, rez, args_file}; celé args, režim zapracovani a pokračování od_faze autori popisuje KONTRAKT.md pluginu. Bez args nic nedělá.',
   phases: [
-    { title: 'PRD', detail: 'PRD architekt píše PRD a E2E scénáře; velký řez rozdělí na části (kostra s Kontraktem a tabulkou Částí), malý řez píše celý' },
+    { title: 'PRD', detail: 'PRD architekt píše PRD a E2E scénáře; velký řez rozdělí na části (kostra s Kontraktem a tabulkou Částí), malý řez píše celý; vrací i migraci, bezpečnostní dosah a soubory řezu' },
     { title: 'Autoři částí', detail: 'jen u řezu s částmi: autor každé části souběžně píše PRD své části ověřené proti kódu své oblasti' },
-    { title: 'Kontrola', detail: 'prd-check kolo 1 kostry (u malého řezu celého PRD) a souběžně každé části, plné reporty do souborů; bez jediné kontroly blok končí ok: false s fází kontrola, při limitu účtu s fází agenti' },
+    { title: 'Kontrola', detail: 'prd-check kolo 1 kostry (u malého řezu celého PRD) a souběžně každé části, plné reporty do souborů; bez jediné kontroly blok končí ok: false s fází kontrola, při limitu účtu nebo session cizího účtu s fází agenti' },
     { title: 'Zapracování', detail: 'nejdřív kostra (nálezy, požadavky částí na Kontrakt), pak souběžně části; vrací změněná místa' },
     { title: 'Delta kontrola', detail: 'prd-check jen nad změněnými místy, po dokumentech s aspoň dvěma blokujícími nálezy kola 1; u lehkého profilu a lehkého PRD mini-řezu nikdy' },
     { title: 'Zbylé blokující', detail: 'jen když delta nechá blokující nálezy: jedno zapracování bez další kontroly, přeměří ho refresh ve stavbě' },
@@ -45,8 +45,8 @@ const spory = `${cwd}/docs/vize-spory.md`
 const appPristup = a.app_pristup ? S(a.app_pristup) : ''
 // Lehký profil (řádek plánu `profil: lehký`, nebo úsudek orchestrátora u řezu bez runtime dopadu): bez delta kontroly.
 const profil = a.profil === 'lehky' ? 'lehky' : 'plny'
-// Lehké PRD mini-řezu finální fáze (z validátoru): bez delta kontroly, zbytek jako plný profil (thermo a review stavby zůstávají).
-// Mini-řez 11 běhu web-rijen čekal na PRD 49 min na kritické cestě.
+// Lehké PRD (prd_lehke): bez delta kontroly, zbytek jako plný profil (thermo a review stavby zůstávají). Dostává ho mini-řez finální
+// fáze (z validátoru; mini-řez 11 běhu web-rijen čekal na PRD 49 min na kritické cestě) a od 1.13.0 i řez lehké cesty běhu (spec A3).
 const prdLehke = a.prd_lehke === true
 // PRD závislého řezu souběžně se stavbou jeho závislosti: PRD stavěného řezu je kontrakt, rozhraní z něj jsou předpoklady.
 const kontraktPrd = a.kontrakt_prd ? S(a.kontrakt_prd) : ''
@@ -113,16 +113,32 @@ const poChybe = 'Předchozí běh tohoto zadání skončil bez výsledku a praco
 // ok: true bez kontroly, což vypadalo jako schválitelné PRD). Sonda běží vždy za třetím voláním téhož labelu a nikdy po úspěšném volání;
 // výjimka s textem limitu nastaví příznak rovnou.
 const LIMIT_UCTU = /usage limit|hit your .{0,40}limit|too far out to wait/i
+// Session patří jinému účtu (1.13.0, spec E7, jako ve stavbě): runtime po přepnutí účtu odmítne agenta spustit s tímto textem. Blok čeká 60 s
+// a zkouší totéž zadání znovu, nejvýš třikrát, pak platí agentiDole jako u limitu účtu; dřív to bral jako agenta bez výsledku a kde výsledek
+// není povinný (kontrola jedné části), šel dál bez něj. Tato opakování se do tří běžných volání nepočítají a zadání při nich větu o rozdělané
+// práci nenese.
+const JINY_UCET = /belongs to another account/i
+const JINY_UCET_OPAKOVANI = 3
 let agentiDole = ''
 async function run(prompt, opts) {
   const label = opts.label || 'agent'
   if (agentiDole) return null
+  let jinyUcet = 0
   for (let i = 0; i <= 2; i++) {
     let r = null
     try { r = await agent(i >= 1 ? `${prompt}\n\n${poChybe}` : prompt, opts) } catch (e) {
       const chyba = String(e && e.message || e)
       log(`${label}: spuštění selhalo (${chyba.slice(0, 120)})`)
       if (LIMIT_UCTU.test(chyba)) { agentiDole = `${label}: ${chyba.slice(0, 300)}`; log(`${label}: limit účtu, agenti neběží; blok nic dalšího nespouští`); return null }
+      if (JINY_UCET.test(chyba)) {
+        if (agentiDole) return null
+        if (jinyUcet >= JINY_UCET_OPAKOVANI) { agentiDole = `${label}: ${chyba.slice(0, 300)}`; log(`${label}: session patří jinému účtu i po ${JINY_UCET_OPAKOVANI} opakováních, agenti neběží; blok nic dalšího nespouští`); return null }
+        jinyUcet++
+        log(`${label}: session patří jinému účtu, opakuji za 60 s (${jinyUcet}/${JINY_UCET_OPAKOVANI})`)
+        await cekej(60000)
+        i--
+        continue
+      }
     }
     if (r) return r
     if (agentiDole) return null
@@ -321,7 +337,9 @@ const predavka = str(`jen absolutní cesta k TVÉ předávce (${cwd}/docs/review
 const ODMITNUTE = { type: 'array', items: { type: 'object', required: ['id', 'duvod'], properties: { id: { type: 'string' }, duvod: { type: 'string' } } }, description: 'jen při zapracování: nálezy, které jsi po ověření proti kódu nezapracoval, s důvodem' }
 const PRD_SCHEMA = {
   type: 'object',
-  required: ['prd_path', 'e2e_path', 'cil', 'kriteria', 'souhrn', 'lesen', 'zapis_do_ziveho', 'runtime_dopad', 'odhad_radku', 'casti', 'cekani'],
+  // migrace a bezpecnostni_dosah jsou povinné (1.13.0, spec A2 a A6): podle nich se měří cesta běhu a bezpečnostní čtení lehkého finále,
+  // chybějící odpověď by vypadala jako „bez migrace“ a „bez dosahu“. Popisy polí jsou jediné zadání, které k nim agent dostane.
+  required: ['prd_path', 'e2e_path', 'cil', 'kriteria', 'souhrn', 'lesen', 'zapis_do_ziveho', 'runtime_dopad', 'odhad_radku', 'casti', 'cekani', 'migrace', 'bezpecnostni_dosah'],
   properties: {
     prd_path: str('absolutní cesta k docs/prd/rez-NN-<slug>.md (u řezu s částmi kostra)'),
     e2e_path: str('absolutní cesta k docs/e2e/rez-NN.md'),
@@ -334,6 +352,9 @@ const PRD_SCHEMA = {
     // Povolení se cituje účelem a hranicemi, ne výčtem operací a mezí (1.12.0, spec A4, A6).
     zapis_popis: str('do jakého systému a pod jakým účtem řez zapisuje, k jakému účelu a v jakých hranicích, a které Povolení z vize to dovoluje (citace doslova); počet zápisů neuváděj'),
     runtime_dopad: { type: 'boolean', description: 'false = řez bez runtime dopadu (jen testy, tooling, dokumentace)' },
+    migrace: { type: 'boolean', description: 'true = řez přidává nebo mění migraci databáze (schéma nebo data); false = bez migrace' },
+    bezpecnostni_dosah: { type: 'object', required: ['ano'], properties: { ano: { type: 'boolean', description: 'true = změna řezu sáhne na přihlášení, oprávnění nebo vstupy od návštěvníka' }, duvod: str('jednou větou: čeho se změna dotkne, nebo proč se těch ploch nedotkne') }, description: 'bezpečnostní dosah řezu podle toho, co PRD mění' },
+    soubory: arr('jen u řezu bez částí (casti prázdné): soubory, které řez mění nebo zakládá, cesty od kořene projektu; u řezu s částmi nech prázdné, soubory nesou části'),
     nove_ui_plochy: arr('UI plochy, které PRD zavádí a vize je v seznamu UI ploch nejmenuje (prázdné = žádné)'),
     pokryte_body_vize: arr('čísla Cílů a požadavků vize, které řez plní (C1, F3, …)'),
     odchylky_od_planu: str('v čem se PRD liší od řádku plánu a proč; prázdné = bez odchylky'),
@@ -582,6 +603,12 @@ const navratStupen = ({ fin, fix = null, faze = '', kontrola = null, hypotezy = 
     ? [...cekaniVse.slice(0, L.pocet), { kriterium: `… a ${cekaniVse.length - L.pocet} dalších`, potreba: 'v PRD se značkou „čeká na rozhodnutí majitele“', odhad_h: null }]
     : cekaniVse
   const kroky = [fix && fix.kroky_po_nasazeni, prd.kroky_po_nasazeni].find(x => x && typeof x === 'object' && !Array.isArray(x))
+  // Migrace, bezpečnostní dosah a soubory řezu (1.13.0, spec A2 a A6): hodnota od zapracování platí, jinak architektova (v pokračování
+  // z puvodni). Neznámá hodnota (starší puvodni) se nevrací: skript cesty běhu ji pak vede jako nezjištěnou, ne jako „ne“. Soubory řezu
+  // jsou u řezu s částmi sjednocení souborů částí, jinak seznam architekta; prázdný seznam u řezu bez částí je neznámá.
+  const migrace = [fix && fix.migrace, prd.migrace].find(x => typeof x === 'boolean')
+  const dosah = [fix && fix.bezpecnostni_dosah, prd.bezpecnostni_dosah].find(x => x && typeof x === 'object' && !Array.isArray(x) && typeof x.ano === 'boolean')
+  const souboryRezu = (casti.length ? [...new Set(casti.flatMap(c => c.soubory))] : [fix && fix.soubory, prd.soubory].map(seznam).find(x => x.length) || []).slice(0, 300)
   return {
     ok: true,
     rez: NN,
@@ -597,6 +624,8 @@ const navratStupen = ({ fin, fix = null, faze = '', kontrola = null, hypotezy = 
     lesen: Boolean(fin.lesen), lesen_popis: kratce(fin.lesen_popis, L.popis),
     zapis_do_ziveho: Boolean(fin.zapis_do_ziveho), zapis_popis: kratce(fin.zapis_popis, L.popis),
     runtime_dopad: runtimeDopad,
+    ...(typeof migrace === 'boolean' ? { migrace } : {}),
+    ...(dosah ? { bezpecnostni_dosah: { ano: dosah.ano, duvod: kratce(dosah.duvod, L.popis) } } : {}),
     nove_ui_plochy: omez(fin.nove_ui_plochy, L),
     pokryte_body_vize: omez(fin.pokryte_body_vize || prd.pokryte_body_vize, L, false),
     odchylky_od_planu: kratce(fin.odchylky_od_planu || prd.odchylky_od_planu, L.odchylky),
@@ -642,6 +671,9 @@ const navratStupen = ({ fin, fix = null, faze = '', kontrola = null, hypotezy = 
       oblasti,
       casti_nad_stropem: castiNad,
       nove_pojmy: [...new Set(pojmyVse)],
+      // Stavba nese dosah do svého návratu, soubory řezu čte skript cesty běhu proti seznamu kritických cest.
+      ...(dosah ? { bezpecnostni_dosah: { ano: dosah.ano, duvod: kratce(dosah.duvod, 300) } } : {}),
+      ...(souboryRezu.length ? { soubory_rezu: souboryRezu } : {}),
     },
   }
 }
@@ -649,7 +681,7 @@ const navratStupen = ({ fin, fix = null, faze = '', kontrola = null, hypotezy = 
 if (rezim === 'zapracovani') {
   prd = { prd_path: S(a.prd_path), e2e_path: S(a.e2e_path || `${cwd}/docs/e2e/rez-${NN}.md`), cil: '', kriteria: Number(pu.kriteria) || 0, souhrn: '', spory: [],
     e2e_sekce: pu.e2e_sekce, kontrakt_potreba: pu.kontrakt_potreba, kontrakt_odhad_radku: pu.kontrakt_odhad_radku, doklad_pred: pu.doklad_pred, doklad_popis: pu.doklad_popis, odhad_radku: pu.odhad_radku,
-    cekani: pu.cekani, kroky_po_nasazeni: pu.kroky_po_nasazeni }
+    cekani: pu.cekani, kroky_po_nasazeni: pu.kroky_po_nasazeni, migrace: pu.migrace, bezpecnostni_dosah: pu.bezpecnostni_dosah, soubory: pu.soubory_rezu }
   casti = normCasti(pu.casti)
   log(`blok PRD řez ${NN}: režim zapracování (${nalezyOrch.length} nálezů orchestrátora)${puvodni ? `; výchozí hodnoty z předchozího návratu (${casti.length ? `části ${casti.map(c => c.id).join(', ')}` : 'malý řez'})` : '; bez puvodni: e2e_sekce, kontrakt_potreba a doklad_pred jen z toho, co zapracování vrátí'}`)
 } else if (odFaze === 'autori') {
@@ -658,7 +690,7 @@ if (rezim === 'zapracovani') {
     lesen: pu.lesen, lesen_popis: pu.lesen_popis, zapis_do_ziveho: pu.zapis_do_ziveho, zapis_popis: pu.zapis_popis, runtime_dopad: pu.runtime_dopad,
     nove_ui_plochy: pu.nove_ui_plochy, pokryte_body_vize: pu.pokryte_body_vize, odchylky_od_planu: pu.odchylky_od_planu, oblasti: pu.oblasti,
     e2e_sekce: pu.e2e_sekce, kontrakt_potreba: pu.kontrakt_potreba, kontrakt_odhad_radku: pu.kontrakt_odhad_radku, doklad_pred: pu.doklad_pred, doklad_popis: pu.doklad_popis, odhad_radku: pu.odhad_radku,
-    cekani: pu.cekani, kroky_po_nasazeni: pu.kroky_po_nasazeni, rozdelit_navrh: '' }
+    cekani: pu.cekani, kroky_po_nasazeni: pu.kroky_po_nasazeni, rozdelit_navrh: '', migrace: pu.migrace, bezpecnostni_dosah: pu.bezpecnostni_dosah, soubory: pu.soubory_rezu }
   const vadyPu = []
   casti = normCasti(pu.casti, vadyPu)
   log(`blok PRD řez ${NN}: pokračování od autorů částí (orchestrátor řez nerozdělil; části ${casti.map(c => c.id).join(', ')})`)
@@ -939,11 +971,11 @@ Z kostry čti Kontrakt, svůj řádek v Částech, svá kritéria a společné s
 
 // ---------- 5. delta kontrola ----------
 // Delta po dokumentech jen tam, kde kolo 1 mělo aspoň dva blokující nálezy (v režimu zapracování vždy, kolo 1 nebylo; jedním prd-checkem
-// nad kostrou i dotčenými soubory částí); u lehkého profilu a lehkého PRD mini-řezu nikdy. Zbylé nálezy bez delta kontroly jdou stavbě jako hypotézy (report kola 1).
+// nad kostrou i dotčenými soubory částí); u lehkého profilu a lehkého PRD (mini-řez, řez lehké cesty běhu) nikdy. Zbylé nálezy bez delta kontroly jdou stavbě jako hypotézy (report kola 1).
 // Běh web-podzim: blokující nález mělo v kole 1 69 ze 74 dokumentů, dokument s jediným dal v deltě 0,33 blokujícího, se dvěma a víc 0,62.
 const DELTA_OD = 2
 const bezDeltyProfil = profil === 'lehky' || prdLehke
-const bezDelty = n => profil === 'lehky' ? 'lehký profil' : prdLehke ? 'lehké PRD mini-řezu' : n === 1 ? `kolo 1 s jediným blokujícím nálezem, delta od ${DELTA_OD}` : 'kolo 1 bez blokujících nálezů'
+const bezDelty = n => profil === 'lehky' ? 'lehký profil' : prdLehke ? 'lehké PRD: mini-řez nebo řez lehké cesty běhu' : n === 1 ? `kolo 1 s jediným blokujícím nálezem, delta od ${DELTA_OD}` : 'kolo 1 bez blokujících nálezů'
 const delty = []
 if (fix) {
   const blokKostra = (k1 ? Number(k1.blokujicich) || 0 : 0) + doKostry.reduce((s, x) => s + x.ids.filter(id => blokujiciIds(x.k).includes(id)).length, 0)
@@ -1116,6 +1148,7 @@ async function nactiArgs(volani) {
       rez: s('číslo řezu přesně jako v souboru'), plan_row: { type: 'object', description: 'řádek plánu, celý objekt beze změny' },
       stav_po_minulem: s(''), hypotezy: { type: 'array', items: { type: 'string' } }, follow_ups: s(''), app_pristup: s('pokyny majitele k prostředí'),
       profil: s(''), prd_lehke: { type: 'boolean' }, kontrakt_prd: s(''), kontrakt_rez: s(''), mapa_vize: s('mapa sekcí vize'),
+      kriticke_cesty_seznam: s('cesta k seznamu kritických cest projektu'),
       rezim: s(''), prd_path: s(''), e2e_path: s(''), nalezy: { type: 'array', items: { type: 'string' } },
       puvodni: { type: 'object', description: 'předchozí návrat bloku PRD, celý objekt beze změny' }, od_faze: s(''),
       rozhodnuti_majitele: { type: 'array', items: { type: 'string' }, description: 'rozhodnutí majitele, celé pole beze změny' },
@@ -1129,15 +1162,20 @@ Přečti ${soubor} a vrať jeho pole; pole _pole opiš přesně. Hodnoty opiš p
   // Limit účtu už na startu (review N5): načítací agent bez výsledku dostane sondu jako run(), výjimka s textem limitu platí hned. Bez
   // odpovědi blok vrátí ok: false s fází agenti jako run() po limitu, ne obecný důvod: orchestrátor ho pak vede obnovou po resetu limitu.
   // run() a LIMIT_UCTU jsou definované níž a tady by byly v TDZ, proto vlastní kopie.
+  // Session cizího účtu (1.13.0, spec E7) řeší načtení stejně jako run(): čeká 60 s a zkouší znovu, nejvýš třikrát, pak platí limit.
   let agentiDoleArgs = ''
   const nacti = async p => {
-    let x = null
+    let x = null, jinyUcet = 0
     for (let i = 0; i <= 2 && !x && !agentiDoleArgs; i++) {
       try { x = await agent(p, { label: `args:řez ${nnVolani}`, phase: 'PRD', agentType: 'dev-pipeline:nacteni-args', schema, model: 'sonnet', effort: 'low' }) }
       catch (e) {
         const chyba = T(e && e.message || e)
         log(`args:řez ${nnVolani}: spuštění selhalo (${chyba.slice(0, 120)})`)
         if (/usage limit|hit your .{0,40}limit|too far out to wait/i.test(chyba)) agentiDoleArgs = `args:řez ${nnVolani}: ${chyba.slice(0, 300)}`
+        else if (/belongs to another account/i.test(chyba)) {
+          if (jinyUcet >= 3) agentiDoleArgs = `args:řez ${nnVolani}: ${chyba.slice(0, 300)}`
+          else { jinyUcet++; i--; log(`args:řez ${nnVolani}: session patří jinému účtu, opakuji za 60 s (${jinyUcet}/3)`); await new Promise(res => typeof setTimeout === 'function' ? setTimeout(res, 60000) : res()) }
+        }
       }
     }
     if (!x && !agentiDoleArgs) {
@@ -1155,7 +1193,7 @@ Přečti ${soubor} a vrať jeho pole; pole _pole opiš přesně. Hodnoty opiš p
   // stálé pole mimo _pole není navíc (rozhodnutí majitele z obnovy); druhé načtení se měří proti _pole prvního; obsah pole se měří
   // podle _delky (1.11.0, spec E2: délka kompaktního JSON v UTF-16 jednotkách), soubor bez _delky se nekontroluje.
   const VOLANI = ['cwd', 'plugin_root', 'rez', 'args_file']
-  const STALA = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly']
+  const STALA = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly', 'kriticke_cesty_seznam']
   const prazdne = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)
   const delkyZ = x => x._delky && typeof x._delky === 'object' && !Array.isArray(x._delky) ? x._delky : null
   const delkaSedi = (v, n) => JSON.stringify(v).length === Number(n) || (typeof v === 'string' && /^(true|false|-?\d+(\.\d+)?)$/.test(v.trim()) && v.trim().length === Number(n))
@@ -1163,10 +1201,12 @@ Přečti ${soubor} a vrať jeho pole; pole _pole opiš přesně. Hodnoty opiš p
     const ocek = pole.filter(k => !VOLANI.includes(k) && Object.prototype.hasOwnProperty.call(schema.properties, k))
     const vraceno = Object.keys(x).filter(k => !['_pole', '_delky', 'chyba'].includes(k) && !VOLANI.includes(k) && !prazdne(x[k]))
     const jinak = Object.keys(delky || {}).filter(k => vraceno.includes(k) && Object.prototype.hasOwnProperty.call(schema.properties, k) && !delkaSedi(x[k], delky[k]))
-    return { chybi: ocek.filter(k => !vraceno.includes(k)), navic: vraceno.filter(k => !pole.includes(k) && !STALA.includes(k)), jinak }
+    // Očekávaná a vrácená délka pole (1.13.0, spec E1): z hlášky je vidět, jestli agent pole zkrátil, nebo dopsal.
+    const jinakDelky = jinak.map(k => `${k} (čekáno ${Number(delky[k])} znaků, vráceno ${JSON.stringify(x[k]).length})`)
+    return { chybi: ocek.filter(k => !vraceno.includes(k)), navic: vraceno.filter(k => !pole.includes(k) && !STALA.includes(k)), jinak, jinakDelky }
   }
   const nesedi = d => d.chybi.length || d.navic.length || d.jinak.length
-  const textRozdilu = d => `chybí: ${d.chybi.join(', ') || '–'}; navíc: ${d.navic.join(', ') || '–'}${d.jinak.length ? `; jiný obsah: ${d.jinak.join(', ')}` : ''}`
+  const textRozdilu = d => `chybí: ${d.chybi.join(', ') || '–'}; navíc: ${d.navic.join(', ') || '–'}${d.jinak.length ? `; jiný obsah: ${d.jinakDelky.join(', ')}` : ''}`
   const bezPrazdnych = x => Object.fromEntries(Object.entries(x).filter(([k, v]) => VOLANI.includes(k) || !prazdne(v)))
   let r = await nacti(prompt)
   if (!r) return agentiDoleArgs ? bezAgentuArgs() : { ok: false, rez: nnVolani, duvod: `načtení ${volani.args_file} nevrátilo výsledek` }

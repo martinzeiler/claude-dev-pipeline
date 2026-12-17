@@ -29,7 +29,8 @@ export default {
     const k = kontrola(volani)
     k.navrat(v, { ok: true, vysledek: 'hotovo' })
     k.pocet(/^args:řez 05$/, 2, 'načtení a jedno nové načtení')
-    k.ok(logy.some(l => /opis args nesedí se _pole \(chybí: nic; navíc: nic; jiný obsah: rozhodnuti_majitele\)/.test(l)), 'log rozdílu')
+    // Od 1.13.0 (spec E1) nese „jiný obsah“ očekávanou a vrácenou délku pole.
+    k.ok(logy.some(l => l.includes(`opis args nesedí se _pole (chybí: nic; navíc: nic; jiný obsah: rozhodnuti_majitele (čekáno ${JSON.stringify(ROZH).length} znaků, vráceno ${JSON.stringify(SPATNE).length}))`)), `log rozdílu: ${logy.filter(l => /opis args nesedí/.test(l)).join(' | ')}`)
     k.obsahuje(k.jeden('implement:řez 05:1'), ROZH[0], 'správné rozhodnutí z druhého načtení'); k.neobsahuje(k.jeden('implement:řez 05:1'), 'PLACEHOLDER', 'vadný opis')
     k.obsahuje(volani[1], 'jiný obsah než v souboru měla pole: rozhodnuti_majitele', 'pokyn v druhém načtení')
     const dvakrat = await beh('blok-stavby', VOLANI, 'args:řez 05', STAVBA, SPATNE, SPATNE)

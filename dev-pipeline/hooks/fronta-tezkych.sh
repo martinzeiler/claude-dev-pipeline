@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # dev-pipeline fronta těžkých příkazů (PreToolUse, matcher Bash).
 #
-# Aktivní JEN pro subagenta (vstup s agent_id) session, jejíž session_id nese docs/.orchestrator-run; jinak exit 0 bez výstupu.
+# Aktivní JEN pro subagenta (vstup s agent_id) session, jejíž session_id nese docs/.orchestrator-run, nebo některé
+# z předchozích session běhu (historie_session markeru: agent rozběhnutý před převzetím po /login); jinak exit 0 bez výstupu.
 # Těžký příkaz (suita testů, typecheck, cílené testy, instalace, build, git commit s pre-commit branou) přepíše přes updatedInput
 # na obal, který nejdřív čeká na místo v rozpočtu stroje (scripts/tezky.py, váha podle tabulky v TRIDENI); lehký projde beze
 # změny. Vitest v obalu dostane strop forků: cílený příkaz vždy, plná suita taky a běží na pozadí, protože s čekáním ve frontě
@@ -19,7 +20,7 @@ proj="${CLAUDE_PROJECT_DIR:-}"
 marker="$proj/docs/.orchestrator-run"
 [ -n "$proj" ] && [ -f "$marker" ] || exit 0
 IFS=$'\037' read -r sid msid aid typ <<EOF
-$(printf '%s' "$input" | jq -r --slurpfile m "$marker" '[.session_id, ($m[0].session_id? // ""), .agent_id, .agent_type] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)
+$(printf '%s' "$input" | jq -r --slurpfile m "$marker" '. as $i | [.session_id, (($m[0] // {}) as $mm | ($i.session_id // "") as $s | if ($i.agent_id // "") != "" and $s != "" and (((($mm.historie_session // []) | map(.id)) + [$mm.predchozi_session // empty]) | index($s)) != null then $s else ($mm.session_id? // "") end), .agent_id, .agent_type] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)
 EOF
 [ -n "${aid:-}" ] && [ -n "${sid:-}" ] && [ "$sid" = "${msid:-}" ] || exit 0
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)

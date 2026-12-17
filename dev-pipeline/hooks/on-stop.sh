@@ -63,5 +63,10 @@ case "$low" in
   "") block "Běh vize je aktivní, ale v docs/handoff.md chybí řádek „stav běhu:“. Doplň ho jednou z hodnot „běží workflow <název>“, „zastaveno: <důvod ze seznamu>“, „hotovo“, nebo popisem dalšího kroku, a ten krok hned udělej." ;;
   běží*|bezi*) cron_zije || block "$CRON_BLOK"; exit 0 ;;
   zastaveno*|hotovo*) exit 0 ;;
-  *) block "Běh vize je aktivní (stav běhu: „${state}“) a nic neběží. Nezastavuj se: udělej další krok smyčky (spusť blok PRD nebo blok stavby, vyhodnoť došlý výsledek, nebo zapiš do handoffu „zastaveno: <důvod ze zavřeného seznamu>“ a napiš uživateli zprávu)." ;;
+  *)
+    # údržbový běh (řádek „cesta: údržba“ v hlavičce handoffu) nemá smyčku řezů: další krok je kolečko, sklizeň nebo zpráva
+    if awk '/^## /{ exit } /^cesta:[[:space:]]*údržba/{ n = 1 } END { exit !n }' "$handoff" 2>/dev/null; then
+      block "Údržbový běh je aktivní (stav běhu: „${state}“) a nic neběží. Nezastavuj se: udělej další krok údržbového běhu podle UDRZBA.md skillu orchestrate (spusť blok kolečka, vyhodnoť došlý výsledek, sklizeň a zpráva, nebo zapiš do handoffu „zastaveno: <důvod ze zavřeného seznamu>“ a napiš uživateli zprávu)."
+    fi
+    block "Běh vize je aktivní (stav běhu: „${state}“) a nic neběží. Nezastavuj se: udělej další krok smyčky (spusť blok PRD nebo blok stavby, vyhodnoť došlý výsledek, nebo zapiš do handoffu „zastaveno: <důvod ze zavřeného seznamu>“ a napiš uživateli zprávu)." ;;
 esac

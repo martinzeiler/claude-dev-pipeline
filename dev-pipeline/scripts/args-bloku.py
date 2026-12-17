@@ -12,18 +12,26 @@ Použití:
   args-bloku.py prd     <cwd> <NN> [--puvodni-run <runId> | --puvodni-vysledek <soubor>] [--doplnit …]
   args-bloku.py kolecko <cwd> [--doplnit …]
   args-bloku.py rozhodnuti <cwd> --text '<doslovná citace majitele>'
+  args-bloku.py prepocet <soubor>
   (stavba, prd i kolecko navíc [--i-kdyz-bezi])
 
 --prd-vysledek / --puvodni-vysledek: soubor .output, na který runtime odkazuje v useknuté notifikaci („full result in
 …/tasks/<id>.output“: JSON s polem result), celý výsledek bloku PRD, nebo jen jeho pole stavba.
 
---puvodni-run uloží celý výsledek dřívějšího běhu blok-prd téhož řezu jako `puvodni` (režim zapracování, od_faze
-"autori"): orchestrátor předchozí návrat neopisuje. Pokračování bloku PRD (puvodni, rezim nebo od_faze) bere za základ
-pole volání z existujícího docs/.prd-NN.json (plan_row, hypotezy, profil …; bez souboru z args předchozího běhu), aby blok
-neskončil na „chybí plan_row“; pole režimu z minula (rezim, nalezy, prd_path, od_faze …) do základu nejdou.
-Stálá pole běhu (STALA, včetně vize a produkt) patří do docs/.run-args.json: skript je ze stavby z výsledku PRD vynechá
-(mohla zastarat) a do každého souboru bloku vloží všechna neprázdná pole docs/.run-args.json; pole souboru (z výsledku
-PRD, z minulého volání, z --doplnit) mají přednost. vize z docs/.orchestrator-run jen tehdy, když ji .run-args.json nemá.
+--puvodni-run uloží z výsledku dřívějšího běhu blok-prd téhož řezu jako `puvodni` jen pole, která blok PRD z předchozího
+návratu čte (PUVODNI_POLE: cesty, kritéria, části, e2e_sekce, kontrakt, doklad, odhad, příznaky, cíl, souhrn, popisy lešení
+a zápisu, odchylky, hypotézy, čekání, kroky po nasazení, migrace, bezpečnostní dosah, soubory řezu), ve tvaru návratu (pole
+pro stavbu v podobjektu `stavba`, nahoře jen to, co stavba nenese); režim zapracování, od_faze "autori". Pole, která blok
+nečte (spory, přehled částí, návrh rozdělení, kontrola, fáze, profil …), do `puvodni` nejdou. Blok ve svém návratu krátí
+texty uprostřed slova a načítací agent useknuté slovo dopisoval (blok pak skončil na „opis nesedí“): skript proto v textech
+`puvodni` useknuté slovo před „…“ odřízne na poslední celé. Orchestrátor předchozí návrat neopisuje.
+Pokračování bloku PRD (puvodni, rezim nebo od_faze) bere za základ pole volání z existujícího docs/.prd-NN.json (plan_row,
+hypotezy, profil …; bez souboru z args předchozího běhu), aby blok neskončil na „chybí plan_row“; pole režimu z minula
+(rezim, nalezy, prd_path, od_faze …) do základu nejdou.
+Stálá pole běhu (STALA, včetně vize, produkt a kriticke_cesty_seznam = cesta k seznamu kritických cest projektu od jeho
+kořene) patří do docs/.run-args.json: skript je ze stavby z výsledku PRD vynechá (mohla zastarat) a do každého souboru
+bloku vloží všechna neprázdná pole docs/.run-args.json; pole souboru (z výsledku PRD, z minulého volání, z --doplnit) mají
+přednost. vize z docs/.orchestrator-run jen tehdy, když ji .run-args.json nemá.
 
 Pole `obnova` patří do volání bloku, ne do souboru (--doplnit s ním skončí kódem 2): načítací agent by si ho mohl vymyslet
 a obnova by přehrála celou stavbu. Obnova musí nést `pokus` ≥ 1 = číslo PŘERUŠENÉHO pokusu (`pokusy` z návratu
@@ -53,17 +61,45 @@ hláška jen řekne, co ověřit. --i-kdyz-bezi kontrolu vypne (blok zastavený 
 
 kolecko: commity bez review (pole bez_review v docs/.vysledek-stavba-NN.json a docs/.vysledek-stavba-NN-zastaveno.json,
 [{rez, commit, popis}], každý commit jednou) skript zapíše do souboru kolečka jako bez_review; --doplnit je smí přepsat.
+Dluh jen z běhu (1.13.0): z docs/.orchestrator-run vezme start_commit a zapíše dluh: "beh" a od_commitu: <hash> (vlna dluhu
+pak bere jen položky follow-ups vzniklé v běhu); --doplnit je smí přepsat (dluh: "vse" = dluh všech vizí). Marker bez
+start_commit (starší setup, spuštění mimo běh): pole nezapíše a vypíše řádek „pozor:“, blok bez pole dluh bere vše.
+dluh: "beh" bez od_commitu, od_commitu, které není hash (7 až 40 šestnáctkových znaků), a jiná hodnota dluh skončí
+kódem 2. `faze` (jen v --doplnit kolečka): neprázdný seznam z hodnot thermo, kolo 1, dluh, bezpecnost; neznámá hodnota
+nebo prázdný seznam skončí kódem 2 (bez pole běží všechny fáze). Běh na lehké cestě (řádek cesta v docs/handoff.md, bez
+něj cesta v markeru) bez `faze` dostane řádek „pozor:“.
+
+Údržbový běh (marker nese cesta: "udrzba"): skript do souboru kolečka sám zapíše faze: ["dluh", "bezpecnost"],
+dluh: "vse" (bez od_commitu), rezim: "udrzba" a z řádku `**Velikost běhu:** čitelnost <N> várek, opravy <M> várek`
+v dokumentu údržby (marker.vize, jinak docs/udrzba.md) varky_citelnosti a varky_dluhu; bez řádku je nezapíše a blok bere
+své stropy. Řádek čte funkce velikost_behu ze scripts/vize-check.py; řádek v jiném tvaru nebo mimo rozsah a dokument, který
+nejde přečíst, končí kódem 2. --doplnit smí všechna pole přepsat. `rezim` jiný než "udrzba" a varky_citelnosti nebo
+varky_dluhu, které nejsou celé číslo 0 až 5 a 0 až 3, končí kódem 2.
+
+`hypotezy.nasazeni` v --doplnit stavby a kolečka: pokyny orchestrátora k nasazení (řetězec do 1 500 znaků, jde do zadání
+deploye doslova; ve stavbě se slučuje s hypotezy z bloku PRD); jiný typ nebo delší text skončí kódem 2.
+
+prepocet: po ruční úpravě souboru args (docs/.stavba-NN.json, docs/.prd-NN.json, docs/.kolecko.json) přepočítá `_pole`
+a `_delky` nad tím, co soubor nese; prázdné hodnoty vypustí a tvar polí ověří stejně jako při skládání (obnova v souboru,
+app_pristup a hypotezy.nasazeni nad stropem, deploy_podminky, u kolečka faze a dluh končí kódem 2 a soubor zůstane, jak byl).
+Nic neslučuje a stálá pole z docs/.run-args.json nedoplňuje.
+
+Zpětné lomítko v textu --doplnit (a při prepocet kdekoli v souboru): soubor se zapíše a pod řádkem výstupu stojí
+„pozor: … zpětné lomítko v poli <pole>“. V JSON se lomítko zdvojuje a načítací agent ho při opisu snadno ztratí nebo zdvojí,
+blok pak skončí na „opis nesedí“; text přepiš bez něj (cesty s lomítkem /).
 
 rozhodnuti: rozhodnutí majitele, které mění provoz běhu, připíše do docs/.run-args.json (pole rozhodnuti_majitele, položka
 "<YYYY-MM-DD HH:MM> <citace>"); platí od dalšího složeného souboru args (soubor bloku ho nese jako stálé pole). Orchestrátor JSON ručně nepřepisuje.
 Nad strop 8 000 znaků skript vypíše, kolik nejstarších položek bloky nedostanou (vypadnou po celých položkách).
 
 Výstup: docs/.stavba-NN.json, docs/.prd-NN.json, docs/.kolecko.json; na stdout jeden řádek (cesta, velikost, pole),
-obsah nevypisuje. Návratové kódy: 0 zapsáno; 2 špatné argumenty nebo nevalidní JSON; 3 výsledek bloku PRD nenalezen
-nebo nedokončený (vypíše záložní cestu); 4 výsledek patří jinému řezu; 5 výsledek bloku PRD není schválené PRD pro stavbu
-(ok: false, konec po architektovi s návrhem rozdělit řez, bez prd_path); 6 blok téhož řezu v session běží.
+obsah nevypisuje; pod ním případné řádky „pozor: …“ (soubor je zapsaný, řádek říká, co ověřit).
+Návratové kódy: 0 zapsáno; 2 špatné argumenty nebo nevalidní JSON; 3 výsledek bloku PRD nenalezen nebo nedokončený
+(vypíše záložní cestu); 4 výsledek patří jinému řezu; 5 výsledek bloku PRD není schválené PRD pro stavbu (ok: false, konec
+po architektovi s návrhem rozdělit řez, bez prd_path); 6 blok téhož řezu v session běží.
 """
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -72,10 +108,20 @@ import sys
 from datetime import datetime
 
 STALA = ("app_pristup", "runbook", "deploy_mode", "deploy_okno", "ne_cile", "mapa_vize", "vize", "produkt",
-         "rozhodnuti_majitele", "rychle_kontroly")
+         "rozhodnuti_majitele", "rychle_kontroly", "kriticke_cesty_seznam")
 # Pole args stavby, která dává blok PRD (výsledek bez pole `stavba` = blok před 1.6.0).
 ZE_STAVBY = ("prd_path", "e2e_path", "casti", "kontrakt_potreba", "e2e_sekce", "doklad_pred", "kriteria",
-             "runtime_dopad", "oblasti", "casti_nad_stropem", "profil", "prd_lehke", "nove_pojmy")
+             "runtime_dopad", "oblasti", "casti_nad_stropem", "profil", "prd_lehke", "nove_pojmy", "bezpecnostni_dosah")
+# Pole předchozího návratu bloku PRD, která blok v pokračování čte (workflows/blok-prd.js, `pu.<pole>`; pu = návrat
+# přeložený jeho podobjektem stavba; spec 1.13.0, E1). Texty, které návrat krátí funkcí kratce (cil, souhrn, lesen_popis,
+# zapis_popis, odchylky_od_planu, doklad_popis), zůstávají: pokračování od autorů je vrací orchestrátorovi (podle
+# zapis_popis rozhoduje o zastavení) a useknuté slovo řeší cele_slovo. migrace, bezpecnostni_dosah a soubory_rezu nese
+# návrat od 1.13.0.
+PUVODNI_POLE = ("prd_path", "e2e_path", "cil", "kriteria", "souhrn", "casti", "e2e_sekce", "kontrakt_potreba",
+                "kontrakt_odhad_radku", "doklad_pred", "doklad_popis", "odhad_radku", "cekani", "kroky_po_nasazeni",
+                "lesen", "lesen_popis", "zapis_do_ziveho", "zapis_popis", "runtime_dopad", "nove_ui_plochy",
+                "pokryte_body_vize", "odchylky_od_planu", "oblasti", "hypotezy", "hypotezy_pro_stavbu",
+                "migrace", "bezpecnostni_dosah", "soubory_rezu")
 # Pole volání bloku PRD, která pokračování (zapracování, od_faze "autori") přebírá z minulého volání téhož řezu. Šablony
 # skillu je neopakují; bez plan_row blok skončí „chybí args“ (code-review 1.6.0, N2).
 VOLANI_PRD = ("plan_row", "stav_po_minulem", "hypotezy", "follow_ups", "profil", "prd_lehke", "kontrakt_prd", "kontrakt_rez")
@@ -117,12 +163,38 @@ def koren_projektu():
         os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects")
 
 
-def sid_behu(cwd):
+def marker_behu(cwd):
+    """Marker běhu docs/.orchestrator-run jako slovník (píše ho orchestrate-setup.sh); prázdný, když chybí nebo nejde číst."""
     try:
         with open(os.path.join(cwd, "docs", ".orchestrator-run"), encoding="utf-8") as f:
-            return str(json.load(f).get("session_id") or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
+            m = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return m if isinstance(m, dict) else {}
+
+
+def sid_behu(cwd):
+    return str(marker_behu(cwd).get("session_id") or "")
+
+
+CESTA_HANDOFFU = re.compile(r"^cesta:\s*(lehká|plná|údržba)(?![\w-])\s*(.*)$", re.I)
+CESTY = {"lehká": "lehka", "plná": "plna", "údržba": "udrzba"}
+
+
+def cesta_handoffu(cwd):
+    """(cesta, dovětek) z řádku „cesta: lehká | plná | plná (od <datum>: <důvod>) | údržba“ v docs/handoff.md; cesta je
+    "lehka", "plna", "udrzba", nebo "" bez řádku (handoff bez řádku je plná cesta, to rozhoduje volající)."""
+    try:
+        with open(os.path.join(cwd, "docs", "handoff.md"), encoding="utf-8") as f:
+            for l in f:
+                if l.startswith("## "):
+                    break   # řádek stojí v hlavičce pod „stav běhu:“, ne v sekcích
+                m = CESTA_HANDOFFU.match(l.strip())
+                if m:
+                    return CESTY[m.group(1).lower()], m.group(2).strip()
+    except OSError:
+        pass
+    return "", ""
 
 
 def adresar_session(cwd):
@@ -179,6 +251,9 @@ def stavba_z_vysledku(r, NN):
         s = dict(r["stavba"])
         if "profil" not in s and r.get("profil"):
             s["profil"] = r["profil"]
+        # Bezpečnostní dosah určil architekt PRD (1.13.0): stavba ho nese dál, i když ho výsledek má jen nahoře.
+        if "bezpecnostni_dosah" not in s and isinstance(r.get("bezpecnostni_dosah"), dict):
+            s["bezpecnostni_dosah"] = r["bezpecnostni_dosah"]
         return s, ""
     if "prd_path" not in r:
         chyba(3, f"výsledek nemá pole stavba ani prd_path (není to výsledek bloku PRD?); {ZALOHA}")
@@ -213,6 +288,57 @@ def nacti_vysledek(cesta, co):
     if not isinstance(v, dict):
         chyba(2, f"{co}: soubor musí nést JSON objekt")
     return v
+
+
+def cele_slovo(v):
+    """Text, který blok zkrátil uprostřed slova („… tabulce objedn…“), končí posledním celým slovem („… tabulce …“):
+    načítací agent useknuté slovo dopisuje. Projde seznamy a slovníky do hloubky; ostatní hodnoty nechá."""
+    if isinstance(v, str):
+        if len(v) > 1 and v.endswith("…") and (v[-2].isalnum() or v[-2] == "_"):
+            telo = v[:-1]
+            i = max(telo.rfind(z) for z in " \t\n")
+            if i >= 0:
+                return telo[:i].rstrip() + " …"
+        return v
+    if isinstance(v, list):
+        return [cele_slovo(x) for x in v]
+    if isinstance(v, dict):
+        return {k: cele_slovo(x) for k, x in v.items()}
+    return v
+
+
+def zuz_puvodni(r):
+    """Předchozí návrat bloku PRD zúžený na pole, která blok čte: tvar návratu zůstává (pole stavby v `stavba`), nahoře
+    jen pole, která stavba nenese (blok skládá pu = {…návrat, …návrat.stavba}, stavba má přednost)."""
+    st = r.get("stavba") if isinstance(r.get("stavba"), dict) else None
+    out = {"rez": r["rez"]} if r.get("rez") is not None else {}
+    stavba = {k: st[k] for k in PUVODNI_POLE if k in st} if st is not None else {}
+    for k in PUVODNI_POLE:
+        if k in r and k not in stavba:
+            out[k] = r[k]
+    if st is not None:
+        out["stavba"] = stavba
+    return cele_slovo(out)
+
+
+def lomitka(v, kde=""):
+    """Cesty polí (a.b[2]), jejichž text nese zpětné lomítko."""
+    if isinstance(v, str):
+        return [kde or "(text)"] if "\\" in v else []
+    if isinstance(v, list):
+        return [x for i, y in enumerate(v) for x in lomitka(y, f"{kde}[{i}]")]
+    if isinstance(v, dict):
+        return [x for k, y in v.items() for x in lomitka(y, f"{kde}.{k}" if kde else str(k))]
+    return []
+
+
+def pozor_lomitka(v, odkud):
+    kde = lomitka(v)
+    if not kde:
+        return []
+    return [f"{odkud} nese zpětné lomítko v poli {', '.join(kde[:5])}{f' a {len(kde) - 5} dalších' if len(kde) > 5 else ''}: "
+            "v souboru args se zdvojuje a načítací agent ho při opisu snadno ztratí nebo zdvojí (blok pak skončí na „opis "
+            "nesedí“); přepiš text bez něj (cesty s lomítkem /) a slož soubor znovu"]
 
 
 def zaklad_volani(cwd, NN, args_behu):
@@ -300,6 +426,9 @@ def prazdne(v):
 
 APP_PRISTUP_MAX = 1500
 POKYN_MAX = 1500
+NASAZENI_MAX = 1500              # hypotezy.nasazeni: pokyny orchestrátora k nasazení, stejná mez jako app_pristup
+FAZE_KOLECKA = ("thermo", "kolo 1", "dluh", "bezpecnost")   # args kolečka `faze`; bez pole běží všechny
+DLUH = ("beh", "vse")            # args kolečka `dluh`: položky follow-ups vzniklé v běhu, nebo všech vizí
 ROZHODNUTI_STROP = 8000
 PLATI = ("vzdy", "pri-zasahu")   # deploy_podminky[].plati; bez pole platí podmínka vždy (výchozí řeší blok stavby)
 OBNOVA_KLICE = ("od_faze", "znacka", "pokus", "bez_cache", "app_pristup", "rozhodnuti_majitele", "pokyn_orchestratora", "jen_kriteria")
@@ -397,6 +526,74 @@ def over_podminky(v):
                      f"{json.dumps(x['plati'], ensure_ascii=False)}; bez pole platí podmínka vždy")
 
 
+def over_hypotezy(v, odkud):
+    """hypotezy.nasazeni jde do zadání deploye doslova: řetězec pod stropem, jinak chyba (ne tiché useknutí)."""
+    if not isinstance(v, dict) or "nasazeni" not in v or v["nasazeni"] is None:
+        return
+    n = v["nasazeni"]
+    if not isinstance(n, str):
+        chyba(2, f"{odkud}: hypotezy.nasazeni musí být řetězec (pokyny orchestrátora k nasazení)")
+    if len(n) > NASAZENI_MAX:
+        chyba(2, f"{odkud}: hypotezy.nasazeni má {len(n)} znaků, strop je {NASAZENI_MAX}; nasazovací pokyny patří do runbooku "
+                 "projektu, hypotéza nese jen to, co se liší pro tento běh; zkrať a spusť znovu")
+
+
+def vize_check():
+    """scripts/vize-check.py jako modul: rozbor řádku Velikost běhu (velikost_behu) a stropy várek jsou jen tam."""
+    cesta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vize-check.py")
+    spec = importlib.util.spec_from_file_location("vize_check_pro_args", cesta)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def varky_udrzby(cwd, marker):
+    """{varky_citelnosti, varky_dluhu} z řádku Velikost běhu dokumentu údržby; bez řádku {} (blok bere své stropy)."""
+    rel = str(marker.get("vize") or "docs/udrzba.md")
+    cesta = rel if os.path.isabs(rel) else os.path.join(cwd, rel)
+    try:
+        with open(cesta, encoding="utf-8") as f:
+            radky = f.read().splitlines()
+    except OSError as e:
+        chyba(2, f"kolecko: dokument údržbového běhu {rel} nejde přečíst ({e}); marker běhu nese cesta: udrzba")
+    k, citelnost, opravy, vada = vize_check().velikost_behu(radky)
+    if vada:
+        chyba(2, f"kolecko: {rel}:{k}: {vada}; oprav řádek (kontrola: vize-check.py --udrzba {rel})")
+    return {} if k is None else {"varky_citelnosti": citelnost, "varky_dluhu": opravy}
+
+
+def over_kolecko(data, odkud):
+    """Pole kolečka `faze`, `dluh`, `rezim` a stropy várek: neznámá hodnota je chyba, blok by ji tiše přešel a pustil všechno."""
+    if data.get("rezim") is not None and data["rezim"] != "udrzba":
+        chyba(2, f"{odkud}: rezim musí být \"udrzba\" (údržbový běh), jiný režim kolečko nemá; ne "
+                 f"{json.dumps(data['rezim'], ensure_ascii=False)[:80]}")
+    varky = [k for k in ("varky_citelnosti", "varky_dluhu") if data.get(k) is not None]
+    if varky:
+        vc = vize_check()
+        for k, strop in (("varky_citelnosti", vc.VARKY_CITELNOSTI_MAX), ("varky_dluhu", vc.VARKY_DLUHU_MAX)):
+            v = data.get(k)
+            if v is not None and not (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= strop):
+                chyba(2, f"{odkud}: {k} musí být celé číslo 0 až {strop} (0 = ten druh várek se nepouští), ne "
+                         f"{json.dumps(v, ensure_ascii=False)[:80]}")
+    if data.get("faze") is not None:
+        f = data["faze"]
+        if not (isinstance(f, list) and f and all(isinstance(x, str) for x in f)):
+            chyba(2, f"{odkud}: faze musí být neprázdný seznam z hodnot {', '.join(FAZE_KOLECKA)}; bez pole běží všechny fáze")
+        cizi = [x for x in f if x not in FAZE_KOLECKA]
+        if cizi:
+            chyba(2, f"{odkud}: faze nese neznámou hodnotu {', '.join(json.dumps(x, ensure_ascii=False) for x in cizi)}; "
+                     f"povolené: {', '.join(FAZE_KOLECKA)}")
+    if data.get("dluh") is not None and data["dluh"] not in DLUH:
+        chyba(2, f"{odkud}: dluh musí být \"beh\" (položky follow-ups vzniklé v běhu) nebo \"vse\", ne "
+                 f"{json.dumps(data['dluh'], ensure_ascii=False)}")
+    oc = data.get("od_commitu")
+    if oc not in (None, "") and not (isinstance(oc, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", oc)):
+        chyba(2, f"{odkud}: od_commitu musí být hash commitu (7 až 40 šestnáctkových znaků), od kterého se počítají položky "
+                 f"běhu, ne {json.dumps(oc, ensure_ascii=False)[:80]}")
+    if data.get("dluh") == "beh" and not data.get("od_commitu"):
+        chyba(2, f"{odkud}: dluh \"beh\" potřebuje od_commitu (start_commit z docs/.orchestrator-run); bez něj dej dluh \"vse\"")
+
+
 def run_args(cwd):
     try:
         with open(os.path.join(cwd, "docs", ".run-args.json"), encoding="utf-8") as f:
@@ -412,6 +609,49 @@ def zapis_json(cil, data):
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.write("\n")
     os.replace(tmp, cil)
+
+
+def bez_prazdnych(data):
+    """Pole souboru args bez kontrolních polí a bez prázdných hodnot (rez zůstává vždy)."""
+    return {k: v for k, v in data.items() if k not in ("_pole", "_delky") and (k == "rez" or not prazdne(v))}
+
+
+def s_poli_a_delkami(data):
+    """Kontrolní pole souboru args: `_pole` (seřazené klíče) a `_delky` (délka kompaktního JSON každého měřitelného pole)."""
+    data = dict(data)
+    delky = {k: delka_json(v) for k, v in data.items() if delka_merna(v)}
+    data["_pole"] = sorted(data)
+    data["_delky"] = delky
+    return data
+
+
+def prepocet(argv):
+    """args-bloku.py prepocet <soubor>: po ruční úpravě souboru args přepočítá _pole a _delky."""
+    if len(argv) != 1:
+        chyba(2, "použití: args-bloku.py prepocet <soubor args bloku, např. docs/.stavba-05.json>")
+    cil = argv[0]
+    if not os.path.isfile(cil):
+        chyba(2, f"prepocet: {cil} neexistuje")
+    data = nacti_json("@" + cil, cil)
+    if not isinstance(data, dict):
+        chyba(2, f"prepocet: {cil} nenese JSON objekt; nic nezapsáno")
+    if "obnova" in data:
+        chyba(2, f"prepocet: {cil} nese obnova; obnova patří do volání bloku, ne do souboru args. Pole ze souboru smaž "
+                 "a přepočet pusť znovu")
+    over_app_pristup(data.get("app_pristup"), cil)
+    over_podminky(data.get("deploy_podminky"))
+    over_hypotezy(data.get("hypotezy"), cil)
+    if data.get("rez") == "kolecko" or os.path.basename(cil) == ".kolecko.json":
+        over_kolecko(data, cil)
+    puvodni = sorted(k for k in data if k not in ("_pole", "_delky"))
+    data = bez_prazdnych(data)
+    vypustene = [k for k in puvodni if k not in data]
+    data = s_poli_a_delkami(data)
+    zapis_json(cil, data)
+    print(f"{cil}: {os.path.getsize(cil)} B; pole: {', '.join(k for k in sorted(data) if k not in ('_pole', '_delky'))}; "
+          "_pole a _delky přepočteny" + (f" (prázdná pole vypuštěna: {', '.join(vypustene)})" if vypustene else ""))
+    for r in pozor_lomitka({k: v for k, v in data.items() if k not in ("_pole", "_delky")}, cil):
+        print(f"pozor: {r}")
 
 
 def rozhodnuti(argv):
@@ -453,8 +693,11 @@ def main(argv):
         return 0
     if argv[0] == "rozhodnuti":
         return rozhodnuti(argv[1:])
+    if argv[0] == "prepocet":
+        return prepocet(argv[1:])
     if len(argv) < 2 or argv[0] not in ("stavba", "prd", "kolecko"):
-        chyba(2, "použití: args-bloku.py stavba|prd <cwd> <NN> … | kolecko <cwd> … | rozhodnuti <cwd> --text … (viz hlavička skriptu)")
+        chyba(2, "použití: args-bloku.py stavba|prd <cwd> <NN> … | kolecko <cwd> … | rozhodnuti <cwd> --text … | "
+                 "prepocet <soubor> (viz hlavička skriptu)")
     druh, cwd = argv[0], os.path.abspath(argv[1])
     rest = argv[2:]
     NN = ""
@@ -525,6 +768,7 @@ def main(argv):
                      + json.dumps(ob, ensure_ascii=False) + "})")
         over_app_pristup(d.get("app_pristup"), "--doplnit")
         over_podminky(d.get("deploy_podminky"))
+        over_hypotezy(d.get("hypotezy"), "--doplnit")
         dr = d.get("rez")
         if dr is not None and druh != "kolecko" and nn(dr) != NN:
             chyba(4, f"--doplnit nese rez {nn(dr)}, ne {NN}")
@@ -542,8 +786,8 @@ def main(argv):
             chyba(3, f"--puvodni-run: běh {opt['--puvodni-run']} nemá výsledek jako objekt")
         if r.get("rez") is not None and nn(r["rez"]) != NN:
             chyba(4, f"puvodni: výsledek patří řezu {nn(r['rez'])}, ne řezu {NN}")
-        data["puvodni"] = r
-        pozn = " (puvodni = výsledek " + odkud + ")"
+        data["puvodni"] = zuz_puvodni(r)
+        pozn = " (puvodni = výsledek " + odkud + ", jen pole, která blok čte)"
     # Pokračování bloku PRD téhož řezu: pole volání z minula jako základ (N2), přes ně --doplnit a puvodni.
     if druh == "prd" and ("puvodni" in data or "rezim" in d or "od_faze" in d):
         zaklad = zaklad_volani(cwd, NN, args_behu)
@@ -554,12 +798,38 @@ def main(argv):
             pozn += " (POZOR: plan_row z minulého volání nenalezen; dej ho do --doplnit, jinak blok skončí „chybí args“)"
     if "plan_row" in d:
         data.pop("plan_row", None)  # nový řádek plánu nahrazuje starý celý, neslučuje se s ním
+    pozor = []
     if druh == "kolecko":
         br = bez_review_z_vysledku(cwd)
         if br:
             data["bez_review"] = br
             pozn += f" (bez_review: {len(br)} commitů z výsledků stavby)"
+        # Dluh jen z běhu (spec 1.13.0, B1): start_commit z markeru; --doplnit smí obě pole přepsat.
+        marker = marker_behu(cwd)
+        sc = str(marker.get("start_commit") or "").strip()
+        if marker.get("cesta") == "udrzba":
+            # Údržbový běh (spec 1.13.0, B2): jen dluh a bezpečnost, dluh všech vizí, stropy várek z dokumentu údržby.
+            data.update({"faze": ["dluh", "bezpecnost"], "dluh": "vse", "rezim": "udrzba"})
+            data.update(varky_udrzby(cwd, marker))
+        elif sc:
+            data["dluh"], data["od_commitu"] = "beh", sc
     data = sloucit(data, d)
+    if druh == "kolecko":
+        over_kolecko(data, "kolecko")
+        if data.get("rezim") == "udrzba":
+            pozn += (f" (údržbový běh: faze {', '.join(data.get('faze') or ['všechny'])}; dluh {data.get('dluh') or 'vse'}; várky "
+                     f"čitelnosti {data.get('varky_citelnosti', 'výchozí')}, várky oprav {data.get('varky_dluhu', 'výchozí')})")
+        if not data.get("dluh"):
+            pozor.append("docs/.orchestrator-run nenese start_commit (starší setup nebo spuštění mimo běh): soubor kolečka je bez "
+                         "dluh a od_commitu a blok vezme dluh všech vizí; pro položky běhu dej --doplnit "
+                         "'{\"dluh\": \"beh\", \"od_commitu\": \"<hash>\"}'")
+        # Lehká cesta pouští z kolečka jen bezpečnostní čtení (faze: ["bezpecnost"]); bez pole by blok pustil všechny fáze.
+        # Cestu drží handoff (přechod na plnou zapisuje orchestrátor tam), marker nese cestu ze setupu.
+        cesta = cesta_handoffu(cwd)[0] or str(marker.get("cesta") or "")
+        if cesta == "lehka" and not data.get("faze"):
+            pozor.append("běh je na lehké cestě a soubor kolečka nemá faze: blok pustí všechny fáze (thermo, kolo 1, dluh, "
+                         "bezpecnost); lehké finále pouští jen --doplnit '{\"faze\": [\"bezpecnost\"]}'")
+    pozor += pozor_lomitka(d, "--doplnit")
 
     data["cwd"] = cwd
     data["rez"] = NN if druh != "kolecko" else "kolecko"
@@ -583,21 +853,19 @@ def main(argv):
     # obnova z výsledku nebo základu volání se do souboru nedostane nikdy (jen volání bloku); prázdné hodnoty blok čte
     # jako chybějící pole, načítací agent by je stejně vynechal a kontrola _pole by hlásila rozdíl
     data.pop("obnova", None)
-    data.pop("_pole", None)
-    data.pop("_delky", None)
-    data = {k: v for k, v in data.items() if k == "rez" or not prazdne(v)}
+    data = bez_prazdnych(data)
     # Stálá pole běhu do souboru bloku (spec H1): pole souboru mají přednost, .run-args.json doplní chybějící.
     for k, v in run_args(cwd).items():
         if k not in ("_pole", "_delky", "obnova") and k not in data and not prazdne(v):
             data[k] = v
-    delky = {k: delka_json(v) for k, v in data.items() if delka_merna(v)}
-    data["_pole"] = sorted(data)
-    data["_delky"] = delky
+    data = s_poli_a_delkami(data)
 
     jmeno = {"stavba": f".stavba-{NN}.json", "prd": f".prd-{NN}.json", "kolecko": ".kolecko.json"}[druh]
     cil = os.path.join(cwd, "docs", jmeno)
     zapis_json(cil, data)
     print(f"docs/{jmeno}: {os.path.getsize(cil)} B; pole: {', '.join(k for k in sorted(data) if k not in ('_pole', '_delky'))}{pozn}")
+    for r in pozor:
+        print(f"pozor: {r}")
 
 
 if __name__ == "__main__":

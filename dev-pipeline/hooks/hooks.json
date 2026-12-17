@@ -1,5 +1,5 @@
 {
-  "description": "dev-pipeline: guardy běhu (blast radius, guard běhu s pamětí a obrázky, hlídač kontextu subagentů, fronta těžkých příkazů), zamítnutí dialogů ke schválení v běhu (PermissionRequest), Stop hook proti stání, PreCompact varování, injekce plánu po compactu a uložení session_id při /orchestrate.",
+  "description": "dev-pipeline: guardy běhu (blast radius, guard běhu s pamětí a obrázky, hlídač kontextu subagentů, fronta těžkých příkazů), zamítnutí dialogů ke schválení v běhu (PermissionRequest), Stop hook proti stání, záznam chyby API pro hlídač limitu účtu (StopFailure), PreCompact varování, injekce plánu po compactu, převzetí běhu po změně session a uložení identity session při /orchestrate.",
   "hooks": {
     "PreToolUse": [
       {
@@ -75,7 +75,7 @@
     ],
     "SessionStart": [
       {
-        "matcher": "startup|compact|resume",
+        "matcher": "startup|compact|resume|clear",
         "hooks": [
           {
             "type": "command",
@@ -91,6 +91,17 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/on-stop.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/on-stop-failure.sh\"",
             "timeout": 10
           }
         ]

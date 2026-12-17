@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Funkční testy scripts/zprava.py nad syntetickým projektem: kostra zprávy z handoffu, vize (Cíle), zápisů nasazení
 # (Dveře · Dosah), vize-spory (dotazník otázek, pořadí Proti vizi první), follow-ups (osud) a čísel z co-dela.sh --zprava;
-# opakované spuštění zachová sekce orchestrátora a odpovědi pod „Odpověď:“. Spusť: dev-pipeline/tests/skripty/zprava.sh
+# opakované spuštění zachová sekce orchestrátora a odpovědi pod „Odpověď:“. Cesta běhu z handoffu v hlavičce, přechod na
+# plnou v Měl bys vědět a na lehké cestě položky follow-ups vzniklé v běhu (1.13.0); zpráva údržbového běhu (Cíle z dokumentu
+# údržby, sekce Údržba z docs/.vysledek-kolecko.json místo tabulky řezů, počet položek bez osudu). Spusť: dev-pipeline/tests/skripty/zprava.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/zprava-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -112,6 +114,8 @@ grep -q '^| 01 | Řazení a výběr | hotovo | 2 | jednosměrné · data | 421c0
 grep -q '^| 02 | Česká URL | selhalo (E2E, 1 pokus) | 1 |  | cc43abb0 nasazeno |' "$z" && ok || ko "zprava-rez-02: $(grep '^| 02' "$z")"
 grep -q '^- cena: \$14 (claude-sonnet-5-5 \$10, claude-opus-5-5 \$4)' "$z" && ok || ko "zprava-cena: $(grep '^- cena' "$z")"
 grep -q 'plugin dev-pipeline [0-9]' "$z" && grep -q 'větev `vize/v`' "$z" && ok || ko "zprava-hlavicka: $(sed -n 3p "$z")"
+# (1.13.0, A3) handoff bez řádku „cesta:“ je plná cesta; hlavička ji nese na konci
+sed -n 3p "$z" | grep -q ' · větev `vize/v` · cesta plná$' && ok || ko "hlavicka-cesta-bez-radku: $(sed -n 3p "$z")"
 # otázky: Proti vizi první, rozhodnuto majitelem vynecháno, prázdná Odpověď
 prvni=$(grep -n '^### ' "$z" | head -1); printf '%s' "$prvni" | grep -q 'řez 02 · popis fotky je mezi AI texty' && ok || ko "otazky-poradi: $prvni"
 [ "$(grep -c '^### ' "$z")" = 2 ] && grep -q '^Proti vizi: ř. 366' "$z" && grep -q '^Hledal jsem ve vizi: §6 mantinel 10' "$z" && [ "$(grep -c '^Odpověď:$' "$z")" = 2 ] && ok || ko "otazky-tvar: $(grep -n '^###\|^Proti\|^Odpověď' "$z")"
@@ -209,6 +213,108 @@ o=$(zp --bez-cisel --prepsat-cisla); rc=$?
 printf '%s\n' '# Vize v' '' '- **F1 Jen F.** text' '- **R1 Riziko.** text' > "$proj/docs/vize/v.md"
 o=$(zp --bez-cisel --prepsat-cisla); rc=$?
 [ $rc -eq 0 ] && printf '%s' "$o" | grep -q 'varování: vize nemá Cíle' && grep -q '^- (Cíle C se z vize nepodařilo přečíst' "$z" && grep -q '^- \*\*F1\*\* (Jen F)$' "$z" && ok || ko "bez-c-varovani: $o $(grep -n '^- ' "$z" | head -4)"
+
+# 5b. (1.13.0, A3) cesta běhu v hlavičce z řádku „cesta:“ v handoffu; přechod z lehké na plnou je záznam ve Změnách plánu
+# a zpráva ho nese v Měl bys vědět; převzatá hlavička (--bez-cisel nad minulou zprávou) dostane dnešní cestu, ne starou
+python3 - "$proj/docs/handoff.md" <<'PY2'
+import sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read()
+s = s.replace("stav běhu: čeká: finální fáze\n", "stav běhu: čeká: finální fáze\ncesta: plná (od 2026-12-17: diff 2 700 ř. nad 2 500)\n", 1)
+s = s.replace("- 2026-10-18 řez 02: rozdělen na 02 a 03 (izolace migrace).\n", "- 2026-10-18 řez 02: rozdělen na 02 a 03 (izolace migrace).\n- 2026-12-17 cesta: přechod z lehké na plnou (diff 2 700 ř. nad 2 500).\n", 1)
+open(p, "w", encoding="utf-8").write(s)
+PY2
+o=$(zp --bez-cisel --prepsat-cisla); rc=$?
+[ $rc -eq 0 ] && sed -n 3p "$z" | grep -q ' · větev `vize/v` · cesta plná (od 2026-12-17: diff 2 700 ř. nad 2 500)$' && ok || ko "hlavicka-cesta-plna: rc=$rc $(sed -n 3p "$z")"
+ved=$(sed -n '/^## Měl bys vědět/,/^## Rozhodl orchestrátor/p' "$z")
+printf '%s' "$ved" | grep -q '^- 2026-12-17 cesta: přechod z lehké na plnou (diff 2 700 ř. nad 2 500).$' && ok || ko "prechod-v-mel-bys-vedet: $ved"
+grep -q '^Položky vzniklé v běhu' "$z" && ko "plna-bez-polozek-behu: $(grep -n 'Položky vzniklé' "$z")" || ok
+grep -q '^\[rozhodnutí\] „rozhodne orchestrátor“: 1 (orchestrátor je ve finále převede na mini-řez nebo nápad)$' "$z" && ok || ko "plna-rozhodne-orchestrator: $(grep -n 'rozhodne orchestrátor' "$z")"
+o=$(zp --prepsat-cisla) && grep -q '^- cena: ' "$z" || ko "cisla-pred-prevzetim: $o"
+sed -i.bak 's/^cesta: plná.*$/cesta: lehká/' "$proj/docs/handoff.md"
+o=$(zp --bez-cisel); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -q 'čísla z minulé zprávy' && sed -n 3p "$z" | grep -q ' · větev `vize/v` · cesta lehká$' && [ "$(sed -n 3p "$z" | grep -o ' · cesta ' | wc -l | tr -d ' ')" = 1 ] && ok || ko "hlavicka-cesta-prevzata: rc=$rc $o $(sed -n 3p "$z")"
+# lehká cesta v projektu bez gitu a bez start_commit v markeru: sekce jako dnes a věta, že položky běhu nešlo oddělit
+grep -q '^2 otevřených\|^3 otevřených' "$z" && grep -q '^Položky vzniklé v běhu nešlo oddělit (docs/.orchestrator-run nenese start_commit (běh založil starší setup)); na lehké cestě se nálezy řezu neopravují a zůstávají mezi otevřenými položkami pro údržbový běh.$' "$z" && ok || ko "lehka-bez-start-commit: $(sed -n '/^## Follow-ups/,/^## Spory/p' "$z")"
+grep -q '^\[rozhodnutí\] pro majitele:' "$z" && grep -q '^\[rozhodnutí\] „rozhodne orchestrátor“: 1 (lehká cesta mini-řezy nemá, zůstávají pro údržbový běh)$' "$z" && ok || ko "lehka-sekce-jako-dnes: $(sed -n '/^## Follow-ups/,/^## Spory/p' "$z")"
+
+# 5c. (1.13.0, A4) lehká cesta v git repu s markerem se start_commit: sekce Follow-ups vypíše položky vzniklé v běhu
+# (i necommitnuté) s větou, že je vezme údržbový běh; starší položky jmenovitě ne
+lp="$tmp/lehky"; mkdir -p "$lp/docs/vize"
+zpl() { (cd "$lp" && CLAUDE_CONFIG_DIR="$tmp/cfg" python3 -I "$plugin/scripts/zprava.py" "$lp" --plugin-root "$plugin" --bez-cisel "$@" 2>&1); }
+git -C "$lp" init -q -b main; git -C "$lp" config user.email t@t; git -C "$lp" config user.name t; git -C "$lp" config commit.gpgsign false
+printf '%s\n' '# Follow-ups' '' '## Řez 01 Stará vize' '' '- [řez 01 · api] [oprava] Stará oprava z minulé vize.' '- [řez 01 · web] [rozhodnutí] rozhodne majitel: staré rozhodnutí.' > "$lp/docs/follow-ups.md"
+printf '%s\n' '# Vize w' '' '## 2. Cíle' '' '- **C1 Stav v nastavení.** Správce vidí stav připojení.' > "$lp/docs/vize/w.md"
+git -C "$lp" add -A; git -C "$lp" commit -qm 'vize: w'
+sc=$(git -C "$lp" rev-parse HEAD)
+printf '%s\n' '# Běh vize w' 'stav běhu: čeká: finální fáze' 'cesta: lehká' 'branch: vize/w · vize: docs/vize/w.md · start: 2026-12-17' '' '## Plán (živá kopie)' '' '| # | Název | Body | Záv. | Stav | Commit / E2E / pozn. |' '|---|---|---|---|---|---|' '| 1 | Stav připojení | C1 | – | hotovo | abc1234 · E2E 9/9 |' > "$lp/docs/handoff.md"
+jq -n --arg c "$sc" '{session_id:"sess-lehky", started:"2026-12-17T08:00:00Z", vize:"docs/vize/w.md", slug:"w", branch:"vize/w", start_commit:$c, cesta:"lehka"}' > "$lp/docs/.orchestrator-run"
+printf '%s\n' '' '## Řez 01 Stav připojení' '' '- [řez 01 · web] [oprava] Nález review řezu v `apps/web/src/nastaveni.tsx`.' '- [řez 01 · E2E] [oprava] čitelnost: Nastavení: stav bez popisku' >> "$lp/docs/follow-ups.md"
+git -C "$lp" add docs/follow-ups.md; git -C "$lp" commit -qm 'feat: řez 01'
+printf '%s\n' '- [řez 01 · api] [nápad] Necommitnutý nápad z uzavření.' >> "$lp/docs/follow-ups.md"
+o=$(zpl); rc=$?; zl="$lp/docs/zaverecna-zprava.md"
+[ $rc -eq 0 ] && sed -n 3p "$zl" | grep -q 'vize: `docs/vize/w.md` · .* · větev `vize/w` · cesta lehká$' && ok || ko "lehka-hlavicka: rc=$rc $o $(sed -n 3p "$zl")"
+fus=$(sed -n '/^## Follow-ups/,/^## Spory/p' "$zl")
+printf '%s\n' "$fus" | grep -q '^5 otevřených (rozhodnutí 1, oprava 3, nápad 1), 0 uzavřených' && printf '%s\n' "$fus" | grep -qx 'Položky vzniklé v běhu (3): na lehké cestě se neopravují, vezme je údržbový běh.' && ok || ko "lehka-polozky-behu-hlava: $fus"
+printf '%s\n' "$fus" | grep -qxF -- '- řez 01 · web [oprava]: Nález review řezu v `apps/web/src/nastaveni.tsx`.' && printf '%s\n' "$fus" | grep -qxF -- '- řez 01 · E2E [oprava]: čitelnost: Nastavení: stav bez popisku' && printf '%s\n' "$fus" | grep -qxF -- '- řez 01 · api [nápad]: Necommitnutý nápad z uzavření.' && ok || ko "lehka-polozky-behu: $fus"
+printf '%s\n' "$fus" | grep -q 'Stará oprava' && ko "lehka-stare-polozky: $fus" || ok
+printf '%s\n' "$fus" | grep -q -- '- řez 01 · web: rozhodne majitel: staré rozhodnutí.' && ok || ko "lehka-rozhodnuti-majitele-jako-dnes: $fus"
+# po úklidu běhu (marker smazaný) se výčet položek běhu převezme z minulé verze zprávy, jako čísla běhu
+mv "$lp/docs/.orchestrator-run" "$tmp/marker-lehky.json"
+o=$(zpl); rc=$?; fus=$(sed -n '/^## Follow-ups/,/^## Spory/p' "$zl")
+[ $rc -eq 0 ] && printf '%s\n' "$fus" | grep -qx 'Položky vzniklé v běhu (3): na lehké cestě se neopravují, vezme je údržbový běh.' && [ "$(printf '%s\n' "$fus" | grep -c '^- řez 01 · .* \[')" = 3 ] && ! printf '%s' "$fus" | grep -q 'nešlo oddělit' && ok || ko "lehka-prevzeti-po-uklidu: rc=$rc $fus"
+mv "$tmp/marker-lehky.json" "$lp/docs/.orchestrator-run"
+# běh, který žádnou položku nezaložil
+git -C "$lp" add -A; git -C "$lp" commit -qm 'docs'; jq --arg c "$(git -C "$lp" rev-parse HEAD)" '.start_commit = $c' "$lp/docs/.orchestrator-run" > "$tmp/m.json" && mv "$tmp/m.json" "$lp/docs/.orchestrator-run"
+o=$(zpl); grep -qx 'Položky vzniklé v běhu: žádné.' "$zl" && ok || ko "lehka-zadne-polozky: $(sed -n '/^## Follow-ups/,/^## Spory/p' "$zl")"
+# tentýž běh po přechodu na plnou: položky běhu zpráva nevypisuje (opraví je kolečko a mini-řezy)
+sed -i.bak 's/^cesta: lehká$/cesta: plná (od 2026-12-17: řez 02 oprava)/' "$lp/docs/handoff.md"
+o=$(zpl); grep -q '^Položky vzniklé v běhu' "$zl" && ko "po-prechodu-bez-polozek: $(grep -n 'Položky' "$zl")" || ok
+sed -n 3p "$zl" | grep -q ' · cesta plná (od 2026-12-17: řez 02 oprava)$' && ok || ko "po-prechodu-hlavicka: $(sed -n 3p "$zl")"
+
+# 5d. (1.13.0, B2) údržbový běh: řádek „cesta: údržba“ v handoffu. Nadpis „údržbový běh <slug>“, Cíle z docs/udrzba.md, místo
+# tabulky řezů sekce Údržba s čísly vlny dluhu a seznamem jen_testem z docs/.vysledek-kolecko.json (pole, které soubor nenese,
+# je „nezjištěno“), ve Follow-ups počet otevřených položek bez osudu
+up="$tmp/udrzba"; mkdir -p "$up/docs"
+zpu() { (cd "$up" && CLAUDE_CONFIG_DIR="$tmp/cfg" python3 -I "$plugin/scripts/zprava.py" "$up" --plugin-root "$plugin" --bez-cisel "$@" 2>&1); }
+printf '%s\n' '# Běh vize udrzba-2026-12-18' 'stav běhu: čeká: finální fáze' 'cesta: údržba' 'branch: udrzba/2026-12-18 · vize: docs/udrzba.md · start: 2026-12-18' 'session: sess-udrzba' '' '## Změny plánu' '' '## Poznámky pro navázání' '' '- nic' > "$up/docs/handoff.md"
+jq -n '{session_id:"sess-udrzba", started:"2026-12-18T08:00:00Z", vize:"docs/udrzba.md", slug:"udrzba-2026-12-18", branch:"udrzba/2026-12-18", start_commit:"3d9bfd2aa0c1", cesta:"udrzba"}' > "$up/docs/.orchestrator-run"
+printf '%s\n' '# Údržba projektu' '' '## Cíle' '' '- **C1 Dluh klesá.** Počet otevřených položek s osudem oprava po běhu klesne.' '- **C2 Chování se nemění.** Mimo opravené položky se chování nemění.' '' '## Ne-cíle' '' '- Nová funkce **není** součást údržby.' '' '## Mantinely a Povolení' '' '- **PV1 Nasazení.** Účel: nasadit opravy dluhu.' '' '## Provozní poznámky' '' '- **Merge do main po běhu:** ano' > "$up/docs/udrzba.md"
+printf '%s\n' '# Follow-ups' '' '## Řez 03 Stará vize' '' '- [řez 03 · api] [oprava] Otevřená oprava.' '- [řez 03 · web] [rozhodnutí] rozhodne orchestrátor: TTL 30, nebo 60.' '- [řez 03 · web] Položka bez osudu jedna.' '- [řez 03 · web] Položka bez osudu dvě.' '- Položka bez osudu tři.' '- ~~[řez 03 · api] [oprava] Opraveno.~~ VYŘEŠENO 2026-12-18: kolečko' > "$up/docs/follow-ups.md"
+# bez souboru výsledku kolečka (kolečko nedoběhlo k závěru)
+o=$(zpu); rc=$?; zu="$up/docs/zaverecna-zprava.md"
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -q 'Cílů 2, údržbový běh, otázek' && ok || ko "udrzba-vystup: rc=$rc $o"
+[ "$(sed -n 1p "$zu")" = '# Závěrečná zpráva: údržbový běh udrzba-2026-12-18' ] && sed -n 3p "$zu" | grep -q '^vize: `docs/udrzba.md` · plugin dev-pipeline .* · větev `udrzba/2026-12-18` · cesta údržba$' && ok || ko "udrzba-hlavicka: $(sed -n 1,3p "$zu")"
+grep -qx '## Cíle údržby' "$zu" && grep -q '^- \*\*C1\*\* (Dluh klesá)$' "$zu" && grep -q '^- \*\*C2\*\* (Chování se nemění)$' "$zu" && ! grep -q '^## Cíle vize' "$zu" && ok || ko "udrzba-cile: $(grep -n '^## Cíle\|^- \*\*C' "$zu")"
+! grep -q '^## Řezy' "$zu" && ! grep -q '^| řez |' "$zu" && ! grep -q 'tabulka plánu' "$zu" && ok || ko "udrzba-bez-tabulky-rezu: $(grep -n 'Řezy\|řez |\|tabulka' "$zu")"
+ud=$(sed -n '/^## Údržba/,/^## Čísla běhu/p' "$zu")
+printf '%s\n' "$ud" | grep -qx -- '- nezjištěno (docs/.vysledek-kolecko.json chybí: kolečko nedoběhlo k závěru, nebo je běh uklizený)' && ok || ko "udrzba-bez-vysledku: $ud"
+fus=$(sed -n '/^## Follow-ups/,/^## Spory/p' "$zu")
+printf '%s\n' "$fus" | grep -q '^5 otevřených (rozhodnutí 1, oprava 1, bez osudu 3), 1 uzavřených' && printf '%s\n' "$fus" | grep -qx 'Otevřených položek bez osudu: 3 (vlna dluhu bere jen položky s osudem oprava; roztřídění položek bez osudu je mimo běh).' && ok || ko "udrzba-bez-osudu: $fus"
+printf '%s\n' "$fus" | grep -q '^\[rozhodnutí\] „rozhodne orchestrátor“: 1 (údržbový běh je nerozhoduje, zůstávají otevřené)$' && ! printf '%s' "$fus" | grep -q 'Položky vzniklé v běhu' && ok || ko "udrzba-rozhodne-orchestrator: $fus"
+# soubor výsledku podle kontraktu: objekt dluh s čísly (opraveno, odmitnuto, bez_testu, uz_vyreseno, citelnost) a seznam jen_testem
+jq -n '{follow_ups:["a"], odmitnute:[{id:"x"}], reports:["docs/reviews/kolecko-dluh-1.md"], dluh_opraveno:["p1","p2","p3","p4","p5"], dluh_uz_vyreseno:["u1"],
+  dluh:{polozek:9, opraveno:5, odmitnuto:3, uz_vyreseno:1, varek:1, bez_testu:2, citelnost:{polozek:12, opraveno:10, zbyva:2}},
+  jen_testem:["AK4 odeslání zkušební zprávy (zápis na číslo majitele mimo stálé Povolení)", "AK7 reseed\n  produkční tabulky"]}' > "$up/docs/.vysledek-kolecko.json"
+o=$(zpu); rc=$?; ud=$(sed -n '/^## Údržba/,/^## Čísla běhu/p' "$zu")
+[ $rc -eq 0 ] && printf '%s\n' "$ud" | grep -qx -- '- opravy dluhu: opraveno 5, odmítnuto 3 (z toho bez testu 2), už vyřešeno dříve 1' && printf '%s\n' "$ud" | grep -qx -- '- čitelnost: opraveno 10 z 12, ve follow-ups zbývá 2' && ok || ko "udrzba-cisla-dluhu: rc=$rc $ud"
+printf '%s\n' "$ud" | grep -qx -- '- jen testem (2): kritéria E2E mimo stálé Povolení, kolečko je živě neměřilo' && printf '%s\n' "$ud" | grep -qxF -- '  - AK4 odeslání zkušební zprávy (zápis na číslo majitele mimo stálé Povolení)' && printf '%s\n' "$ud" | grep -qxF -- '  - AK7 reseed produkční tabulky' && ok || ko "udrzba-jen-testem: $ud"
+# po úklidu běhu (marker i soubor výsledku pryč, handoff zůstává): sekce Údržba se převezme z minulé verze zprávy
+mv "$up/docs/.vysledek-kolecko.json" "$tmp/vk.json"; mv "$up/docs/.orchestrator-run" "$tmp/marker-udrzba.json"
+o=$(zpu); rc=$?; ud=$(sed -n '/^## Údržba/,/^## Čísla běhu/p' "$zu")
+[ $rc -eq 0 ] && printf '%s\n' "$ud" | grep -qx -- '- opravy dluhu: opraveno 5, odmítnuto 3 (z toho bez testu 2), už vyřešeno dříve 1' && [ "$(printf '%s\n' "$ud" | grep -c '^  - AK')" = 2 ] && [ "$(sed -n 1p "$zu")" = '# Závěrečná zpráva: údržbový běh udrzba-2026-12-18' ] && grep -q '^- \*\*C1\*\* (Dluh klesá)$' "$zu" && ok || ko "udrzba-po-uklidu: rc=$rc $ud $(sed -n 1p "$zu")"
+mv "$tmp/marker-udrzba.json" "$up/docs/.orchestrator-run"
+# starší tvar souboru (jen plné seznamy, bez objektu dluh a bez jen_testem): co nejde zjistit, je „nezjištěno“
+jq 'del(.dluh, .jen_testem)' "$tmp/vk.json" > "$up/docs/.vysledek-kolecko.json"
+o=$(zpu); ud=$(sed -n '/^## Údržba/,/^## Čísla běhu/p' "$zu")
+printf '%s\n' "$ud" | grep -qx -- '- opravy dluhu: opraveno 5, odmítnuto nezjištěno (z toho bez testu nezjištěno), už vyřešeno dříve 1' && printf '%s\n' "$ud" | grep -qx -- '- jen testem: nezjištěno (docs/.vysledek-kolecko.json pole jen_testem nenese)' && ! printf '%s' "$ud" | grep -q 'čitelnost:' && ok || ko "udrzba-nezjisteno: $ud"
+jq '.jen_testem = [] | .dluh = {opraveno: 0, odmitnuto: 0}' "$tmp/vk.json" > "$up/docs/.vysledek-kolecko.json"
+o=$(zpu); ud=$(sed -n '/^## Údržba/,/^## Čísla běhu/p' "$zu")
+printf '%s\n' "$ud" | grep -qx -- '- opravy dluhu: opraveno 0, odmítnuto 0 (z toho bez testu nezjištěno), už vyřešeno dříve 1' && printf '%s\n' "$ud" | grep -qx -- '- jen testem: žádné kritérium (kolečko nevynechalo žádné živé měření)' && ok || ko "udrzba-prazdne-jen-testem: $ud"
+# bez položek bez osudu vypíše nulu; handoff s nadpisem „Údržbový běh“ a bez markeru dá slug i dokument údržby
+printf '%s\n' '# Follow-ups' '' '- [řez 03 · api] [oprava] Otevřená oprava.' > "$up/docs/follow-ups.md"
+rm -f "$up/docs/.orchestrator-run" "$zu"; sed -i.bak -e 's/^# Běh vize udrzba-2026-12-18$/# Údržbový běh udrzba-2026-12-19/' -e 's/^branch: .*$/branch: udrzba\/2026-12-19/' "$up/docs/handoff.md"
+o=$(zpu); rc=$?
+[ $rc -eq 0 ] && [ "$(sed -n 1p "$zu")" = '# Závěrečná zpráva: údržbový běh udrzba-2026-12-19' ] && sed -n 3p "$zu" | grep -q '^vize: `docs/udrzba.md` · ' && grep -q '^- \*\*C2\*\* (Chování se nemění)$' "$zu" && grep -qx 'Otevřených položek bez osudu: 0 (vlna dluhu bere jen položky s osudem oprava; roztřídění položek bez osudu je mimo běh).' "$zu" && ok || ko "udrzba-bez-markeru: rc=$rc $o $(sed -n 1,3p "$zu")"
 
 # 6. bez handoffu i markeru: kód 2; --help
 rm -rf "$tmp/prazdny"; mkdir -p "$tmp/prazdny/docs"

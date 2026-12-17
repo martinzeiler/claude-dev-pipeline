@@ -4,7 +4,8 @@
 Použití:
   zprava.py <cwd> --plugin-root <root> [--vystup docs/zaverecna-zprava.md] [--bez-cisel] [--prepsat-cisla] [--session <dir>]
 
-Co skládá: hlavičku (vize, verze pluginu, od–do a délka), pevný blok Cílů se značkami a názvy do 5 slov z vize (C vždy,
+Co skládá: hlavičku (vize, verze pluginu, od–do a délka, větev a cesta běhu z řádku „cesta:“ v docs/handoff.md; handoff
+bez řádku je plná cesta), pevný blok Cílů se značkami a názvy do 5 slov z vize (C vždy,
 ve tvaru „**C1** text“ i „**C1 Název.** text“; F a R, když je vize má; bez C varování), sekci Rozhodni (próza
 orchestrátora a dotazník ze docs/vize-spory.md: každý otevřený záznam jako blok s účelem, navrženou odpovědí, řádkem
 „Proti vizi“ a prázdným řádkem „Odpověď:“; nejdřív záznamy s „Proti vizi“ a s rozhodnutím, pak ostatní), sekci Měl bys
@@ -13,7 +14,15 @@ s řádkem „**Uzavřel orchestrátor:**“, jeden řádek na záznam, spojené
 (řez, název, stav, pokusy z výsledků bloků, Dveře · Dosah ze zápisů nasazení docs/e2e/rez-NN-nasazeni*.md, poznámka),
 čísla běhu z `co-dela.sh --zprava` (cena, délka, agenti, restarty, compacty orchestrátora, předávky, bloky, zamítnuté
 dialogy), follow-ups podle osudu s [rozhodnutí] pro majitele (scripts/follow-ups.py;
-položky „rozhodne orchestrátor:“ jen počtem) a seznam všech záznamů vize-spory. Otevřený záznam = bez řádku
+položky „rozhodne orchestrátor:“ jen počtem; na lehké cestě navíc položky vzniklé v běhu, `follow-ups.py --beh`, s větou, že
+je vezme údržbový běh, a když marker běhu start_commit nenese, větu, že je oddělit nešlo) a seznam všech záznamů vize-spory.
+Přechod z lehké cesty na plnou je záznam ve Změnách plánu handoffu, takže ho nese sekce Měl bys vědět.
+
+Údržbový běh (řádek „cesta: údržba“ v handoffu): nadpis „údržbový běh <slug>“, Cíle z dokumentu údržby (marker.vize, jinak
+docs/udrzba.md) v sekci Cíle údržby, místo tabulky řezů sekce Údržba s čísly vlny dluhu z docs/.vysledek-kolecko.json
+(opraveno, odmítnuto, z toho bez testu, už vyřešeno; čitelnost) a se seznamem `jen_testem` (kritéria E2E mimo stálé Povolení,
+která kolečko živě neměřilo); sekce Follow-ups nese navíc počet otevřených položek bez osudu. Pole, které soubor výsledku
+nenese, je „nezjištěno“. Otevřený záznam = bez řádku
 „**Rozhodnuto majitelem:**“ (starší tvar: „rozhodnuto majitelem“ v „Co by to rozhodlo“), „**Uzavřel orchestrátor:**“
 i „**Měl bys vědět:**“.
 
@@ -46,6 +55,8 @@ SEKCE_ORCH = [
                            "bez zastavení napiš „žádné“)"),
 ]
 STARE_NAZVY = {"ROZHODNUTÍ PRO TEBE": "Rozhodni"}
+CESTA = re.compile(r"^cesta:\s*(lehká|plná|údržba)(?![\w-])\s*(.*)$", re.I)
+CESTA_V_HLAVICCE = re.compile(r"\s·\scesta (?:lehká|plná|údržba)(?![\w-]).*$")
 
 
 def nacti(cesta):
@@ -71,14 +82,20 @@ def slov(text, n=5):
 
 def handoff(cwd):
     txt = nacti(os.path.join(cwd, "docs", "handoff.md"))
-    h = {"slug": None, "vize": None, "branch": None, "start": None, "session": None, "radky": []}
+    h = {"slug": None, "vize": None, "branch": None, "start": None, "session": None, "cesta": None, "radky": []}
     if not txt:
         return h
-    hlavicka = None
+    hlavicka, v_hlave = None, True
     for l in txt.splitlines():
-        m = re.match(r"^#\s*Běh vize\s+(.+)$", l)
+        m = re.match(r"^#\s*(?:Běh vize|Údržbový běh)\s+(.+)$", l)
         if m:
             h["slug"] = m.group(1).strip()
+        # Cesta běhu: řádek „cesta: lehká | plná | plná (od <datum>: <důvod>) | údržba“ pod „stav běhu:“, jen v hlavě handoffu
+        if l.startswith("## "):
+            v_hlave = False
+        m = CESTA.match(l.strip()) if v_hlave and h["cesta"] is None else None
+        if m:
+            h["cesta"] = (m.group(1).lower() + " " + m.group(2).strip()).strip()
         for klic in ("vize", "branch", "start", "session"):
             m = re.search(r"(?:^|·)\s*" + klic + r":\s*([^·]+)", l)
             if m and h[klic] is None and not l.startswith("|"):
@@ -216,17 +233,73 @@ def sekce_zpravy(txt):
     return sekce, hlavicka
 
 
+def cele(v):
+    """Počet jako text; cokoli jiného než celé číslo je „nezjištěno“ (nic se nedopočítává z hlavy)."""
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) else "nezjištěno"
+
+
+def sekce_udrzby(cwd):
+    """Řádky sekce Údržba z docs/.vysledek-kolecko.json (závěr kolečka): čísla vlny dluhu a seznam jen_testem; None,
+    když soubor chybí nebo nenese objekt."""
+    try:
+        with open(os.path.join(cwd, "docs", ".vysledek-kolecko.json"), encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(v, dict):
+        return None
+    d = v.get("dluh") if isinstance(v.get("dluh"), dict) else {}
+
+    def pocet(klic, seznam):
+        # počet z objektu dluh, jinak délka plného seznamu, který závěr do souboru zapsal
+        if isinstance(d.get(klic), int) and not isinstance(d.get(klic), bool):
+            return d[klic]
+        return len(v[seznam]) if seznam and isinstance(v.get(seznam), list) else None
+
+    out = [f"- opravy dluhu: opraveno {cele(pocet('opraveno', 'dluh_opraveno'))}, odmítnuto {cele(pocet('odmitnuto', None))} "
+           f"(z toho bez testu {cele(pocet('bez_testu', None))}), už vyřešeno dříve {cele(pocet('uz_vyreseno', 'dluh_uz_vyreseno'))}"]
+    c = d.get("citelnost")
+    if isinstance(c, dict):
+        out.append(f"- čitelnost: opraveno {cele(c.get('opraveno'))} z {cele(c.get('polozek'))}, ve follow-ups zbývá {cele(c.get('zbyva'))}")
+    jt = v.get("jen_testem")
+    if not isinstance(jt, list):
+        out.append("- jen testem: nezjištěno (docs/.vysledek-kolecko.json pole jen_testem nenese)")
+    elif not jt:
+        out.append("- jen testem: žádné kritérium (kolečko nevynechalo žádné živé měření)")
+    else:
+        out.append(f"- jen testem ({len(jt)}): kritéria E2E mimo stálé Povolení, kolečko je živě neměřilo")
+        out.extend(f"  - {' '.join(str(x).split())}" for x in jt)
+    return out
+
+
+def polozky_behu_z_minule(sekce):
+    """Odstavec „Položky vzniklé v běhu (N): …“ s odrážkami (nebo „…: žádné.“) ze sekce Follow-ups minulé verze zprávy."""
+    out = []
+    for l in sekce.splitlines():
+        if not out and not re.match(r"^Položky vzniklé v běhu(?: \(\d+\))?: ", l):
+            continue
+        if out and not l.strip():
+            break
+        out.append(l)
+    return out
+
+
 def spust(prikaz, cwd):
+    return spust_s_chybou(prikaz, cwd)[0]
+
+
+def spust_s_chybou(prikaz, cwd):
+    """(JSON ze stdout, None) při kódu 0, jinak (None, poslední řádek stderr)."""
     try:
         r = subprocess.run(prikaz, cwd=cwd, capture_output=True, text=True, timeout=900)
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, str(e)
     if r.returncode != 0 or not r.stdout.strip():
-        return None
+        return None, (r.stderr.strip().splitlines() or [f"kód {r.returncode}"])[-1]
     try:
-        return json.loads(r.stdout)
+        return json.loads(r.stdout), None
     except ValueError:
-        return None
+        return None, "výstup není JSON"
 
 
 def existujici(cesta):
@@ -295,10 +368,13 @@ def main(argv):
     except (OSError, ValueError):
         pass
     slug = marker.get("slug") or h["slug"]
-    if not slug and not h["radky"]:
+    # Handoff bez řádku „cesta:“ je plná cesta (běh založený starším setupem).
+    cesta = h["cesta"] or "plná"
+    lehka, udrzba = cesta.split()[0] == "lehká", cesta.split()[0] == "údržba"
+    if not slug and not h["radky"] and not udrzba:
         print("zprava: chybí docs/handoff.md s tabulkou plánu (nebo docs/.orchestrator-run)", file=sys.stderr)
         return 2
-    vize_rel = marker.get("vize") or h["vize"] or (f"docs/vize/{slug}.md" if slug else "")
+    vize_rel = marker.get("vize") or h["vize"] or ("docs/udrzba.md" if udrzba else f"docs/vize/{slug}.md" if slug else "")
     vize_abs = vize_rel if os.path.isabs(vize_rel) else os.path.join(cwd, vize_rel)
     vize_txt = nacti(vize_abs)
     verze = "nezjištěno"
@@ -314,7 +390,10 @@ def main(argv):
         if opt["session"]:
             prikaz += ["--session", opt["session"]]
         cisla = spust(prikaz, cwd)
-    fu = spust([sys.executable, "-I", os.path.join(root, "scripts", "follow-ups.py"), cwd, "--json"], cwd) or {}
+    fu_skript = [sys.executable, "-I", os.path.join(root, "scripts", "follow-ups.py"), cwd]
+    fu = spust(fu_skript + ["--json"], cwd) or {}
+    # Lehká cesta nálezy řezu neopravuje: zpráva vypíše položky vzniklé v běhu (start_commit z markeru čte follow-ups.py --beh).
+    fu_behu, fu_behu_chyba = spust_s_chybou(fu_skript + ["--beh", "--json"], cwd) if lehka and fu else (None, None)
     dd = dvere_dosah(cwd)
     spory = vize_spory(cwd)
     vystup = opt["vystup"] if os.path.isabs(opt["vystup"]) else os.path.join(cwd, opt["vystup"])
@@ -327,16 +406,17 @@ def main(argv):
                and not stara_cisla.strip().startswith("- nezjištěno"))
 
     out = []
-    out.append(f"# Závěrečná zpráva: {slug or 'běh vize'}")
+    out.append(f"# Závěrečná zpráva: {('údržbový běh ' + (slug or '')).strip() if udrzba else slug or 'běh vize'}")
     out.append("")
     od = fmt_cas(cisla.get("od")) if cisla else fmt_cas(marker.get("started")) if marker else (h["start"] or "nezjištěno")
     do = fmt_cas(cisla.get("do")) if cisla else "nezjištěno"
     delka = f"{cisla['delka_h']} h" if cisla and cisla.get("delka_h") is not None else "nezjištěno"
     if prevzit and stara_hlavicka:
-        out.append(stara_hlavicka)
+        out.append(CESTA_V_HLAVICCE.sub("", stara_hlavicka) + f" · cesta {cesta}")
     else:
         out.append(f"vize: `{vize_rel or 'nezjištěno'}` · plugin dev-pipeline {verze} · běh {od} až {do} ({delka})"
-                   + (f" · větev `{marker.get('branch') or h['branch']}`" if (marker.get("branch") or h["branch"]) else ""))
+                   + (f" · větev `{marker.get('branch') or h['branch']}`" if (marker.get("branch") or h["branch"]) else "")
+                   + f" · cesta {cesta}")
     out.append("")
     out.append("<!-- kostru skládá scripts/zprava.py z dokumentů běhu; sekce mezi značkami orchestrátor píše orchestrátor, zbytek skript při dalším spuštění přepíše -->")
     out.append("")
@@ -347,7 +427,7 @@ def main(argv):
         out.append("<!-- /orchestrátor -->")
         out.append("")
 
-    out.append("## Cíle vize")
+    out.append("## Cíle údržby" if udrzba else "## Cíle vize")
     out.append("")
     cl = cile(vize_txt)
     bez_c = bool(vize_txt) and not any(z.startswith("C") for z, _ in cl)
@@ -421,11 +501,25 @@ def main(argv):
         out.append("Nic.")
     out.append("")
 
-    out.append("## Řezy")
-    out.append("")
-    if prevzit and stare_sekce.get("Řezy", "").strip():
-        out.append(stare_sekce["Řezy"].strip("\n"))
+    kol = (cisla or {}).get("kolecko")
+    if udrzba:
+        # Údržbový běh nemá řezy: místo tabulky čísla vlny dluhu a kritéria, která kolečko živě neměřilo
+        out.append("## Údržba")
+        out.append("")
+        radky_udrzby = sekce_udrzby(cwd)
+        if radky_udrzby is None and stare_sekce.get("Údržba", "").strip():
+            out.append(stare_sekce["Údržba"].strip("\n"))
+        else:
+            if kol:
+                out.append(f"Kolečko: {'hotovo' if kol.get('ok') else 'selhalo'}" + (f" ({kol.get('faze')})" if kol.get("faze") else "")
+                           + (f": {kol.get('detail')}" if kol.get("detail") else ""))
+                out.append("")
+            out.extend(radky_udrzby if radky_udrzby is not None else
+                       ["- nezjištěno (docs/.vysledek-kolecko.json chybí: kolečko nedoběhlo k závěru, nebo je běh uklizený)"])
+    elif prevzit and stare_sekce.get("Řezy", "").strip():
+        out += ["## Řezy", "", stare_sekce["Řezy"].strip("\n")]
     else:
+        out += ["## Řezy", ""]
         out.append("| řez | název | stav | pokusy | dveře · dosah | pozn. |")
         out.append("|---|---|---|---|---|---|")
         rezy_c = (cisla or {}).get("rezy") or {}
@@ -436,7 +530,6 @@ def main(argv):
             out.append(f"| {r['rez']} | {r['nazev']} | {r['stav'] or (rc.get('vysledek') or '')} | {pokusy if pokusy is not None else ''} | {dvd} | {r['pozn']} |")
         if not h["radky"]:
             out.append("| | (tabulka plánu v docs/handoff.md nenalezena) | | | | |")
-        kol = (cisla or {}).get("kolecko")
         if kol:
             out.append("")
             out.append(f"Kolečko: {'hotovo' if kol.get('ok') else 'selhalo'}" + (f" ({kol.get('faze')})" if kol.get("faze") else "")
@@ -488,7 +581,33 @@ def main(argv):
                 out.append(f"- {hlava} · {p.get('oblast')}: {p.get('text')}")
         if orch_rozh:
             out.append("")
-            out.append(f"[rozhodnutí] „rozhodne orchestrátor“: {len(orch_rozh)} (orchestrátor je ve finále převede na mini-řez nebo nápad)")
+            out.append(f"[rozhodnutí] „rozhodne orchestrátor“: {len(orch_rozh)} "
+                       + ("(lehká cesta mini-řezy nemá, zůstávají pro údržbový běh)" if lehka
+                          else "(údržbový běh je nerozhoduje, zůstávají otevřené)" if udrzba
+                          else "(orchestrátor je ve finále převede na mini-řez nebo nápad)"))
+        if udrzba:
+            out.append("")
+            out.append(f"Otevřených položek bez osudu: {pocty.get('bez osudu', 0)} (vlna dluhu bere jen položky s osudem oprava; "
+                       "roztřídění položek bez osudu je mimo běh).")
+        if lehka:
+            out.append("")
+            if fu_behu is not None:
+                pol = fu_behu.get("polozky") or []
+                if pol:
+                    out.append(f"Položky vzniklé v běhu ({len(pol)}): na lehké cestě se neopravují, vezme je údržbový běh.")
+                    for p in pol:
+                        hlava = "kolečko" if p.get("rez") == "kolecko" else f"řez {p.get('rez')}"
+                        out.append(f"- {hlava} · {p.get('oblast')} [{p.get('osud')}]: {p.get('text')}")
+                else:
+                    out.append("Položky vzniklé v běhu: žádné.")
+            elif polozky_behu_z_minule(stare_sekce.get("Follow-ups", "")):
+                # po úklidu běhu marker chybí: výčet se převezme z minulé verze zprávy, jako čísla běhu
+                out.extend(polozky_behu_z_minule(stare_sekce["Follow-ups"]))
+            else:
+                # důvod z hlášky follow-ups.py bez rady pro volajícího („; hash dej přes --od-commitu <hash>“)
+                duvod = re.sub(r"^follow-ups: (?:--beh: )?", "", fu_behu_chyba or "").split("; hash dej")[0].strip()
+                out.append("Položky vzniklé v běhu nešlo oddělit" + (f" ({duvod})" if duvod else "") + "; na lehké cestě se "
+                           "nálezy řezu neopravují a zůstávají mezi otevřenými položkami pro údržbový běh.")
     else:
         out.append("nezjištěno (docs/follow-ups.md chybí nebo follow-ups.py selhal)")
     out.append("")
@@ -518,7 +637,7 @@ def main(argv):
     rel = os.path.relpath(vystup, cwd)
     vychozi = dict(SEKCE_ORCH)
     zachovano = sum(1 for k, v in sekce_stare.items() if v.strip() and v.strip() != vychozi.get(k, ""))
-    print(f"{rel}: {os.path.getsize(vystup)} B; Cílů {len(cl)}, řezů {len(h['radky'])}, otázek {len(otazky)} z {len(spory)} záznamů, "
+    print(f"{rel}: {os.path.getsize(vystup)} B; Cílů {len(cl)}, {'údržbový běh' if udrzba else 'řezů ' + str(len(h['radky']))}, otázek {len(otazky)} z {len(spory)} záznamů, "
           f"uzavřel orchestrátor {uzavreno}, follow-ups {fu.get('otevrene', 'nezjištěno') if fu else 'nezjištěno'}, "
           f"čísla {'ano' if cisla else 'z minulé zprávy' if prevzit else 'ne'}; "
           f"doplň sekce: {', '.join(n for n, _ in SEKCE_ORCH)}"

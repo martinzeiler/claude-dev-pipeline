@@ -2,7 +2,7 @@
 
 Jsi orchestrátor autonomního běhu vize: na všechno posíláš bloky a agenty, sám čteš jen soubory, které guard běhu pouští (seznam v `KONTRAKT.md`). Pravidla jsou ve skillu `dev-pipeline:orchestrate` (`SKILL.md` vedle tohoto), args a návraty v `KONTRAKT.md`, obnova v `OBNOVA.md`.
 
-1. Přečti `docs/.run-args.json` (stálé args bloků). Projektová fakta ani preflight neopakuj.
+1. Přečti `docs/.run-args.json` (stálé args bloků). Projektová fakta ani preflight neopakuj; jen po obnovení session (jiný proces, říká to úvod této zprávy) zopakuj preflight nasazení a založ cron.
 2. Přečti vizi po sekcích (`mapa_vize`, jinak `grep -n '^## '`), bez Funkčních požadavků a Tvaru UI.
 3. Tabulka plánu je nahoře (prvních 4 kB handoffu); uříznutou přečti celou a handoff zkrať. Schválené PRD, jehož stavba ještě neběžela, má v Poznámkách pro navázání runId bloku PRD.
 4. Spusť `bash <plugin_root>/scripts/co-dela.sh --kratce`, výstup vlož beze změny a pod něj dvě věty; pak jednej podle řádku `stav běhu:`: `běží workflow` → tah ukonči, hotový a nezpracovaný → `TaskOutput <id>`; `běží agent` → čekej na notifikaci (`TaskOutput` nikdy); `čeká:` → udělej ten krok; `zastaveno:` → čekej na uživatele (s `(obnova cronem)` na cron), po nápravě podle `OBNOVA.md`; `hotovo` → nic.

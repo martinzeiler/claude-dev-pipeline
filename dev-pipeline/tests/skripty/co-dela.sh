@@ -2,7 +2,8 @@
 # Funkční testy scripts/co-dela.sh nad syntetickou session: předávky jen z docs/.kontext.jsonl (za běh a za řez přes
 # všechny bloky), bez logu záloha z výsledků bloků, název části z docs/.stavba-NN.json u labelu agenta, compacty
 # orchestrátora z logu, zamítnuté dialogy (hook dialog-v-behu.sh), --zprava (čísla běhu jako JSON), řez s písmenem jako
-# vlastní klíč, restarty z journalu se sjednocenou ztrátou a „čeká“ / „commit se suitou“ místo „píše před“.
+# vlastní klíč, restarty z journalu se sjednocenou ztrátou a „čeká“ / „commit se suitou“ místo „píše před“,
+# běhy Workflow předchozí session po převzetí běhu (marker predchozi_session) a --kontext-rezu (jeden řádek o řezu).
 # Spusť: dev-pipeline/tests/skripty/co-dela.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
@@ -261,6 +262,130 @@ for c in $ne; do
 done
 # krátký výpis má stejný řádek agenta (je seříznutý na 12 řádků, proto stačí kterýkoli stav)
 o=$(r19 --kratce); if printf '%s\n' "$o" | grep -qE '· (čeká|commit se suitou)'; then ok; else ko "kratce-stav: $o"; fi
+
+# --- převzetí běhu jinou session (marker nese predchozi_session): journal běžícího bloku zůstal ve staré session, nové
+# transkripty agentů jdou do nové; běžící blok se ukáže se živými agenty obou session, doběhlý blok staré session taky
+pp="$tmp/pp"; mkdir -p "$pp/docs"
+jq -n '{session_id:"sess-nova", predchozi_session:"sess-stara", started:"2026-12-05T08:00:00Z", vize:"docs/vize/v.md", slug:"v"}' > "$pp/docs/.orchestrator-run"
+pslug=$(cd "$pp" && pwd | sed 's/[^a-zA-Z0-9]/-/g'); stara="$tmp/cfg/projects/$pslug/sess-stara"; nova="$tmp/cfg/projects/$pslug/sess-nova"
+mkdir -p "$stara/subagents/workflows/wf_bezi-30" "$stara/subagents/workflows/wf_hotovo-29" "$stara/workflows/scripts"
+printf "phases: [\n  { title: 'Implementace' },\n  { title: 'Review' },\n]\n" > "$stara/workflows/scripts/blok-stavby-wf_bezi-30.js"
+{
+  jq -cn '{type:"started", agentId:"s1", key:"s1", label:"implement:řez 30:1", phase:"Implementace"}'
+  jq -cn '{type:"result", agentId:"s1", result:{}}'
+  jq -cn '{type:"started", agentId:"s2", key:"s2", label:"review:řez 30:1", phase:"Review"}'
+  jq -cn '{type:"started", agentId:"n1", key:"n1", label:"fix:řez 30:1.1", phase:"Review"}'
+} > "$stara/subagents/workflows/wf_bezi-30/journal.jsonl"
+jq -cn '{type:"assistant", timestamp:"2026-12-05T10:00:00Z", message:{content:[{type:"tool_use", name:"Read", input:{file_path:"/x"}}]}}' > "$stara/subagents/workflows/wf_bezi-30/agent-s2.jsonl"
+jq -n '{status:"completed", workflowName:"blok-stavby", args:{rez:"29"}, result:{ok:true, vysledek:"hotovo"}}' > "$stara/workflows/wf_hotovo-29.json"
+pp_run() { (cd "$pp" && CLAUDE_CONFIG_DIR="$tmp/cfg" bash "$plugin/scripts/co-dela.sh" "$@" 2>&1); }
+# nová session zatím nemá adresář (žádný agent v ní nezačal): výpis jde z předchozí
+o=$(pp_run); printf '%s\n' "$o" | grep -q '^▶ stavba řezu 30 ' && printf '%s\n' "$o" | grep -q '^ *review řez 30 · kolo 1 · píše před ' && ok || ko "predchozi-bez-nove: $o"
+printf '%s' "$o" | grep -q 'neexistuje' && ko "predchozi-neexistuje: $o" || ok
+o=$(pp_run --bezici); [ "$(printf '%s' "$o" | jq -c '.')" = '[{"wf":"wf_bezi-30","name":"blok-stavby","rez":"30","zombie":false}]' ] && ok || ko "predchozi-bezici: $o"
+# runtime založil adresář běhu v nové session a píše do něj transkript nového agenta: agent n1 není „startuje“
+mkdir -p "$nova/subagents/workflows/wf_bezi-30"
+jq -cn '{type:"assistant", timestamp:"2026-12-05T10:05:00Z", message:{content:[{type:"tool_use", name:"Bash", input:{command:"pnpm test"}}]}}' > "$nova/subagents/workflows/wf_bezi-30/agent-n1.jsonl"
+o=$(pp_run)
+printf '%s\n' "$o" | grep -q '^ *fix řez 30 · kolo 1 · balíček 1 · píše před ' && printf '%s\n' "$o" | grep -q '^ *review řez 30 · kolo 1 · píše před ' && ! printf '%s' "$o" | grep -q 'startuje' && ok || ko "predchozi-agenti-obou: $o"
+[ "$(printf '%s\n' "$o" | grep -c '^▶ stavba řezu 30 ')" = 1 ] && printf '%s' "$o" | grep -q 'fáze 2/2 Review' && ok || ko "predchozi-jeden-blok: $o"
+o=$(pp_run --zprava); [ "$(printf '%s' "$o" | jq -c '[.agentu, .bloky.hotovo, .rezy["29"].vysledek]')" = '[2,1,"hotovo"]' ] && ok || ko "predchozi-zprava: $o"
+# běhy propojené odkazem (skript převzetí) se nepočítají dvakrát; status line dostane předchozí session z markeru
+ln -s "$stara/subagents/workflows/wf_hotovo-29" "$nova/subagents/workflows/wf_hotovo-29"; mkdir -p "$nova/workflows"; ln -s "$stara/workflows/wf_hotovo-29.json" "$nova/workflows/wf_hotovo-29.json"
+: > "$stara/subagents/workflows/wf_hotovo-29/agent-h1.jsonl"
+o=$(pp_run --zprava); [ "$(printf '%s' "$o" | jq -c '[.agentu, .bloky.hotovo]')" = '[3,1]' ] && ok || ko "predchozi-odkazy-jednou: $o"
+o=$(jq -cn --arg t "$nova.jsonl" --arg c "$pp" '{transcript_path:$t, cwd:$c}' | (cd "$tmp" && bash "$plugin/scripts/co-dela.sh" --status 2>&1))
+case "$o" in "▶ 2 · "*) ok ;; *) ko "predchozi-status: $o" ;; esac
+# cena běhu po převzetí: transkript orchestrátora předchozí i aktuální session; zpráva, kterou nová session nese
+# zkopírovanou se stejným message.id (po /login), se počítá jednou, syntetická odpověď vůbec
+orch() { jq -cn --arg i "$1" --arg m "${2:-claude-opus-5-5}" '{type:"assistant", message:{id:$i, model:$m, usage:{input_tokens:1000000, output_tokens:0}}}'; }
+{ orch o1; orch o2; } > "$stara.jsonl"
+{ orch o1 | jq -c '. + {forkedFrom:{sessionId:"sess-stara"}}'; orch n1; orch n2 '<synthetic>'; } > "$nova.jsonl"
+o=$(pp_run --zprava); [ "$(printf '%s' "$o" | jq -c '[.cena_usd, .cena_podle_modelu["claude-opus-5-5"], .tokeny.vstup, .orchestrator_transkript]')" = '[12.0,12.0,3000000,true]' ] && ok || ko "predchozi-cena-orchestratoru: $o"
+# S5: běh prošel třemi session pod různými složkami účtů (A → B → C): marker nese historii se složkou účtu každé z nich
+# a zpráva sečte orchestrátora všech tří i samostatného agenta první; session bez agentů (jen přepis) se počítá taky
+cp "$pp/docs/.orchestrator-run" "$pp/m.puvodni"
+pa="$tmp/cfg A/projects/$pslug"; pb="$tmp/cfg-b/projects/$pslug"; mkdir -p "$pa/sess-a/subagents" "$pb"
+orch a1 > "$pa/sess-a.jsonl"; orch ag1 > "$pa/sess-a/subagents/agent-x1.jsonl"; orch b1 > "$pb/sess-b.jsonl"
+jq --arg a "$tmp/cfg A" --arg b "$tmp/cfg-b" '.predchozi_session = "sess-stara" | .historie_session = [{id:"sess-a", config_dir:$a}, {id:"sess-b", config_dir:$b}, {id:"sess-stara", config_dir:""}]' "$pp/m.puvodni" > "$pp/docs/.orchestrator-run"
+o=$(pp_run --zprava); [ "$(printf '%s' "$o" | jq -c '[.cena_usd, .tokeny.vstup, .orchestrator_transkript]')" = '[24.0,6000000,true]' ] && ok || ko "historie-cena-tri-session: $o"
+o=$(pp_run --bezici); [ "$(printf '%s' "$o" | jq -c '[.[].wf]')" = '["wf_bezi-30"]' ] && ok || ko "historie-bezici: $o"
+# marker starší verze (jen predchozi_session) čte předchozí session vedle aktuální jako dřív
+cp "$pp/m.puvodni" "$pp/docs/.orchestrator-run"
+o=$(pp_run --zprava); [ "$(printf '%s' "$o" | jq -c '.cena_usd')" = '12.0' ] && ok || ko "historie-stary-marker-cena: $o"
+# marker bez predchozi_session nebo jiné session: stará session se nečte (ani její transkript orchestrátora)
+jq 'del(.predchozi_session)' "$pp/docs/.orchestrator-run" > "$pp/m.json" && mv "$pp/m.json" "$pp/docs/.orchestrator-run"
+o=$(pp_run --bezici); [ "$o" = '[]' ] && ok || ko "bez-predchozi: $o"
+o=$(pp_run --zprava); [ "$(printf '%s' "$o" | jq -c '.cena_usd')" = '8.0' ] && ok || ko "bez-predchozi-cena: $o"
+
+# --- --kontext-rezu NN: jeden řádek z docs/.kontext.jsonl v cwd (bez markeru i adresáře session): nejvyšší kontext podle
+# typu agenta, compacty, předávky řezu ve všech blocích, medián čtení z posledního záznamu každého agenta, zamítnutí
+kr="$tmp/kr"; mkdir -p "$kr/docs"
+{
+  jq -cn '{ts:"2026-12-15T12:38:48Z", rez:"01", aid:"p1", typ:"prd", kontext:140000, max:140000, compactu:0, udalost:"mereni", cteni_bajtu:30720, zamitnuto:0}'
+  jq -cn '{ts:"2026-12-15T12:50:00Z", rez:"01", aid:"p1", typ:"prd", kontext:255000, max:255000, compactu:0, udalost:"predavka", soubor:"docs/reviews/predavka-p1.md", cteni_bajtu:61440, zamitnuto:2}'
+  jq -cn '{ts:"2026-12-15T13:00:00Z", rez:"01", aid:"i1", typ:"implement", kontext:120000, max:120000, compactu:0, udalost:"mereni", cteni_bajtu:20480, zamitnuto:1}'
+  jq -cn '{ts:"2026-12-15T13:20:00Z", rez:"01", aid:"i1", typ:"implement", kontext:90000, max:262000, compactu:1, udalost:"compact", cteni_bajtu:102400, zamitnuto:1}'
+  jq -cn '{ts:"2026-12-15T13:30:00Z", rez:"1", aid:"r1", typ:"code-review", kontext:80000, max:80000, compactu:0, udalost:"navrat", cteni_bajtu:204800, zamitnuto:0}'
+  jq -cn '{ts:"2026-12-15T13:40:00Z", rez:"01", aid:"v1", typ:"verify", kontext:40000, max:40000, compactu:0, udalost:"mereni"}'
+  jq -cn '{ts:"2026-12-15T13:41:00Z", rez:"01", aid:"i1", typ:"dev-pipeline:implement", udalost:"dialog", nastroj:"Bash", prikaz:"x"}'
+  jq -cn '{ts:"2026-12-15T14:00:00Z", rez:"02", aid:"i2", typ:"implement", kontext:300000, max:300000, compactu:3, udalost:"predavka", cteni_bajtu:999999, zamitnuto:9}'
+  jq -cn '{ts:"2026-12-15T14:10:00Z", rez:"01a", aid:"i3", typ:"implement", kontext:50000, max:50000, compactu:0, udalost:"mereni"}'
+  jq -cn '{ts:"2026-12-15T14:20:00Z", rez:"-", aid:"orchestrator", typ:"orchestrator", udalost:"compact", trigger:"auto"}'
+  jq -cn '{ts:"2026-12-15T14:30:00Z", rez:"kolecko", aid:"k1", typ:"fix", kontext:250000, max:250000, compactu:0, udalost:"predavka"}'
+  printf '{"rozepsaný řádek\n'
+} > "$kr/docs/.kontext.jsonl"
+kr_run() { (cd "$kr" && bash "$plugin/scripts/co-dela.sh" --kontext-rezu "$@" 2>&1); }
+OCEK='kontext řezu 01 (agentů 4): nejvýš implement 262k, prd 255k, code-review 80k, verify 40k · compactů 1 · předávek řezu 1 · čtení na agenta medián 100 kB · zamítnutí stráže 3'
+o=$(kr_run 01); [ "$o" = "$OCEK" ] && ok || ko "kontext-rezu: $o"
+o=$(kr_run 1); [ "$o" = "$OCEK" ] && ok || ko "kontext-rezu-bez-nuly: $o"
+o=$(kr_run 01a); [ "$o" = 'kontext řezu 01a (agentů 1): nejvýš implement 50k · compactů 0 · předávek řezu 0 · čtení neměřeno · zamítnutí stráže 0' ] && ok || ko "kontext-rezu-pismeno: $o"
+o=$(kr_run 02); [ "$o" = 'kontext řezu 02 (agentů 1): nejvýš implement 300k · compactů 3 · předávek řezu 1 · čtení na agenta medián 977 kB · zamítnutí stráže 9' ] && ok || ko "kontext-rezu-02: $o"
+o=$(kr_run 07); [ "$o" = 'kontext řezu 07: bez záznamů řezu (docs/.kontext.jsonl má 11 záznamů jiných řezů)' ] && ok || ko "kontext-rezu-bez-zaznamu: $o"
+o=$(kr_run); [ "$o" = 'co-dela: --kontext-rezu čeká číslo řezu (NN, například 05 nebo 19a)' ] && ok || ko "kontext-rezu-bez-cisla: $o"
+mkdir -p "$tmp/kr-prazdny"; o=$(cd "$tmp/kr-prazdny" && bash "$plugin/scripts/co-dela.sh" --kontext-rezu 01 2>&1)
+[ "$(printf '%s\n' "$o" | wc -l | tr -d ' ')" = 1 ] && case "$o" in 'kontext řezu 01: bez záznamů (docs/.kontext.jsonl v '*'/kr-prazdny není)') ok ;; *) ko "kontext-rezu-bez-souboru: $o" ;; esac || ko "kontext-rezu-bez-souboru-radky: $o"
+
+# --- údržbový běh: handoff bez tabulky plánu (záhlaví „# Údržbový běh <slug>“, řádek cesta: údržba) dá hlavičku
+# „Údržbový běh <slug>“ bez počtu řezů; labely kolečka v údržbě (review várky, jeho opravy, doplnění testu, odložení
+# zastavené várky) čitelně
+ud="$tmp/ud"; mkdir -p "$ud/docs"
+jq -n '{session_id:"sess-ud", started:"2026-12-17T08:00:00Z", vize:"docs/udrzba.md", slug:"udrzba-2026-12-17", branch:"udrzba/2026-12-17", cesta:"udrzba"}' > "$ud/docs/.orchestrator-run"
+printf '%s\n' '# Údržbový běh udrzba-2026-12-17' 'stav běhu: běží workflow blok-kolecko (task w1)' 'cesta: údržba' 'branch: udrzba/2026-12-17 · vize: docs/udrzba.md · start: 2026-12-17' 'session: sess-ud' '' '## Změny plánu' '' '(zatím žádné)' '' '## Poznámky pro navázání' '' '(prázdné)' > "$ud/docs/handoff.md"
+uslug=$(cd "$ud" && pwd | sed 's/[^a-zA-Z0-9]/-/g'); us="$tmp/cfg/projects/$uslug/sess-ud"
+ud_run() { (cd "$ud" && CLAUDE_CONFIG_DIR="$tmp/cfg" bash "$plugin/scripts/co-dela.sh" "$@" 2>&1); }
+# session zatím bez agentů i bez běžícího bloku
+mkdir -p "$us"; o=$(ud_run)
+[ "$(printf '%s\n' "$o" | sed -n 1p)" = 'Údržbový běh udrzba-2026-12-17' ] && [ "$(printf '%s\n' "$o" | sed -n 2p)" = 'nic neběží' ] && ! printf '%s' "$o" | grep -qE '0 z 0|řezů' && ok || ko "udrzba-hlavicka-nic-nebezi: $o"
+mkdir -p "$us/subagents/workflows/wf_kol-1" "$us/workflows/scripts"
+printf "phases: [\n  { title: 'Dluh' },\n  { title: 'Bezpečnost' },\n]\n" > "$us/workflows/scripts/blok-kolecko-wf_kol-1.js"
+i=0
+for l in 'fix:kolečko:dluh 1:2:test' 'review:kolečko:dluh' 'review:kolečko:dluh 2' 'review:kolečko:dluh čitelnost 2' 'fix:kolečko:dluh 2 review:1' 'fix:kolečko:dluh čitelnost 2 review:3:dávka 2' 'fix:kolečko:dluh 1:2' 'odložení:kolečko:dluh čitelnost 2' 'odložení:kolečko:zbytky'; do
+  i=$((i + 1)); jq -cn --arg a "u$i" --arg l "$l" '{type:"started", agentId:$a, key:$a, label:$l, phase:"Dluh"}' >> "$us/subagents/workflows/wf_kol-1/journal.jsonl"
+done
+o=$(ud_run)
+[ "$(printf '%s\n' "$o" | sed -n 1p)" = 'Údržbový běh udrzba-2026-12-17' ] && printf '%s\n' "$o" | grep -q '^▶ kolečko · běží .* · fáze 1/2 Dluh' && ok || ko "udrzba-hlavicka-kolecko: $o"
+while IFS= read -r cekany; do
+  [ -n "$cekany" ] || continue
+  printf '%s\n' "$o" | grep -qxF "    $cekany · startuje" && ok || ko "udrzba-label: chybí „${cekany}“ v: $o"
+done <<'EOF'
+fix kolečko · dluh 1 · balíček 2 · doplnění testu
+review kolečko · dluh
+review kolečko · dluh 2
+review kolečko · dluh čitelnost 2
+fix kolečko · dluh 2 review · balíček 1
+fix kolečko · dluh čitelnost 2 review · balíček 3 · dávka 2
+fix kolečko · dluh 1 · balíček 2
+odložení kolečko · dluh čitelnost 2
+odložení kolečko · zbytky
+EOF
+o=$(ud_run --kratce); [ "$(printf '%s\n' "$o" | sed -n 1p)" = 'Údržbový běh udrzba-2026-12-17' ] && ok || ko "udrzba-kratce: $o"
+o=$(ud_run --bezici); [ "$(printf '%s' "$o" | jq -c '.[0] | [.name, .rez]')" = '["blok-kolecko",null]' ] && ok || ko "udrzba-bezici: $o"
+# záhlaví „# Běh vize“ s řádkem cesta: údržba se pozná taky; handoff vize bez řádků plánu počty řezů nevypisuje
+sed -i '' 's/^# Údržbový běh /# Běh vize /' "$ud/docs/handoff.md"; o=$(ud_run)
+[ "$(printf '%s\n' "$o" | sed -n 1p)" = 'Údržbový běh udrzba-2026-12-17' ] && ok || ko "udrzba-podle-radku-cesta: $o"
+sed -i '' 's/^cesta: údržba$/cesta: plná/' "$ud/docs/handoff.md"; o=$(ud_run)
+[ "$(printf '%s\n' "$o" | sed -n 1p)" = 'Běh udrzba-2026-12-17 · handoff bez tabulky plánu' ] && ok || ko "vize-bez-tabulky: $o"
 
 echo "co-dela: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

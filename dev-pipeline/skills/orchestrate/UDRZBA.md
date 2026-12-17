@@ -1,0 +1,15 @@
+# Údržbový běh
+
+Prompt `/dev-pipeline:orchestrate udrzba` v nové session. Běh opravuje dluh z `docs/follow-ups.md` mimo běh funkce: nemá vizi s plánem ani řezy, jen kolečko nad dluhem. Řídí ho stálý dokument projektu `docs/udrzba.md` (Cíle, Ne-cíle, Mantinely a Povolení, Provozní poznámky); Povolení v něm platí pro všechny údržbové běhy, dokud ho majitel nezmění. Bez dokumentu setup skončí kódem 2: řekni uživateli, ať ho napíše ve vize session, a skonči.
+
+## Průběh
+
+1. **Setup:** `bash <plugin_root>/scripts/orchestrate-setup.sh --udrzba` na pozadí jako u vize; založí větev `udrzba/<datum>`, marker a handoff s nadpisem `# Údržbový běh <slug>`, bez tabulky plánu, s řádkem `cesta: údržba` a stavem `čeká: kolečko nad dluhem`; na rozběhnutý běh (živý marker) naváže i jiný den, týž den po doběhlém běhu nese slug i větev příponu `-2`. Dokument přečti celý. Projektová fakta, preflight nasazení, `docs/.run-args.json` (`vize` je `docs/udrzba.md`), cron, hlídač limitu a zkušební push jako v Setupu skillu; kroky na pozadí údržba nemá.
+2. **Kolečko:** `stav běhu: běží workflow blok-kolecko (task <id>)`, `args-bloku.py kolecko <cwd> --doplnit '{"base": "main"}'` a blok s `args_file: "docs/.kolecko.json"`. Skript v údržbovém běhu sám zapíše `faze: ["dluh", "bezpecnost"]`, `dluh: "vse"`, `rezim: "udrzba"` a stropy várek z řádku „Velikost běhu“ dokumentu. V režimu údržby má každá várka dluhu kolo code-review, oprava chování jde ven jen s testem a kritérium E2E, jehož živé měření by šlo mimo stálé Povolení, se neměří a vrátí se v `jen_testem`. Várka, po jejímž review zůstal blokující nález (i odmítnutý opravou) nebo review nevrátilo výsledek, se necommituje a blok její opravy odloží do patche: `selhalo`, `faze: dluh`; obnova s `od_faze` z `obnova_od` várku zopakuje nad čistým stromem. Nález, který je podle detailu planý, vyvrať v `obnova.pokyn_orchestratora`. Nasazení a E2E proběhnou, jen když opravy změnily strom. Návrat, zastavení a obnova jako u kolečka vize (skill `review-kolecko`, `OBNOVA.md`).
+3. **Sklizeň:** dopiš do `~/dev-pipeline-feedback.md` vady pipeline z návratu bloku. Jeden agent `dev-pipeline:pruzkum` přeškrtne ve follow-ups položky, které běh vyřešil a závěr kolečka je nepřeškrtl, ověřené proti kódu. Commitni `docs/`.
+4. **Zpráva:** `zprava.py` jako u vize (skript pozná údržbu z handoffu a vypíše čísla dluhu, `jen_testem` a počet otevřených položek bez osudu). Do Stavu Cílů napiš, kolik položek běh opravil, kolik odmítl a proč, a co zůstalo jen s testem. Mini-řezy údržbový běh nezakládá: co je větší než oprava ve várce, zůstává ve follow-ups a zpráva to jmenuje.
+5. **Úklid a merge** podle kroků 7 a 8 ve `FINALE.md`; merge řídí řádek „Merge do main po běhu“ v dokumentu a merguje se větev z řádku `branch:` handoffu (`udrzba/<datum>`), ne `vize/<slug>`.
+
+## Hranice
+
+Žádná nová funkce, změna kontraktu ani migrace: taková položka zůstává ve follow-ups a jde do zprávy jako otázka nebo nápad. Běh nasazuje za stejných podmínek jako běh funkce (zelená brána, zkouška kritických cest, E2E kolečka). Ze zastavení platí (d), (e) a (g); otázky pro majitele se řeší jako ve skillu a běh kvůli nim nestojí.

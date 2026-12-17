@@ -23,7 +23,8 @@ if have python3 && python3 -c 'import fcntl, json' >/dev/null 2>&1; then OK "pyt
 else FAIL "python3 chybí nebo nefunguje (xcode-select --install): bez něj fronta těžkých příkazů (scripts/tezky.py) nic neobalí"; fi
 have rg && OK "rg: $(rg --version 2>&1 | head -1)" || WARN "rg není systémová binárka; agentům v Bash nástroji Claude Code podstrkuje vlastní ripgrep funkcí rg, takže běh to nepotřebuje (brew install ripgrep jen pro tvůj terminál)"
 have gh && OK "gh: $(gh --version | head -1)" || WARN "gh chybí (jen pro práci s GitHubem, pipeline ho nepotřebuje)"
-have tmux && OK "tmux" || WARN "tmux chybí (jen pro scripts/limit-watcher.sh na běh mimo dohled)"
+have orca && OK "orca" || WARN "orca chybí (jen pro hlídač limitu účtu scripts/limit-watcher.sh: bez ní session na další účet nepřepne)"
+have tmux && OK "tmux" || WARN "tmux chybí (jen pro starší ovladač hlídače limitu mimo Orcu, --terminal tmux:<session>)"
 if have claude; then
   v=$(claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
   # Pod 2.1.281 čeká dotaz Claude Code na mazání kritické cesty (rm $S/*) i v bypassPermissions bez časového limitu:

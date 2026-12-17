@@ -25,6 +25,10 @@ Změněné soubory přidá do indexu: setup je commitne jedním commitem s archi
 
 Migrace nepřepisuje (soubor s komponentou cesty migrations nebo s příponou .sql): aplikovaná migrace se nemění, migrátor
 s kontrolním součtem by nasazení odmítl; odkaz v ní je komentář. Vypíše je jako „nepřepsáno (migrace): soubor (odkazů: N)“.
+Testy a fixtury nepřepisuje taky (soubor *.test.* a *.spec.*, soubor pod adresářem fixtures, __fixtures__ nebo __snapshots__):
+cesta v nich je vstup nebo očekávaný výstup testu, ne odkaz pro čtenáře, a přepsaná fixtura shodí bránu projektu hned po
+commitu archivace. Vypíše je jako „nepřepsáno (test nebo fixtura): soubor (odkazů: N)“. Přepsaný datový soubor .json vypíše
+řádkem „pozor: přepsán datový soubor soubor (odkazů: N)“: data může číst kód nebo test, který s novou cestou nepočítá.
 Přepis je čistě textový: kód, který tvar cesty poznává regexem s escapovanými lomítky (docs\\/e2e\\/), nezmění, a test nad
 přepsaným literálem pak spadne až v pre-commit bráně. Když něco přepsal, vypíše proto taková místa mimo docs/ jako
 „pozor: vzor cesty v regexu, přepis ho nezmění: soubor:řádek“.
@@ -35,13 +39,37 @@ import re
 import subprocess
 import sys
 
-VZOR = re.compile(r"docs/(e2e|prd)/[A-Za-z0-9._-]+\.md")
+JMENO_DOKUMENTU = r"[A-Za-z0-9._-]+\.md"
+VZOR = re.compile(r"docs/(e2e|prd)/" + JMENO_DOKUMENTU)
+# Archivní tvar téže cesty, jak ho přepis zapisuje (archivni_cesta). Podle něj scripts/follow-ups.py pozná starou položku,
+# které archivace přepsala odkaz, a nevede ji jako položku vzniklou v běhu.
+VZOR_ARCHIVU = re.compile(r"docs/archive/[^/\s]+/((?:e2e|prd)/" + JMENO_DOKUMENTU + ")")
 VZOR_V_REGEXU = r"docs\\/(e2e|prd)\\/"   # tvar cesty s escapovanými lomítky (pro git grep -E)
 MAX_VYPIS = 20
 
 
+def archivni_cesta(slug, cesta):
+    """docs/e2e/rez-01.md → docs/archive/<slug>/e2e/rez-01.md."""
+    return f"docs/archive/{slug}/{cesta[len('docs/'):]}"
+
+
+def ziva_cesta(text):
+    """Opak přepisu: archivní cesty v textu zpět v živém tvaru (docs/archive/<slug>/e2e/rez-01.md → docs/e2e/rez-01.md)."""
+    return VZOR_ARCHIVU.sub(r"docs/\1", text)
+
+
 def je_migrace(soubor):
     return soubor.lower().endswith(".sql") or "migrations" in soubor.lower().split("/")
+
+
+ADRESARE_FIXTUR = {"fixtures", "__fixtures__", "__snapshots__"}
+TEST_SOUBOR = re.compile(r"\.(test|spec)\.[^/]+$", re.I)
+
+
+def je_test_nebo_fixtura(soubor):
+    """Soubor testu (*.test.*, *.spec.*) nebo soubor pod adresářem fixtur a snapshotů."""
+    kusy = soubor.split("/")
+    return bool(TEST_SOUBOR.search(kusy[-1])) or any(k.lower() in ADRESARE_FIXTUR for k in kusy[:-1])
 
 
 def git(*args, ok=(0,)):
@@ -62,14 +90,14 @@ def cil(soubor, cesta, slug, archivovane):
     if c is None:
         # odkaz ještě není v historii (necommitnutá změna): patří stavu, který se teď archivuje
         if cesta in archivovane:
-            return f"docs/archive/{slug}/{cesta[len('docs/'):]}", None
+            return archivni_cesta(slug, cesta), None
         return None, "odkaz mimo historii a dokument se nearchivuje"
     if not existuje(c, cesta) and (git("log", "-1", "--format=%H", "--diff-filter=D", c, "--", cesta) or "").strip():
         return None, f"dokument zmizel už před vznikem odkazu ({c[:8]})"
     smazani = (git("log", "--format=%H", "--reverse", "--diff-filter=D", f"{c}..HEAD", "--", cesta) or "").split()
     if not smazani:
         if cesta in archivovane:
-            return f"docs/archive/{slug}/{cesta[len('docs/'):]}", None
+            return archivni_cesta(slug, cesta), None
         return None, "dokument neexistuje a nikdy nebyl archivován"
     d = smazani[0]
     for radek in (git("show", "-M", "--name-status", "--format=", d) or "").splitlines():
@@ -113,11 +141,14 @@ def main():
         if cesta in trvale:
             continue
         nalezy.setdefault(soubor, {}).setdefault(radek, set()).add(cesta)
-    prepsano, nevyreseno, zmenene, migrace = [], [], [], []
+    prepsano, nevyreseno, zmenene, migrace, testy, datove = [], [], [], [], [], []
     cache = {}
     for soubor in sorted(nalezy):
         if je_migrace(soubor):
             migrace.append(f"{soubor} (odkazů: {sum(len(c) for c in nalezy[soubor].values())})")
+            continue
+        if je_test_nebo_fixtura(soubor):
+            testy.append(f"{soubor} (odkazů: {sum(len(c) for c in nalezy[soubor].values())})")
             continue
         try:
             with open(soubor, encoding="utf-8") as f:
@@ -125,7 +156,7 @@ def main():
         except (OSError, UnicodeDecodeError) as e:
             nevyreseno.append(f"{soubor}: nejde číst ({e})")
             continue
-        zmena = False
+        zmena = 0
         for radek, cesty in sorted(nalezy[soubor].items()):
             for cesta in sorted(cesty):
                 klic = (soubor, cesta)
@@ -139,19 +170,22 @@ def main():
                     # archivní cesta docs/archive/<x>/e2e/… řetězec docs/e2e/ neobsahuje, prosté nahrazení ji nepoškodí
                     radky[radek - 1] = radky[radek - 1].replace(cesta, novy)
                     prepsano.append(f"{soubor}:{radek} {cesta} → {novy}")
-                    zmena = True
+                    zmena += 1
         if zmena:
             with open(soubor, "w", encoding="utf-8") as f:
                 f.write("\n".join(radky))
             zmenene.append(soubor)
+            if soubor.lower().endswith(".json"):
+                datove.append(f"{soubor} (odkazů: {zmena})")
     if zmenene:
         git("add", "--", *zmenene)
-    if not prepsano and not nevyreseno and not migrace:
+    if not prepsano and not nevyreseno and not migrace and not testy:
         print("odkazy na archiv: žádné")
         return 0
     print(f"odkazy na archiv: přepsáno {len(prepsano)} v {len(zmenene)} souborech" +
           (f", nevyřešeno {len(nevyreseno)}" if nevyreseno else "") +
-          (f", migrace beze změny {len(migrace)}" if migrace else ""))
+          (f", migrace beze změny {len(migrace)}" if migrace else "") +
+          (f", testy a fixtury beze změny {len(testy)}" if testy else ""))
     for r in prepsano[:MAX_VYPIS]:
         print(f"  {r}")
     if len(prepsano) > MAX_VYPIS:
@@ -162,6 +196,14 @@ def main():
         print(f"  nepřepsáno (migrace): {r}")
     if len(migrace) > MAX_VYPIS:
         print(f"  … a dalších {len(migrace) - MAX_VYPIS} migrací")
+    for r in testy[:MAX_VYPIS]:
+        print(f"  nepřepsáno (test nebo fixtura): {r}")
+    if len(testy) > MAX_VYPIS:
+        print(f"  … a dalších {len(testy) - MAX_VYPIS} testů a fixtur")
+    for r in datove[:MAX_VYPIS]:
+        print(f"  pozor: přepsán datový soubor {r}")
+    if len(datove) > MAX_VYPIS:
+        print(f"  … a dalších {len(datove) - MAX_VYPIS} přepsaných datových souborů")
     if prepsano:
         v_regexu = git("grep", "-z", "-n", "-I", "-E", VZOR_V_REGEXU, "--", ".", ":(exclude)docs", ok=(0, 1)) or ""
         mista = [":".join(z.split("\0")[:2]) for z in v_regexu.splitlines() if z.count("\0") >= 2]

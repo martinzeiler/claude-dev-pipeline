@@ -1,6 +1,7 @@
 // 242 · stavba · 1.12.0 (spec H1): návrat nese jedno číslo předávek, pole predavky (nástupci spuštění tímto voláním bloku: předávka hooku
-// i castecne bez předávky, přes všechny pokusy). Volný text kontext počty předávek nenese: číslo bloku i číslo z logu jdou jen do journalu.
-// Dřív návrat nesl tři údaje ve dvou polích a tvar věty v poli kontext se běh od běhu lišil.
+// i castecne bez předávky, přes všechny pokusy); číslo bloku i číslo z logu jdou do journalu. Dřív návrat nesl tři údaje ve dvou polích
+// a tvar věty v poli kontext se běh od běhu lišil. Od 1.13.0 (spec E11) pole kontext agent neskládá vůbec: je to řádek příkazu
+// co-dela.sh --kontext-rezu beze změny, v běžném uzavření i v režimu selhání.
 import { argsStavby, kontrola, stub, CWD } from '../stuby.mjs'
 import { spust } from '../harness.mjs'
 
@@ -25,14 +26,15 @@ export default {
     const uz = k.jeden('uzavření:řez 05')
     k.obsahuje(uz, 'předávky bloku stavby: 2 (ze zadání)', 'číslo předávek bloku do journalu')
     k.obsahuje(uz, 'obě čísla předávek zapiš do journalu s popiskem', 'obě čísla jen do journalu')
-    k.obsahuje(uz, 'v poli kontext vrať jen nejvyšší hodnotu podle typu agenta, počet compactů a čtení, počty předávek sem nepiš', 'větu o poli kontext')
-    k.neobsahuje(uz, 'tentýž souhrn vrať v poli kontext', 'dřívější větu')
-    k.ok(uz && /počty předávek sem nepiš/.test(uz.schema.properties.kontext.description), `popis pole kontext: ${uz && uz.schema.properties.kontext.description}`)
+    const PRIKAZ = `Pole kontext neskládej sám: v ${CWD} spusť \`bash /sucho/plugin/scripts/co-dela.sh --kontext-rezu 05\` a jediný řádek jeho výstupu vrať v poli kontext beze změny`
+    k.obsahuje(uz, PRIKAZ, 'příkaz pro pole kontext')
+    k.neobsahuje(uz, 'tentýž souhrn vrať v poli kontext', 'dřívější větu'); k.neobsahuje(uz, 'v poli kontext vrať jen nejvyšší hodnotu', 'ruční skládání kontextu')
+    k.ok(uz && /výstup příkazu ze zadání \(co-dela\.sh --kontext-rezu\) beze změny/.test(uz.schema.properties.kontext.description), `popis pole kontext: ${uz && uz.schema.properties.kontext.description}`)
 
-    // Režim selhání: kontext jako u běžného uzavření, bez počtů předávek.
+    // Režim selhání: kontext stejným příkazem jako u běžného uzavření.
     const sel = await spust({ blok: 'blok-stavby', args: argsStavby({ max_pokusu: 1 }), odpoved: l => (l === 'implement:řez 05:1' ? stub(l, { stav: 'selhalo', souhrn: 'spadlo', follow_ups: ['FU-242'] }) : null) })
     const s = kontrola(sel.volani)
-    s.obsahuje(s.jeden('uzavření:řez 05:selhání'), 'jako u běžného uzavření (bez počtů předávek)', 'větu v režimu selhání')
+    s.obsahuje(s.jeden('uzavření:řez 05:selhání'), PRIKAZ, 'příkaz pro pole kontext v režimu selhání')
     k.chyby.push(...s.chyby)
 
     // Po obnově jen nástupci od obnovené fáze (review N4): nástupce implementace z cache se do predavky nepočítá, živý za hranicí ano.

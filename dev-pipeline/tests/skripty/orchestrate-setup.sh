@@ -4,6 +4,8 @@
 # Dál poslední řádek stdout „hotovo: rc=<kód>“, stav po selhaném commitu (soubor identity, handoff „zastaveno: setup“)
 # a navázání po ručním commitu, razítko cronu docs/.cron-od, trvalé soubory projektu při archivaci a příznak běžícího
 # setupu v adresáři gitu (Stop hook podle něj pouští konec tahu): během commitu existuje, po konci nezůstane.
+# Dál marker (start_commit, identita pro hlídač limitu, cesta běhu, převzetí z jiné session), čistý strom se
+# settings.local.json a údržbový běh (--udrzba) včetně druhé strany: args-bloku.py kolecko a zprava.py nad jeho stavem.
 # Spusť: bash dev-pipeline/tests/skripty/orchestrate-setup.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
@@ -183,6 +185,228 @@ turbo_repo turbo-1 '{"pipeline":{"test":{}}}' "$VITEST" 1.13.4 3.2.7
 nevaruje && ok || ko "turbo-1: $o"
 turbo_repo turbo-bez-vitestu "{$TASKS}" '{"devDependencies":{"jest":"^29.0.0"}}' 2.8.9
 nevaruje && ok || ko "turbo-bez-vitestu: $o"
+
+# marker nese start_commit: HEAD při startu setupu (před jeho commitem); navázání ho nemění, i když HEAD mezitím postoupil;
+# marker bez pole (běh ze starší verze pluginu) ho při navázání dostane z historie jako rodiče commitu startu běhu
+m() { jq -r "$1 // empty" "$r/docs/.orchestrator-run"; }
+novy_repo start-commit; h0=$(git -C "$r" rev-parse HEAD); setup
+[ $rc -eq 0 ] && [ "$(m .start_commit)" = "$h0" ] && [ "$(git -C "$r" rev-parse HEAD)" != "$h0" ] && ok || ko "start-commit-novy: rc=$rc marker=$(m .start_commit) h0=$h0"
+echo "- řez 01 uzavřen" >> "$r/docs/journal.md"; git -C "$r" add -A; git -C "$r" commit -q -m 'rez 01'; nova_session sess-2; setup
+[ $rc -eq 0 ] && [ "$(m .start_commit)" = "$h0" ] && [ "$(m .session_id)" = sess-2 ] && ok || ko "start-commit-navazani: rc=$rc marker=$(m .start_commit) h0=$h0 $o"
+jq 'del(.start_commit)' "$r/docs/.orchestrator-run" > "$r/m.json" && mv "$r/m.json" "$r/docs/.orchestrator-run"; nova_session sess-3; setup
+[ $rc -eq 0 ] && [ "$(m .start_commit)" = "$h0" ] && printf '%s' "$o" | grep -qF 'marker: start_commit doplněn z historie' && ok || ko "start-commit-z-historie: rc=$rc marker=$(m .start_commit) h0=$h0 $o"
+# historie bez commitu startu běhu (přepsaná zpráva): pole chybí a setup to řekne řádkem pozor:
+novy_repo start-commit-neni; setup; git -C "$r" commit -q --amend -m 'jiná zpráva'
+jq 'del(.start_commit)' "$r/docs/.orchestrator-run" > "$r/m.json" && mv "$r/m.json" "$r/docs/.orchestrator-run"; nova_session sess-2; setup
+[ $rc -eq 0 ] && [ -z "$(m .start_commit)" ] && printf '%s' "$o" | grep -qF 'pozor: start běhu se nepodařilo určit' && ok || ko "start-commit-neurcen: rc=$rc marker=$(m .start_commit) $o"
+
+# hlídač limitu účtu: marker nese claude_args, claude_pid a config_dir ze souboru identity; docs/.limit, docs/.hlidac
+# a docs/.hlidac.log jsou v .gitignore a čistý strom neruší; setup vypíše příkaz hlídače
+novy_repo hlidac
+jq -n '{session_id:"sess-setup", at:"2026-12-17T08:00:00Z", claude_args:"claude --dangerously-skip-permissions --autocompact 400k", claude_pid:4242, config_dir:"/ucty/druhy ucet/home"}' > "$r/docs/.orchestrator-session"
+echo '{}' > "$r/docs/.limit"; date +%s > "$r/docs/.hlidac"; echo x > "$r/docs/.hlidac.log"; setup
+[ $rc -eq 0 ] && [ "$(jq -c '[.claude_args, .claude_pid, .config_dir]' "$r/docs/.orchestrator-run")" = '["claude --dangerously-skip-permissions --autocompact 400k",4242,"/ucty/druhy ucet/home"]' ] && ok || ko "hlidac-marker: rc=$rc $(cat "$r/docs/.orchestrator-run") $o"
+for e in docs/.limit docs/.hlidac docs/.hlidac.log; do grep -qxF "$e" "$r/.gitignore" && ok || ko "hlidac-gitignore: $e"; done
+[ -z "$(git -C "$r" status --porcelain)" ] && [ -f "$r/docs/.hlidac.log" ] && ok || ko "hlidac-cisty-strom: $(git -C "$r" status --porcelain)"
+printf '%s\n' "$o" | grep -qxF "hlídač limitu: bash $plugin/scripts/limit-watcher.sh $(cd "$r" && pwd -P)" && ok || ko "hlidac-radek: $(printf '%s\n' "$o" | grep 'hlídač')"
+printf '%s' "$o" | grep -qF 'nastavení: autocompact 400k (claude --autocompact)' && ok || ko "hlidac-autocompact-z-identity: $o"
+# identita ze starší verze hooku (jen session_id): pole v markeru jsou, PID null
+novy_repo hlidac-stara-identita; setup
+[ "$(jq -c '[.claude_args, .claude_pid, .config_dir]' "$r/docs/.orchestrator-run")" = '["",null,""]' ] && ok || ko "hlidac-marker-bez-identity: $(cat "$r/docs/.orchestrator-run")"
+# cesta projektu s mezerou jde do příkazu hlídače v uvozovkách
+novy_repo "s mezerou"; setup
+[ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF "hlídač limitu: bash $plugin/scripts/limit-watcher.sh '$(cd "$r" && pwd -P)'" && ok || ko "hlidac-radek-mezera: rc=$rc $(printf '%s\n' "$o" | grep 'hlídač')"
+
+# navázání z jiné session (restart, jiný účet): staré ID do predchozi_session, řádek session: v handoffu, běhy Workflow
+# staré session propojené do adresáře nové (journal běžícího bloku, doběhlý blok se stavovým souborem a skriptem),
+# řádek „převzetí: …“; další navázání z téže session predchozi_session nechá, z třetí session ho posune
+novy_repo prevzeti; setup
+tr="$tmp/prevzeti-tr"; ds="$tr/-p/sess-setup"; mkdir -p "$ds/workflows/scripts" "$ds/subagents/workflows/wf_bezi-1" "$ds/subagents/workflows/wf_hotovo-2"
+echo '{"type":"started","agentId":"a1"}' > "$ds/subagents/workflows/wf_bezi-1/journal.jsonl"; echo x > "$ds/workflows/scripts/blok-stavby-wf_bezi-1.js"
+echo '{}' > "$ds/subagents/workflows/wf_hotovo-2/journal.jsonl"; echo '{"status":"completed"}' > "$ds/workflows/wf_hotovo-2.json"; echo x > "$ds/workflows/scripts/blok-prd-wf_hotovo-2.js"
+nova_session sess-2; rozpracuj_docs; DEV_PIPELINE_TRANSCRIPTS="$tr" setup
+[ $rc -eq 0 ] && [ "$(jq -c '[.session_id, .predchozi_session]' "$r/docs/.orchestrator-run")" = '["sess-2","sess-setup"]' ] && grep -qxF 'session: sess-2' "$r/docs/handoff.md" && ok || ko "prevzeti-marker: rc=$rc $(cat "$r/docs/.orchestrator-run") $o"
+printf '%s\n' "$o" | grep -qxF 'převzetí: session sess-setup → sess-2; běhy Workflow staré session propojeny do nové (běhů 2, odkazů 5)' && ok || ko "prevzeti-radek: $(printf '%s\n' "$o" | grep 'převzetí')"
+dn="$tr/-p/sess-2"
+[ "$(cat "$dn/subagents/workflows/wf_bezi-1/journal.jsonl" 2>/dev/null)" = '{"type":"started","agentId":"a1"}' ] && [ -L "$dn/subagents/workflows/wf_bezi-1" ] && [ -L "$dn/workflows/scripts/blok-stavby-wf_bezi-1.js" ] && [ -L "$dn/workflows/wf_hotovo-2.json" ] && [ -L "$dn/subagents/workflows/wf_hotovo-2" ] && ok || ko "prevzeti-odkazy: $(ls -la "$dn" "$dn/workflows" "$dn/subagents/workflows" 2>&1)"
+[ -z "$(git -C "$r" status --porcelain)" ] && ok || ko "prevzeti-strom: $(git -C "$r" status --porcelain)"
+nova_session sess-2; DEV_PIPELINE_TRANSCRIPTS="$tr" setup
+[ $rc -eq 0 ] && [ "$(jq -c '[.session_id, .predchozi_session]' "$r/docs/.orchestrator-run")" = '["sess-2","sess-setup"]' ] && ! printf '%s' "$o" | grep -q '^převzetí:' && ok || ko "prevzeti-tataz-session: rc=$rc $(cat "$r/docs/.orchestrator-run") $o"
+nova_session sess-3; DEV_PIPELINE_TRANSCRIPTS="$tr" setup
+[ $rc -eq 0 ] && [ "$(jq -c '[.session_id, .predchozi_session]' "$r/docs/.orchestrator-run")" = '["sess-3","sess-2"]' ] && [ -f "$tr/-p/sess-3/subagents/workflows/wf_bezi-1/journal.jsonl" ] && ok || ko "prevzeti-treti-session: rc=$rc $(cat "$r/docs/.orchestrator-run") $o"
+# marker vede historii všech předchozích session se složkou účtu (čte ji co-dela.sh a hooky subagentů)
+[ "$(jq -c '[.historie_session[] | .id, (.config_dir | type)]' "$r/docs/.orchestrator-run")" = '["sess-setup","string","sess-2","string"]' ] && ok || ko "prevzeti-historie: $(cat "$r/docs/.orchestrator-run")"
+# záznam chyby API z minulého tahu (docs/.limit) setup maže, hlídač limitu ho po navázání nevyřizuje
+echo '{"at":"x"}' > "$r/docs/.limit"; nova_session sess-3; setup
+[ $rc -eq 0 ] && [ ! -e "$r/docs/.limit" ] && ok || ko "limit-smazan: rc=$rc $(ls -a "$r/docs")"
+
+# .claude/settings.local.json sledovaný gitem a změněný (Claude Code do něj píše oprávnění): start nezastaví, setup
+# vypíše řádek pozor: a do svého commitu ho nevezme; jiný změněný soubor mimo docs/ zastaví jako dřív
+# (git add -f: globální gitignore Claude Code soubor ignoruje, v projektu bývá sledovaný z dřívějška)
+PZ='pozor: .claude/settings.local.json je sledovaný gitem a mění se s oprávněními, vyřaď ho z gitu'
+novy_repo nastaveni; mkdir -p "$r/.claude"; echo '{"permissions":{}}' > "$r/.claude/settings.local.json"; echo '{}' > "$r/.claude/settings.json"
+git -C "$r" add -f .claude/settings.local.json .claude/settings.json; git -C "$r" commit -q -m nastaveni; echo '{"permissions":{"allow":["Bash(ls:*)"]}}' > "$r/.claude/settings.local.json"; setup
+[ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF "$PZ" && ok || ko "nastaveni-zmenene: rc=$rc $o"
+[ "$(git -C "$r" status --porcelain)" = ' M .claude/settings.local.json' ] && ! git -C "$r" show --name-only --format= HEAD | grep -q settings && ok || ko "nastaveni-mimo-commit: $(git -C "$r" status --porcelain) | $(git -C "$r" show --name-only --format= HEAD)"
+# navázání se změněným souborem projde taky
+nova_session sess-2; rozpracuj_docs; setup
+[ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF "$PZ" && ok || ko "nastaveni-navazani: rc=$rc $o"
+# jiný soubor v .claude/ (sdílené nastavení projektu) i jiný soubor mimo docs/ start zastaví
+novy_repo nastaveni-jine; mkdir -p "$r/.claude"; echo '{}' > "$r/.claude/settings.json"; git -C "$r" add -A .claude; git -C "$r" commit -q -m nastaveni; echo '{"x":1}' > "$r/.claude/settings.json"; setup
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'pracovní strom není čistý' && printf '%s' "$o" | grep -qF ' .claude/settings.json' && ! printf '%s' "$o" | grep -q '^pozor:' && ok || ko "nastaveni-jine: rc=$rc $o"
+novy_repo nastaveni-a-kod; mkdir -p "$r/.claude"; echo '{}' > "$r/.claude/settings.local.json"; git -C "$r" add -f .claude/settings.local.json; git -C "$r" commit -q -m nastaveni
+echo '{"a":1}' > "$r/.claude/settings.local.json"; echo y >> "$r/README.md"; setup
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF ' README.md' && ! printf '%s' "$o" | grep -qF 'M .claude/settings.local.json' && ok || ko "nastaveni-a-kod: rc=$rc $o"
+# nesledovaný (gitignorovaný ani ne) settings.local.json start taky nezastaví; řádek pozor: se netiskne, sledovaný není
+novy_repo nastaveni-nesledovane; mkdir -p "$r/.claude"; echo '{}' > "$r/.claude/settings.local.json"; setup
+[ $rc -eq 0 ] && ! printf '%s' "$o" | grep -q '^pozor:' && ok || ko "nastaveni-nesledovane: rc=$rc $o"
+
+# cesta běhu: řádek „**Cesta běhu:**“ vize jde do handoffu (řádek cesta: hned pod stavem běhu) a do markeru (bez
+# diakritiky); odrážka i velké písmeno platí, vize bez řádku je plná
+vize_s() { printf '# Vize\n\n## Provozní poznámky\n\n%s\n- **Merge do main po běhu:** ano\n\n## Plán řezů\n\n| # | název | stav |\n|---|---|---|\n| 01 | první | |\n' "$1" > "$r/docs/vize/v.md"; }
+pod_stavem() { awk '/^stav běhu:|^\*\*Stav běhu:\*\*/ { getline; print; exit }' "$r/docs/handoff.md"; }
+novy_repo cesta-lehka; vize_s '**Cesta běhu:** lehká (jeden řez, bez migrace, mimo kritické cesty, odhad ~800 ř.)'; setup
+[ $rc -eq 0 ] && [ "$(pod_stavem)" = 'cesta: lehká' ] && [ "$(m .cesta)" = lehka ] && printf '%s\n' "$o" | grep -qxF 'cesta běhu: lehká (z vize)' && ok || ko "cesta-lehka: rc=$rc pod stavem „$(pod_stavem)“ marker $(m .cesta) $o"
+novy_repo cesta-plna; vize_s '- **Cesta běhu:** Plná (dva řezy, migrace)'; setup
+[ "$(pod_stavem)" = 'cesta: plná' ] && [ "$(m .cesta)" = plna ] && ok || ko "cesta-plna: „$(pod_stavem)“ $(m .cesta)"
+novy_repo cesta-odrazka-velka; vize_s '- **Cesta běhu:** LEHKÁ (jeden řez)'; setup
+[ "$(pod_stavem)" = 'cesta: lehká' ] && [ "$(m .cesta)" = lehka ] && ok || ko "cesta-odrazka-velka: „$(pod_stavem)“ $(m .cesta)"
+novy_repo cesta-starsi-vize; setup
+[ "$(pod_stavem)" = 'cesta: plná' ] && [ "$(m .cesta)" = plna ] && printf '%s\n' "$o" | grep -qxF 'cesta běhu: plná (vize řádek Cesta běhu nemá)' && ok || ko "cesta-starsi-vize: „$(pod_stavem)“ $(m .cesta) $o"
+# navázání: handoff zůstává (přechod na plnou zapsal orchestrátor, vize dál říká lehká), marker bere cestu z handoffu
+novy_repo cesta-prechod; vize_s '**Cesta běhu:** lehká (jeden řez)'; setup
+sed -i '' 's/^cesta: lehká$/cesta: plná (od 17. 12.: diff 3 100 ř. nad prahem)/' "$r/docs/handoff.md"; nova_session sess-2; setup
+[ $rc -eq 0 ] && [ "$(pod_stavem)" = 'cesta: plná (od 17. 12.: diff 3 100 ř. nad prahem)' ] && [ "$(m .cesta)" = plna ] && printf '%s\n' "$o" | grep -qxF 'cesta běhu: plná (z handoffu)' && ok || ko "cesta-prechod: rc=$rc „$(pod_stavem)“ $(m .cesta) $o"
+# navázání lehkého běhu cestu drží
+novy_repo cesta-navazani-lehka; vize_s '**Cesta běhu:** lehká (jeden řez)'; setup; nova_session sess-2; rozpracuj_docs; setup
+[ $rc -eq 0 ] && [ "$(pod_stavem)" = 'cesta: lehká' ] && [ "$(m .cesta)" = lehka ] && [ "$(grep -c '^cesta:' "$r/docs/handoff.md")" = 1 ] && ok || ko "cesta-navazani-lehka: rc=$rc „$(pod_stavem)“ $(m .cesta)"
+# navázání na handoff bez řádku (běh ze starší verze pluginu, stav tučně): řádek cesta: plná přibude pod stav
+novy_repo cesta-handoff-bez; vize_s '**Cesta běhu:** lehká (jeden řez)'; setup
+grep -v '^cesta:' "$r/docs/handoff.md" | sed 's/^stav běhu: .*/**Stav běhu:** běží workflow blok-stavby řez 01/' > "$r/h.md" && mv "$r/h.md" "$r/docs/handoff.md"; nova_session sess-2; setup
+[ $rc -eq 0 ] && [ "$(pod_stavem)" = 'cesta: plná' ] && [ "$(m .cesta)" = plna ] && [ "$(sed -n 2p "$r/docs/handoff.md")" = '**Stav běhu:** běží workflow blok-stavby řez 01' ] && [ -z "$(git -C "$r" status --porcelain)" ] && ok || ko "cesta-handoff-bez: rc=$rc „$(pod_stavem)“ $(m .cesta) $(head -4 "$r/docs/handoff.md")"
+
+# --- údržbový běh (--udrzba): stálý dokument docs/udrzba.md místo vize, slug a větev podle dne, marker s cesta "udrzba",
+# handoff bez tabulky plánu. Den dává stub date na PATH ($DEN), ať jde zkusit druhý běh v jiný den.
+mkdir -p "$tmp/den"; printf '%s\n' '#!/bin/sh' 'case "$*" in "+%Y-%m-%d") echo "${DEN:?}" ;; *) exec /bin/date "$@" ;; esac' > "$tmp/den/date"; chmod +x "$tmp/den/date"
+setup_u() { local den=$1; shift; o=$(cd "$r" && DEN="$den" PATH="$tmp/den:$PATH" HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/cfg" bash "$plugin/scripts/orchestrate-setup.sh" --udrzba "$@" 2>&1); rc=$?; }
+dokument_u() { cat > "$r/docs/udrzba.md" <<'EOF'
+# Údržba projektu
+
+## Cíle
+
+- **C1 Dluh klesá.** Počet otevřených položek s osudem oprava po běhu klesne.
+- **C2 Chování se nemění.** Mimo opravené položky se chování aplikace nemění.
+
+## Ne-cíle
+
+- Nová funkce **není** součást údržby.
+
+## Mantinely a Povolení
+
+### Povolení
+
+- **PV1 Nasazení.** Účel: nasadit opravy dluhu. Hranice: stejné podmínky jako běh funkce.
+
+## Provozní poznámky
+
+- **Merge do main po běhu:** ano
+- **Velikost běhu:** čitelnost 2 várky, opravy 1 várka
+EOF
+}
+vetev() { git -C "$r" rev-parse --abbrev-ref HEAD; }
+novy_repo_u() { novy_repo "$1"; rm -rf "$r/docs/vize"; dokument_u; }   # projekt bez rozepsané vize, s dokumentem údržby
+# bez dokumentu: kód 2 s hláškou, kdo ho má napsat; nic se nezaloží
+novy_repo udrzba-bez-dokumentu; rm -rf "$r/docs/vize"; setup_u 2026-12-17
+[ $rc -eq 2 ] && [ "$(posledni)" = 'hotovo: rc=2' ] && printf '%s' "$o" | grep -qF 'orchestrate-setup: chybí docs/udrzba.md: stálý dokument údržbového běhu (Cíle, Ne-cíle, Mantinely a Povolení, Provozní poznámky) má majitel napsat ve vize session (/dev-pipeline:vize); tvar hlídá vize-check.py --udrzba docs/udrzba.md' && ok || ko "udrzba-bez-dokumentu: rc=$rc $o"
+[ ! -e "$r/docs/.orchestrator-run" ] && [ ! -e "$r/docs/handoff.md" ] && [ "$(vetev)" != udrzba/2026-12-17 ] && ok || ko "udrzba-bez-dokumentu-stav: $(vetev) $(ls -a "$r/docs")"
+novy_repo_u udrzba-argument-navic; setup_u 2026-12-17 docs/vize/v.md
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'použití: orchestrate-setup.sh --udrzba' && ok || ko "udrzba-argument-navic: rc=$rc $o"
+# rozepsaná nesledovaná vize v docs/ start údržbového běhu zastaví jako každý jiný rozpracovaný soubor
+novy_repo udrzba-s-vizi; dokument_u; setup_u 2026-12-17
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'pracovní strom není čistý' && printf '%s' "$o" | grep -qF ' docs/vize/v.md' && ! printf '%s' "$o" | grep -qF 'docs/udrzba.md' && ok || ko "udrzba-s-rozepsanou-vizi: rc=$rc $o"
+# nový údržbový běh: větev, marker, handoff, commit, mapa sekcí dokumentu; kód 3 se nevyhodnocuje (plán dokument nemá)
+novy_repo_u udrzba; h0=$(git -C "$r" rev-parse HEAD)
+o=$(python3 -I "$plugin/scripts/vize-check.py" --udrzba "$r/docs/udrzba.md" 2>&1) && ok || ko "udrzba-dokument-tvar: $o"
+setup_u 2026-12-17
+[ $rc -eq 0 ] && [ "$(posledni)" = 'hotovo: rc=0' ] && [ "$(vetev)" = udrzba/2026-12-17 ] && ok || ko "udrzba-novy: rc=$rc větev $(vetev) $o"
+[ "$(jq -c '[.session_id, .vize, .slug, .branch, .cesta, .start_commit, has("predchozi_session")]' "$r/docs/.orchestrator-run")" = "[\"sess-setup\",\"docs/udrzba.md\",\"udrzba-2026-12-17\",\"udrzba/2026-12-17\",\"udrzba\",\"$h0\",false]" ] && ok || ko "udrzba-marker: $(cat "$r/docs/.orchestrator-run")"
+HU='# Údržbový běh udrzba-2026-12-17
+stav běhu: čeká: kolečko nad dluhem
+cesta: údržba
+branch: udrzba/2026-12-17 · vize: docs/udrzba.md · start: 2026-12-17
+session: sess-setup
+
+## Změny plánu
+
+(zatím žádné)
+
+## Poznámky pro navázání
+
+(prázdné)'
+[ "$(cat "$r/docs/handoff.md")" = "$HU" ] && ok || ko "udrzba-handoff: $(cat "$r/docs/handoff.md")"
+for radek in 'větev: udrzba/2026-12-17' 'cesta běhu: údržba (údržbový běh)' 'commit: běh: start údržby udrzba-2026-12-17 (gitignore dokument údržby)' 'sekce dokumentu údržby docs/udrzba.md (řádky od-do; orchestrátor čte celý dokument):' '  3-7  ## Cíle' '  18-21  ## Provozní poznámky' "hlídač limitu: bash $plugin/scripts/limit-watcher.sh $(cd "$r" && pwd -P)"; do
+  printf '%s\n' "$o" | grep -qxF -- "$radek" && ok || ko "udrzba-vystup: chybí řádek „${radek}“ v: $o"
+done
+printf '%s\n' "$o" | grep -qE '^handoff: nový, [0-9]+ B, údržbový běh bez tabulky plánu$' && ! printf '%s' "$o" | grep -qE 'PLÁN NENALEZEN|sekce vize|Cesta běhu nemá' && ok || ko "udrzba-vystup-handoff: $o"
+[ -z "$(git -C "$r" status --porcelain)" ] && git -C "$r" show --name-only --format= HEAD | grep -qx 'docs/udrzba.md' && [ "$(sed -n 1p "$r/docs/journal.md")" = '# Deník údržbového běhu udrzba-2026-12-17' ] && ok || ko "udrzba-commit: $(git -C "$r" status --porcelain) $(git -C "$r" show --name-only --format= HEAD)"
+# druhá strana nad skutečným stavem po setupu: args-bloku.py kolecko zapíše údržbové args, zprava.py pozná údržbový běh
+# a cesta-behu.py cestu neměří (kód 2)
+o2=$(DEV_PIPELINE_TRANSCRIPTS="$tmp/tr-udrzba" CLAUDE_CONFIG_DIR="$tmp/cfg" python3 -I "$plugin/scripts/args-bloku.py" kolecko "$r" --doplnit '{"base":"main"}' 2>&1); rc2=$?
+[ $rc2 -eq 0 ] && [ "$(jq -c '[.faze, .dluh, has("od_commitu"), .rezim, .varky_citelnosti, .varky_dluhu, (.vize | endswith("/docs/udrzba.md")), .base]' "$r/docs/.kolecko.json" 2>/dev/null)" = '[["dluh","bezpecnost"],"vse",false,"udrzba",2,1,true,"main"]' ] && printf '%s' "$o2" | grep -qF 'údržbový běh: faze dluh, bezpecnost; dluh vse; várky čitelnosti 2, várky oprav 1' && ok || ko "udrzba-args-bloku: rc=$rc2 $o2 $(cat "$r/docs/.kolecko.json" 2>&1)"
+o2=$(cd "$r" && CLAUDE_CONFIG_DIR="$tmp/cfg" python3 -I "$plugin/scripts/zprava.py" "$r" --plugin-root "$plugin" --bez-cisel 2>&1); rc2=$?; zz="$r/docs/zaverecna-zprava.md"
+[ $rc2 -eq 0 ] && [ "$(sed -n 1p "$zz")" = '# Závěrečná zpráva: údržbový běh udrzba-2026-12-17' ] && sed -n 3p "$zz" | grep -q '^vize: `docs/udrzba.md` · .* · větev `udrzba/2026-12-17` · cesta údržba$' && grep -qx '## Cíle údržby' "$zz" && grep -q '^- \*\*C1\*\* (Dluh klesá)$' "$zz" && grep -qx '## Údržba' "$zz" && ok || ko "udrzba-zprava: rc=$rc2 $o2 $(sed -n 1,3p "$zz" 2>&1)"
+o2=$(python3 -I "$plugin/scripts/cesta-behu.py" diff "$r" 2>&1); [ $? -eq 2 ] && ok || ko "udrzba-cesta-behu: $o2"
+rm -f "$zz" "$r/docs/.kolecko.json"
+# týž den s živým markerem z jiné session: navázání (handoff zůstává, start_commit a started se nemění, převzetí session)
+sed -i '' 's/^stav běhu:.*/stav běhu: běží workflow blok-kolecko (task w1)/' "$r/docs/handoff.md"; echo '- várka 1 hotová' >> "$r/docs/journal.md"
+st0=$(jq -r .started "$r/docs/.orchestrator-run"); nova_session sess-u2; setup_u 2026-12-17
+[ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF 'navázání: v projektu běží údržbový běh (udrzba-2026-12-17), nic se nearchivuje' && [ "$(vetev)" = udrzba/2026-12-17 ] && ok || ko "udrzba-navazani: rc=$rc $o"
+[ "$(jq -c '[.session_id, .predchozi_session, .slug, .cesta, .start_commit, .started]' "$r/docs/.orchestrator-run")" = "[\"sess-u2\",\"sess-setup\",\"udrzba-2026-12-17\",\"udrzba\",\"$h0\",\"$st0\"]" ] && ok || ko "udrzba-navazani-marker: $(cat "$r/docs/.orchestrator-run")"
+[ "$(sed -n 2,3p "$r/docs/handoff.md")" = "$(printf '%s\n' 'stav běhu: běží workflow blok-kolecko (task w1)' 'cesta: údržba')" ] && grep -qxF 'session: sess-u2' "$r/docs/handoff.md" && [ "$(zprava)" = 'běh: navázání údržby udrzba-2026-12-17 (dokumenty běhu)' ] && [ ! -d "$r/docs/archive" ] && ok || ko "udrzba-navazani-handoff: $(head -5 "$r/docs/handoff.md") | $(zprava)"
+# navázání na handoff, kterému řádek cesta: chybí nebo říká jinou cestu: srovná se na údržbu
+grep -v '^cesta:' "$r/docs/handoff.md" > "$r/h.md" && mv "$r/h.md" "$r/docs/handoff.md"; nova_session sess-u2; setup_u 2026-12-17
+[ $rc -eq 0 ] && [ "$(sed -n 3p "$r/docs/handoff.md")" = 'cesta: údržba' ] && ok || ko "udrzba-navazani-bez-cesty: $(head -4 "$r/docs/handoff.md")"
+sed -i '' 's/^cesta: údržba$/cesta: plná/' "$r/docs/handoff.md"; nova_session sess-u2; setup_u 2026-12-17
+[ $rc -eq 0 ] && [ "$(grep -c '^cesta:' "$r/docs/handoff.md")" = 1 ] && [ "$(sed -n 3p "$r/docs/handoff.md")" = 'cesta: údržba' ] && [ "$(jq -r .cesta "$r/docs/.orchestrator-run")" = udrzba ] && ok || ko "udrzba-navazani-jina-cesta: $(head -4 "$r/docs/handoff.md")"
+# S1: živý marker údržby znamená navázání vždy, i přes půlnoc. Běh z předchozího dne s rozpracovanými dokumenty běhu
+# (journal, handoff) po restartu session druhý den naváže: slug, větev, start_commit a started z markeru, převzetí
+# session, nic se nearchivuje a rozpracované docs/ přibalí commit navázání
+sed -i '' 's/^stav běhu:.*/stav běhu: běží workflow blok-kolecko (task w2)/' "$r/docs/handoff.md"; echo '- várka 2 rozpracovaná' >> "$r/docs/journal.md"
+nova_session sess-u3; setup_u 2026-12-18
+[ $rc -eq 0 ] && [ "$(posledni)" = 'hotovo: rc=0' ] && [ "$(vetev)" = udrzba/2026-12-17 ] && printf '%s\n' "$o" | grep -qxF 'navázání: v projektu běží údržbový běh (udrzba-2026-12-17), nic se nearchivuje' && ! printf '%s' "$o" | grep -qE '^archiv:|není čistý' && ok || ko "udrzba-pres-pulnoc: rc=$rc $(vetev) $o"
+[ "$(jq -c '[.session_id, .predchozi_session, .slug, .branch, .cesta, .start_commit, .started]' "$r/docs/.orchestrator-run")" = "[\"sess-u3\",\"sess-u2\",\"udrzba-2026-12-17\",\"udrzba/2026-12-17\",\"udrzba\",\"$h0\",\"$st0\"]" ] && ok || ko "udrzba-pres-pulnoc-marker: $(cat "$r/docs/.orchestrator-run")"
+[ "$(sed -n 1,2p "$r/docs/handoff.md")" = "$(printf '%s\n' '# Údržbový běh udrzba-2026-12-17' 'stav běhu: běží workflow blok-kolecko (task w2)')" ] && grep -qxF 'session: sess-u3' "$r/docs/handoff.md" && [ ! -d "$r/docs/archive" ] && [ -z "$(git -C "$r" status --porcelain)" ] && [ "$(zprava)" = 'běh: navázání údržby udrzba-2026-12-17 (dokumenty běhu)' ] && git -C "$r" show HEAD:docs/journal.md | grep -qxF -- '- várka 2 rozpracovaná' && ok || ko "udrzba-pres-pulnoc-stav: $(head -3 "$r/docs/handoff.md") | $(zprava) | $(git -C "$r" status --porcelain)"
+# druhý běh je až běh bez živého markeru (finále ho smazalo): jiný den dostane slug a větev toho dne, první běh jde do archivu
+rm "$r/docs/.orchestrator-run"; h1=$(git -C "$r" rev-parse HEAD); nova_session sess-u3; setup_u 2026-12-18
+[ $rc -eq 0 ] && [ "$(vetev)" = udrzba/2026-12-18 ] && printf '%s\n' "$o" | grep -qxF 'archiv: udrzba-2026-12-17 → docs/archive/udrzba-2026-12-17' && ! printf '%s' "$o" | grep -q '^navázání:' && ok || ko "udrzba-jiny-den: rc=$rc $(vetev) $o"
+[ "$(jq -c '[.session_id, .slug, .branch, .start_commit, has("predchozi_session")]' "$r/docs/.orchestrator-run")" = "[\"sess-u3\",\"udrzba-2026-12-18\",\"udrzba/2026-12-18\",\"$h1\",false]" ] && [ "$(sed -n 1,2p "$r/docs/handoff.md")" = "$(printf '%s\n' '# Údržbový běh udrzba-2026-12-18' 'stav běhu: čeká: kolečko nad dluhem')" ] && ok || ko "udrzba-jiny-den-marker: $(cat "$r/docs/.orchestrator-run") $(head -2 "$r/docs/handoff.md")"
+grep -qxF '# Údržbový běh udrzba-2026-12-17' "$r/docs/archive/udrzba-2026-12-17/handoff.md" && [ -f "$r/docs/archive/udrzba-2026-12-17/journal.md" ] && [ -f "$r/docs/udrzba.md" ] && [ -z "$(git -C "$r" status --porcelain)" ] && ok || ko "udrzba-jiny-den-archiv: $(ls "$r/docs/archive/udrzba-2026-12-17" 2>&1) $(git -C "$r" status --porcelain)"
+# týž den po dokončeném běhu (marker smazala finální fáze, handoff zůstal): nový běh se slugem a větví -2, bez navázání
+rm "$r/docs/.orchestrator-run"; nova_session sess-u4; setup_u 2026-12-18
+[ $rc -eq 0 ] && [ "$(vetev)" = udrzba/2026-12-18-2 ] && [ "$(jq -r .slug "$r/docs/.orchestrator-run")" = udrzba-2026-12-18-2 ] && [ -f "$r/docs/archive/udrzba-2026-12-18/handoff.md" ] && [ "$(sed -n 1p "$r/docs/handoff.md")" = '# Údržbový běh udrzba-2026-12-18-2' ] && ok || ko "udrzba-tyz-den-po-dokonceni: rc=$rc $(vetev) $o"
+# a na ten s živým markerem týž den naváže
+nova_session sess-u5; setup_u 2026-12-18
+[ $rc -eq 0 ] && [ "$(vetev)" = udrzba/2026-12-18-2 ] && [ "$(jq -c '[.slug, .predchozi_session]' "$r/docs/.orchestrator-run")" = '["udrzba-2026-12-18-2","sess-u4"]' ] && ok || ko "udrzba-tyz-den-navazani-2: rc=$rc $(vetev) $(cat "$r/docs/.orchestrator-run")"
+# běh vize po údržbovém běhu bez markeru ho archivuje pod jeho slugem (záhlaví „# Údržbový běh <slug>“)
+rm "$r/docs/.orchestrator-run"; nova_session sess-u6; mkdir -p "$r/docs/vize"; printf '# Vize\n\n## Plán řezů\n\n| # | název | stav |\n|---|---|---|\n| 01 | první | |\n' > "$r/docs/vize/v.md"; setup
+[ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF 'archiv: udrzba-2026-12-18-2 → docs/archive/udrzba-2026-12-18-2' && [ "$(vetev)" = vize/v ] && [ "$(sed -n 1p "$r/docs/handoff.md")" = '# Běh vize v' ] && [ "$(jq -r .cesta "$r/docs/.orchestrator-run")" = plna ] && ok || ko "udrzba-pak-vize: rc=$rc $o"
+# selhaný commit startu údržbového běhu: handoff zastaven, hláška nese zprávu commitu; po ručním commitu navázání vrátí stav
+novy_repo_u udrzba-selhany; printf 'AssertionError: x\n' > "$h/vystup-1"; setup_u 2026-12-17
+[ $rc -eq 2 ] && [ "$(stav)" = 'stav běhu: zastaveno: setup, commit archivace selhal v pre-commit bráně' ] && printf '%s' "$o" | grep -qF 'commitni na pozadí zprávou „běh: start údržby udrzba-2026-12-17 (gitignore dokument údržby)“, pak spusť setup znovu: běh naváže a stav vrátí.' && ok || ko "udrzba-selhany: rc=$rc $(stav) $o"
+git -C "$r" commit -q -m 'běh: start údržby udrzba-2026-12-17 (gitignore dokument údržby)' && setup_u 2026-12-17
+[ $rc -eq 0 ] && [ "$(stav)" = 'stav běhu: čeká: kolečko nad dluhem' ] && [ -z "$(git -C "$r" status --porcelain)" ] && ok || ko "udrzba-selhany-navazani: rc=$rc $(stav) $o"
+# navázání vize drží začátek běhu (started) z markeru
+novy_repo started; setup; st0=$(jq -r .started "$r/docs/.orchestrator-run"); sleep 1; nova_session sess-2; setup
+[ $rc -eq 0 ] && [ "$(jq -r .started "$r/docs/.orchestrator-run")" = "$st0" ] && ok || ko "started-navazani: $st0 → $(jq -r .started "$r/docs/.orchestrator-run")"
+
+# razítko hlídače limitu z minulého běhu (hlídač už neběží) setup při startu nového běhu uklidí; razítko živého hlídače
+# a razítko při navázání nechá
+novy_repo razitko-stare; printf '%s\npid=99999\nceka_do=1700000000\nceka_session=stara\nceka_limit=x\n' "$(date +%s)" > "$r/docs/.hlidac"; setup
+[ $rc -eq 0 ] && [ ! -e "$r/docs/.hlidac" ] && ok || ko "razitko-stare: rc=$rc $(cat "$r/docs/.hlidac" 2>&1)"
+printf '%s\npid=99999\nceka_do=1700000000\n' "$(date +%s)" > "$r/docs/.hlidac"; nova_session sess-2; setup
+[ $rc -eq 0 ] && grep -qx 'ceka_do=1700000000' "$r/docs/.hlidac" && ok || ko "razitko-navazani: rc=$rc $(cat "$r/docs/.hlidac" 2>&1)"
+novy_repo razitko-zive; sleep 60 & zivy=$!; printf '%s\npid=%s\n' "$(date +%s)" "$zivy" > "$r/docs/.hlidac"; setup; kill "$zivy" 2>/dev/null; wait "$zivy" 2>/dev/null
+[ $rc -eq 0 ] && grep -qx "pid=$zivy" "$r/docs/.hlidac" && ok || ko "razitko-zive: rc=$rc $(cat "$r/docs/.hlidac" 2>&1)"
 
 echo "orchestrate-setup: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

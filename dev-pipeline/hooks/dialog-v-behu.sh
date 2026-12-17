@@ -2,7 +2,7 @@
 # dev-pipeline PermissionRequest hook: v běhu orchestrace zamítne každý dialog ke schválení hned.
 #
 # Aktivní JEN když v projektu leží docs/.orchestrator-run se session_id shodným s touto session (orchestrátor i agenti
-# Workflow nesou session_id hlavní session). Dialog v běhu nikdo neschválí: agentovi Workflow vyprší po 120 s a příkaz se
+# Workflow nesou session_id hlavní session; agent smí nést i ID předchozí session běhu z historie_session markeru). Dialog v běhu nikdo neschválí: agentovi Workflow vyprší po 120 s a příkaz se
 # zamítne, takže hook jen ušetří čekání a agentovi řekne, jak příkaz přepsat. Typický spouštěč je pojistka Claude Code
 # (circuitBreaker dangerousRemoval): příkaz, který parser nepřečte (zsh příznaky expanze), nebo rm, které nevyloučí; ta
 # platí i pod --dangerously-skip-permissions a hook ji smí jen odmítnout, ne schválit. Zamítá i ve stavu zastaveno: běh bez
@@ -22,7 +22,11 @@ $(printf '%s' "$input" | jq -r '[.session_id, .agent_id, .agent_type, .tool_name
 EOF
 [ -n "${tool:-}" ] && [ -n "${sid:-}" ] || exit 0
 msid=$(sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$marker" 2>/dev/null | head -1)
-[ -n "$msid" ] && [ "$msid" = "$sid" ] || exit 0
+[ -n "$msid" ] || exit 0
+if [ "$msid" != "$sid" ]; then
+  # agent rozběhnutý před převzetím běhu v témže procesu (/login) může nést ID předchozí session: je to agent tohoto běhu
+  [ -n "${aid:-}" ] && jq -e --arg s "$sid" '((.historie_session // []) | map(.id)) + [.predchozi_session // ""] | index($s) != null' "$marker" >/dev/null 2>&1 || exit 0
+fi
 
 # Řez agenta zná stav hlídače kontextu (týž adresář jako hlidac-kontextu.sh); orchestrátor a neznámý agent mají „-“.
 rez="-"

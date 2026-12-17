@@ -3,19 +3,19 @@ export const meta = {
   description: 'dev-pipeline blok stavby řezu: refresh PRD, implementace (malý řez, nebo kontrakt, části a integrace), thermo, code-review s opravami, brána, doklad, deploy, E2E a uzavření; až tři pokusy s diagnózou před třetím; zastavení bez pokusu: infra, odklad, limit účtu, vadné kritérium.',
   whenToUse: 'Spouští orchestrátor /dev-pipeline:orchestrate po schválení PRD řezu s args {cwd, plugin_root, rez, args_file} (soubor docs/.stavba-NN.json) nebo s celými args; schéma args a návratu je v KONTRAKT.md pluginu. Bez args nic nedělá.',
   phases: [
-    { title: 'Vstup', detail: 'jen s args_file: agent načte args ze souboru, blok ověří číslo řezu' },
+    { title: 'Vstup', detail: 'jen s args_file: agent načte args ze souboru, blok ověří opis proti seznamu a délkám polí a číslo řezu (návrat bez rez načte jednou znovu)' },
     { title: 'Refresh PRD', detail: 'když od PRD zestárl strom nebo zbyly blokující nálezy delty: delta prd-check kritérií závislých na stromu (kostra i části), zapracování' },
     { title: 'Kontrakt', detail: 'jen řez s částmi a kontraktem: schéma, typy, signatury a registrace; těla částí hlásí „neimplementováno“' },
     { title: 'Implementace', detail: 'malý řez: TDD podle PRD; řez s částmi: oprava po selhání za implementací; stav vada-kriteria s důkazem zastaví blok před review bez spotřeby pokusu' },
     { title: 'Části', detail: 'části souběžně, každá startuje hned po svých závislostech a jen ve svých souborech; hotová část se v dalším pokusu neopakuje' },
     { title: 'Integrace', detail: 'typecheck celého repa, švy mezi částmi, požadavky mimo hranici, zbytky „neimplementováno“' },
-    { title: 'Review', detail: 'thermo a code-review souběžně (u částí po částech plus integrační review), opravy po sloučených balíčcích (thermo nálezy v téže vlně; balíček nad 6 nálezů po dávkách ve vlnách bez společného souboru), nejvýš 2 kola, poslední várka zúžením; lehký profil bez thermo a s jedním kolem' },
+    { title: 'Review', detail: 'thermo a code-review souběžně (u částí po částech plus integrační review), opravy po sloučených balíčcích (thermo nálezy v téže vlně; balíček nad 6 nálezů po dávkách ve vlnách bez společného souboru), nejvýš 2 kola, poslední várka zúžením; lehký profil bez thermo a s jedním kolem; každé review vrací i bezpečnostní dosah diffu' },
     { title: 'Brána', detail: 'typecheck, plná suita jednou, kontroly pre-commitu a měřidla kritérií; zelená jen s exit kódem 0 a prošlými testy, jedna oprava; zelená zapíše marker docs/.verify-passed' },
     { title: 'Doklad', detail: 'jen když PRD předepisuje doklad před migrací: commit řezu bez nasazení a nad ním snímek dotčených dat před nasazením' },
-    { title: 'Deploy', detail: 'commit řezu (bezpečnostní opravy samostatně; u řezu s dokladem už existuje), nasazení podle projektu, kroky po nasazení z PRD, zápis nasazení; migrace jen s dokladem; infra selhání a odklad nasazení blok zastaví, podmínka platná jen při zásahu odkládá jen s doloženým zásahem' },
-    { title: 'E2E', detail: 'akceptační kritéria proti běžící aplikaci; skupiny sekcí podle doby (nejvýš 12 kritérií na verifikátor), oprava kódu přes jedno kolo review a bránu, kolo 2 jen nad FAIL; čitelnost jde do follow-ups, opraví ji vlna dluhu kolečka' },
+    { title: 'Deploy', detail: 'commit řezu (bezpečnostní opravy samostatně; u řezu s dokladem už existuje), nasazení cílů podle mapy runbooku a pokynů orchestrátora s příkazy doslova, zkouška kritických cest opsaná z výstupu nasazení (selhaná je selhání pokusu), kroky po nasazení z PRD, zápis nasazení; migrace jen s dokladem; infra selhání a odklad nasazení blok zastaví, podmínka platná jen při zásahu odkládá jen s doloženým zásahem' },
+    { title: 'E2E', detail: 'akceptační kritéria proti běžící aplikaci; skupiny sekcí podle doby (nejvýš 12 kritérií na verifikátor), oprava kódu přes jedno kolo review a bránu, kolo 2 jen nad FAIL; po obnově od deploye s verdikty kola 1 ze souboru zastavení rovnou kolo 2; čitelnost jde do follow-ups, opraví ji vlna dluhu kolečka' },
     { title: 'Diagnóza', detail: 'před 3. pokusem: reprodukce a příčina; vadné kritérium s důkazem zastaví blok místo třetího pokusu' },
-    { title: 'Uzavření', detail: 'ověření commitů, PRD status, journal, follow-ups' },
+    { title: 'Uzavření', detail: 'ověření commitů, PRD status, journal, follow-ups, kontext řezu příkazem skriptu' },
   ],
 }
 
@@ -23,6 +23,10 @@ export const meta = {
 let a = args
 if (typeof a === 'string') { try { a = JSON.parse(a) } catch { a = null } }
 const S = v => String(v == null ? '' : v)
+// Číslo řezu k porovnání (soubor args proti volání, značka pahýlu proti řezu): řetězec, ne číslo; řez smí nést písmeno. Úvodní nuly jdou
+// nejdřív pryč a teprve pak se doplňuje na dvě místa: „05a“ a „5a“ je týž řez (regex značky pahýlu nuly odřízne, doplnění samo by „05a“
+// nechalo a strany by se nikdy nerovnaly).
+const rezNorm = x => S(x).trim().replace(/^0+(?=\d)/, '').padStart(2, '0')
 // Args ze souboru (1.6.0): orchestrátor předá jen {cwd, plugin_root, rez, args_file}, args složí skript pluginu a načte je agent,
 // protože skript Workflow soubory číst neumí. Ruční přepis args stál v běhu web-rijen 159 k znaků kontextu orchestrátora a stavba 8
 // dostala mapu kostry řezu 7. Číslo řezu ze souboru musí sedět s voláním: záměnu souboru blok pozná dřív, než cokoli spustí.
@@ -36,14 +40,16 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
   // Typy polí: pravdivostní a číselné hodnoty blok čte striktně (runtime_dopad !== false), řetězec „false“ by přepnul řez bez
   // runtime dopadu na nasazení a E2E. Po načtení se navíc normalizují (viz normArgs).
   const t = (type, d) => ({ type, description: d || 'hodnota opsaná ze souboru beze změny' })
-  const ARGS = { type: 'object', properties: {
+  // cwd a rez jsou povinné jako v bloku PRD (1.13.0, spec E1): návrat bez rez blok četl jako soubor cizího řezu a nic nespustil.
+  const ARGS = { type: 'object', required: ['cwd', 'rez'], properties: {
     chyba: t('string', 'jen když soubor args chybí nebo není platný JSON: důvod; jinak nevyplňuj'),
-    ...Object.fromEntries(['cwd', 'plugin_root', 'vize', 'prd_path', 'e2e_path', 'ne_cile', 'deploy_okno', 'runbook', 'deploy_mode', 'app_pristup', 'profil'].map(k => [k, t('string')])),
+    ...Object.fromEntries(['cwd', 'plugin_root', 'vize', 'prd_path', 'e2e_path', 'ne_cile', 'deploy_okno', 'runbook', 'deploy_mode', 'app_pristup', 'profil', 'kriticke_cesty_seznam'].map(k => [k, t('string')])),
     rez: t(['string', 'integer'], 'číslo řezu přesně jako v souboru'),
     ...Object.fromEntries(['runtime_dopad', 'doklad_pred', 'kontrakt_potreba', 'prd_lehke'].map(k => [k, t('boolean', 'true nebo false jako JSON boolean, ne řetězec')])),
     ...Object.fromEntries(['kriteria', 'max_pokusu'].map(k => [k, t('integer')])),
     kontrakt_odhad_radku: t(['integer', 'null']),
     hypotezy: t(['object', 'array', 'string', 'null'], 'celý objekt beze změny'),
+    bezpecnostni_dosah: t(['object', 'null'], 'celý objekt beze změny'),
     // Obnova do souboru nepatří (1.7.0): v běhu sonnet-5-5 vrátil načítací agent ve stavbách 01 a 03 „obnova: {}“, blok to vzal
     // jako obnovu s neznámou fází a skutečná obnova řezu 03 se pak nepotkala s cache (62 min, $58, ztracené seznamy).
     ...Object.fromEntries(['prd_stale', 'mazane_pozdeji', 'e2e_sekce', 'casti', 'casti_nad_stropem', 'oblasti', 'deploy_podminky'].map(k => [k, t('array', 'celé pole beze změny')])),
@@ -59,17 +65,22 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
   // Limit účtu už na startu (review N5 kolečka a PRD): načítací agent bez výsledku dostane sondu jako run(), výjimka s textem limitu platí
   // hned. Bez odpovědi blok vrátí zastavení s fází agenti, jaké jde složit bez načtených args, ne obecné ok: false: orchestrátor ho
   // obnoví po resetu limitu s týmiž args. run() a LIMIT_UCTU jsou definované níž a tady by byly v TDZ, proto vlastní kopie.
+  // Session cizího účtu (1.13.0, spec E7) řeší načtení stejně jako run(): čeká 60 s a zkouší znovu, nejvýš třikrát, pak platí limit.
   let agentiPriNacteni = ''
   const nacti = async doplnek => {
-    let r = null
+    let r = null, jinyUcet = 0
     for (let i = 0; i < 3 && !r && !agentiPriNacteni; i++) {
       try {
-        r = await agent(`Řez ${rezNN}: načtení args bloku stavby. Přečti ${soubor} a vrať jeho pole přesně opsaná, pole _pole opiš přesně, nic nezkracuj ani nedoplňuj; jiný soubor nečti. Když soubor chybí nebo není platný JSON, vrať jen pole chyba s důvodem.${doplnek}`,
+        r = await agent(`Řez ${rezNN}: načtení args bloku stavby. Přečti ${soubor} a vrať jeho pole přesně opsaná, pole _pole opiš přesně, nic nezkracuj ani nedoplňuj; jiný soubor nečti. Když soubor chybí nebo není platný JSON, vyplň jen cwd, rez a chyba s důvodem.${doplnek}`,
           { label: `args:řez ${rezNN}`, phase: 'Vstup', agentType: 'dev-pipeline:nacteni-args', schema: ARGS, model: 'sonnet', effort: 'low' })
       } catch (e) {
         const chyba = S(e && e.message || e)
         log(`args:řez ${rezNN}: spuštění selhalo (${chyba.slice(0, 120)})`)
         if (/usage limit|hit your .{0,40}limit|too far out to wait/i.test(chyba)) agentiPriNacteni = `args:řez ${rezNN}: ${chyba.slice(0, 300)}`
+        else if (/belongs to another account/i.test(chyba)) {
+          if (jinyUcet >= 3) agentiPriNacteni = `args:řez ${rezNN}: ${chyba.slice(0, 300)}`
+          else { jinyUcet++; i--; log(`args:řez ${rezNN}: session patří jinému účtu, opakuji za 60 s (${jinyUcet}/3)`); await new Promise(res => typeof setTimeout === 'function' ? setTimeout(res, 60000) : res()) }
+        }
       }
     }
     if (!r && !agentiPriNacteni) {
@@ -90,6 +101,13 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
   let nactene = await nacti('')
   if (!nactene) return bezArgs()
   if (S(nactene.chyba).trim()) { log(`blok-stavby: args_file ${soubor}: ${S(nactene.chyba).slice(0, 200)}`); return { ok: false, duvod: `args_file: ${S(nactene.chyba).trim().slice(0, 400)}` } }
+  // Návrat bez rez (spec E1) není soubor cizího řezu, jen neúplný opis: jedno načtení navíc, teprve pak platí kontrola čísla řezu níž.
+  if (!S(nactene.rez).trim()) {
+    log(`blok-stavby: načtení ${soubor} nevrátilo pole rez, načítám znovu`)
+    nactene = await nacti(' Minulý návrat nenesl pole rez: opiš ze souboru všechna pole včetně rez.')
+    if (!nactene) return bezArgs()
+    if (S(nactene.chyba).trim()) { log(`blok-stavby: args_file ${soubor}: ${S(nactene.chyba).slice(0, 200)}`); return { ok: false, duvod: `args_file: ${S(nactene.chyba).trim().slice(0, 400)}` } }
+  }
   // Kontrola opisu (1.7.0): skript zapíše do souboru _pole (klíče sloučeného souboru bez prázdných hodnot) a blok porovná návrat
   // s ním. Celá třída vad opisu (obnova: {} ve stavbě, chybějící kontrakt_rez a vymyšlené rezim: "config" v PRD) prošla v běhu
   // sonnet-5-5 bez povšimnutí. Chybí = pole ze _pole, které schéma bloku zná a návrat nemá (nebo má prázdné). Stálé pole mimo _pole
@@ -101,7 +119,7 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
   // o PV1 „PLACEHOLDER“ a kontrola klíčů to nepoznala. Soubor bez _delky se nekontroluje. Číslo nebo pravdivostní hodnota opsaná
   // jako řetězec rozdílem není, normalizuje je blok níž.
   const VOLANI_POLE = ['cwd', 'plugin_root', 'rez', 'args_file']
-  const STALA_POLE = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly']
+  const STALA_POLE = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly', 'kriticke_cesty_seznam']
   const prazdne = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)
   const poleVolani = k => VOLANI_POLE.includes(k) || k in volani
   const seznamZ = r => Array.isArray(r._pole) ? r._pole.map(x => S(x).trim()).filter(Boolean) : null
@@ -113,10 +131,12 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
     const chybi = seznam.filter(k => k in ARGS.properties && !poleVolani(k) && (!(k in r) || prazdne(r[k])))
     const navic = Object.keys(r).filter(k => !SLUZEBNI.includes(k) && !poleVolani(k) && !STALA_POLE.includes(k) && !seznam.includes(k))
     const jinak = Object.keys(delky || {}).filter(k => k in ARGS.properties && !poleVolani(k) && k in r && !prazdne(r[k]) && !delkaSedi(r[k], delky[k]))
-    return { chybi, navic, jinak }
+    // Očekávaná a vrácená délka pole (spec E1): z hlášky je vidět, jestli agent pole zkrátil, nebo dopsal.
+    const jinakDelky = jinak.map(k => `${k} (čekáno ${Number(delky[k])} znaků, vráceno ${JSON.stringify(r[k]).length})`)
+    return { chybi, navic, jinak, jinakDelky }
   }
   const nesedi = d => d.chybi.length || d.navic.length || d.jinak.length
-  const textRozdilu = d => `chybí: ${d.chybi.join(', ') || 'nic'}; navíc: ${d.navic.join(', ') || 'nic'}${d.jinak.length ? `; jiný obsah: ${d.jinak.join(', ')}` : ''}`
+  const textRozdilu = d => `chybí: ${d.chybi.join(', ') || 'nic'}; navíc: ${d.navic.join(', ') || 'nic'}${d.jinak.length ? `; jiný obsah: ${d.jinakDelky.join(', ')}` : ''}`
   // Druhé načtení se porovná se _pole z prvního: návrat bez _pole by jinak rozdíl tiše propustil (code-review 1.7.0, N1:
   // s chybějícími hypotézami blok doběhl jako hotovo).
   const seznam = seznamZ(nactene)
@@ -139,7 +159,6 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
   delete nactene._pole
   delete nactene._delky
   delete nactene.obnova
-  const rezNorm = x => S(x).trim().padStart(2, '0')
   if (rezNorm(nactene.rez) !== rezNorm(volani.rez)) {
     log(`blok-stavby: args_file ${soubor} patří řezu ${S(nactene.rez) || '?'}, volání je pro řez ${S(volani.rez)} – nic se nespustilo`)
     return { ok: false, duvod: `args_file patří řezu ${S(nactene.rez) || '?'}` }
@@ -188,6 +207,35 @@ const overitPrvni = pole(hypObj && hypObj.overit_prvni).filter(x => x && typeof 
   .map(x => ({ id: S(x.id).trim(), kriterium: S(x.kriterium).trim(), hypoteza: S(x.hypoteza).trim().slice(0, 600) })).slice(0, 20)
 // Volný text orchestrátora (stav stromu po předchozím řezu, rozhodnutí uživatele): string, pole vět, nebo hypotezy.text
 const hypText = !hypIn ? '' : typeof hypIn === 'string' ? hypIn : (t => Array.isArray(t) ? t.map(S).filter(Boolean).join(' | ') : (t ? S(t) : ''))(Array.isArray(hypIn) ? hypIn : hypIn.text)
+// Pokyny orchestrátora k nasazení (1.13.0, spec E5): hypotezy.nasazeni jdou do zadání deploye doslova a celé (délku do 1 500 znaků hlídá
+// args-bloku.py). hypotezy.text do deploye nikdy nešel a nenasazený cíl i nasazení bez prostředí pak nikdo nezastavil.
+const hypNasazeni = hypObj && hypObj.nasazeni ? (Array.isArray(hypObj.nasazeni) ? hypObj.nasazeni.map(x => S(x).trim()).filter(Boolean).join(' | ') : S(hypObj.nasazeni).trim()) : ''
+// Seznam kritických cest projektu (1.13.0, spec A5): stálé pole běhu s cestou k souboru; zkoušku pouští nasazovací příkaz projektu a deploy
+// ji jen dokládá. Bez pole projekt seznam nemá.
+const kritickeSeznam = a.kriticke_cesty_seznam ? S(a.kriticke_cesty_seznam).trim().slice(0, 300) : ''
+// Bezpečnostní dosah řezu (1.13.0, spec A6): na lehké cestě běhu rozhoduje, jestli finále pustí bezpečnostní čtení. Určují ho dva zdroje
+// a „ano“ platí od kteréhokoli: architekt PRD (args, objekt {ano, duvod} ze stavba bloku PRD) a každé code-review řezu včetně review
+// oprav (pole bezpecnostni_dosah návratu review). Když dosah neurčil nikdo, návrat nese ano s důvodem „nezjištěno“: vynechat
+// bezpečnostní čtení jen proto, že odpověď chybí, je horší chyba než ho pustit navíc.
+const dosahPrd = (x => x && typeof x === 'object' && !Array.isArray(x) && ['true', 'false'].includes(S(x.ano).trim().toLowerCase()) ? { ano: S(x.ano).trim().toLowerCase() === 'true', duvod: S(x.duvod).trim().slice(0, 300) } : null)(a.bezpecnostni_dosah)
+const dosahReview = { odpovedi: 0, ano: false, duvody: [] }
+const zapisDosah = (ano, duvod) => {
+  if (typeof ano !== 'boolean') return
+  dosahReview.odpovedi++
+  if (!ano) return
+  dosahReview.ano = true
+  const t = S(duvod).trim().slice(0, 200) || 'review bez důvodu'
+  if (!dosahReview.duvody.includes(t) && dosahReview.duvody.length < 4) dosahReview.duvody.push(t)
+}
+// Co o dosahu řekla review tohoto běhu (i převzatá ze zastaveného): do souboru zastavení; null, když žádné review neodpovědělo.
+const dosahZReview = () => dosahReview.odpovedi ? { ano: dosahReview.ano, duvod: dosahReview.duvody.join(' | ') } : null
+const dosahNavrat = () => {
+  const zdroje = [dosahPrd ? { ...dosahPrd, kdo: 'PRD' } : null, dosahZReview() ? { ...dosahZReview(), kdo: 'review' } : null].filter(Boolean)
+  if (!zdroje.length) return { ano: true, duvod: 'nezjištěno: PRD ani review stavby dosah nevrátily' }
+  const ano = zdroje.filter(z => z.ano)
+  return ano.length ? { ano: true, duvod: ano.map(z => `${z.kdo}: ${z.duvod || 'bez důvodu'}`).join(' · ').slice(0, 400) }
+    : { ano: false, duvod: zdroje.map(z => z.duvod ? `${z.kdo}: ${z.duvod}` : '').filter(Boolean).join(' · ').slice(0, 400) }
+}
 // Ne-cíle vize (text) vidí každá fáze, ne jen implementace: fix, thermo, code-review i E2E soudí i proti nim.
 const neCile = a.ne_cile ? S(a.ne_cile).slice(0, 1500) : ''
 // Rozhodnutí majitele, která mění provoz běhu (1.7.0, docs/.run-args.json): v běhu sonnet-5-5 je orchestrátor opisoval do hypotéz
@@ -225,7 +273,8 @@ const deployOkno = a.deploy_okno ? S(a.deploy_okno).slice(0, 300) : ''
 // prostředí, který musí platit před každým nasazením; „pri-zasahu“ je omezení toho, co nasazení smí udělat, a odkládá jen s doloženým
 // zásahem (deploy řezu, který do zmrazených tabulek nic nepsal, se odložil o den jen proto, že doměření ještě neproběhlo).
 const deployPodminky = pole(a.deploy_podminky).filter(x => x && typeof x === 'object' && S(x.popis).trim()).map(x => ({ popis: S(x.popis).trim().slice(0, 300), kontrola: S(x.kontrola).trim().slice(0, 300), pravidlo: S(x.pravidlo).trim().slice(0, 300), plati: S(x.plati).trim() === 'pri-zasahu' ? 'pri-zasahu' : 'vzdy' }))
-// Mini-řez z finální fáze (prd_lehke): blok PRD právě napsal PRD nad týmž stromem, refresh jen kvůli zapracovaným nálezům se nekoná (spec H7).
+// Lehké PRD (prd_lehke; mini-řez z finální fáze a od 1.13.0 i řez lehké cesty běhu): blok PRD právě napsal PRD nad týmž stromem, refresh jen
+// kvůli zapracovaným nálezům se nekoná (spec H7).
 const prdLehke = a.prd_lehke === true
 // Lehký profil (řádek plánu `profil: lehký`, nebo orchestrátor u řezu bez runtime dopadu): bez thermo, jedno kolo review.
 const profil = a.profil === 'lehky' ? 'lehky' : 'plny'
@@ -459,6 +508,14 @@ let secOdeslano = 0
 // Historie nasazení bloku napříč pokusy (běh web-podzim: návrat nesl jen health posledního nasazení, takže orchestrátor u řezu 03
 // neviděl, že první nasazení admin nasadilo) a doklad před migrací pořízený jednou za blok (řez 04: pokus 2 doklad přepsal).
 const nasazeniHist = []
+// Agent nasazení byl spuštěn a nevrátil výsledek (1.13.0, spec E4): zastavení s fází agenti pak nese nasazeni_mozne: true. Orchestrátor
+// po limitu účtu uprostřed nasazení ohlásil „nic nenasazeno“, a nasazeno bylo. Platí jen pro volání, které opravdu nasazuje (ne commit
+// před dokladem, commit opravy mimo kód ani commit-only), a ruší ho pozdější nasazení s výsledkem.
+let nasazeniBezVysledku = false
+// Kolikrát se agent daného labelu (bez :nN nástupce) opravdu spustil, tedy volání agent() doběhlo, ať s výsledkem, nebo bez něj. Volání,
+// které se nespustilo (agenti neběží už před ním, nebo spuštění selhalo výjimkou), se nepočítá: nasazení z něj být nemůže.
+const spusteniAgenta = new Map()
+const pocetSpusteni = label => spusteniAgenta.get(S(label)) || 0
 let dokladCesta = ''
 // Commit řezu, nad kterým doklad vznikl (spec J1). Pozdější běh deploye (další pokus, oprava po E2E) ho dostane se zadáním: doklad zachycuje
 // stav před prvním zápisem a platí dál, i když řez mezitím dostal další commit.
@@ -520,18 +577,40 @@ const cekej = ms => (ms > 0 && typeof setTimeout === 'function') ? new Promise(r
 // s fází agenti a pokus se nepočítá. Sonda běží vždy na stejném místě (za třetím voláním téhož labelu) a nikdy po úspěšném volání,
 // takže obnova přes cache ji potká ve stejném pořadí. Výjimka s textem limitu nastaví příznak rovnou, bez opakování.
 const LIMIT_UCTU = /usage limit|hit your .{0,40}limit|too far out to wait/i
+// Session patří jinému účtu (1.13.0, spec E7): po přepnutí účtu nebo novém přihlášení odmítne runtime agenta spustit s tímto textem. Blok to
+// četl jako agenta bez výsledku (opakování po 15 a 30 s, sonda) a kde výsledek není povinný, šel dál bez něj. Teď čeká 60 s a zkouší totéž
+// zadání znovu, nejvýš třikrát; pak platí agentiDole jako u limitu účtu. Tato opakování se do tří běžných volání nepočítají a zadání při
+// nich nenese větu o rozdělané práci: agent se vůbec nespustil.
+const JINY_UCET = /belongs to another account/i
+const JINY_UCET_OPAKOVANI = 3
+// Scratchpad sdílejí souběžní agenti (1.13.0, spec E3): rámec posílá pomocné soubory do podsložky podle labelu agenta. Jméno podsložky
+// dosazuje run(), protože rámec se skládá jednou pro všechny agenty; opakované zadání i nástupce po předávce (label bez :nN) pracují
+// v podsložce předchůdce.
+const SCRATCH_SLOZKA = '<podsložka agenta>'
+const slozkaLabelu = label => bezDiakritiky(S(label).replace(/:n\d+$/, '')).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'agent'
 let agentiDole = ''
-async function run(prompt, opts) {
+async function run(zadani, opts) {
   const label = opts.label || 'agent'
   if (agentiDole) return null
+  const prompt = S(zadani).split(SCRATCH_SLOZKA).join(`${slozkaLabelu(label)}/`)
+  let jinyUcet = 0
   for (let i = 0; i <= 2; i++) {
     let r = null
     // Restart od nuly nezná stav předchůdce (třída C2: restartovaný agent řezu 16 CK-Go2 našel nevrácenou mutaci jen náhodou).
     const p = i >= 1 ? `${prompt}\n\nPředchozí běh tohoto zadání skončil bez výsledku a pracovní strom může nést jeho rozdělanou práci: začni inventurou (git status, git diff --stat) a navaž na ni, nezačínej od nuly.` : prompt
-    try { r = await agent(p, opts) } catch (e) {
+    try { r = await agent(p, opts); const zaklad = S(label).replace(/:n\d+$/, ''); spusteniAgenta.set(zaklad, pocetSpusteni(zaklad) + 1) } catch (e) {
       const chyba = String(e && e.message || e)
       log(`${label}: spuštění selhalo (${chyba.slice(0, 120)})`)
       if (LIMIT_UCTU.test(chyba)) { agentiDole = `${label}: ${chyba.slice(0, 300)}`; log(`${label}: limit účtu, agenti neběží; blok nic dalšího nespouští`); return null }
+      if (JINY_UCET.test(chyba)) {
+        if (agentiDole) return null
+        if (jinyUcet >= JINY_UCET_OPAKOVANI) { agentiDole = `${label}: ${chyba.slice(0, 300)}`; log(`${label}: session patří jinému účtu i po ${JINY_UCET_OPAKOVANI} opakováních, agenti neběží; blok nic dalšího nespouští`); return null }
+        jinyUcet++
+        log(`${label}: session patří jinému účtu, opakuji za 60 s (${jinyUcet}/${JINY_UCET_OPAKOVANI})`)
+        await cekej(60000)
+        i--
+        continue
+      }
     }
     if (r) return r
     if (agentiDole) return null
@@ -651,8 +730,11 @@ const ODKLAD = 'Zakázané okno a podmínky runbooku přečti jako první, před
 // První nasazení pokusu jde před E2E: commit obnovy v běhu sonnet-5-5 (7f6d9723, opravy z druhého review) dostal zprávu „dorovnání
 // stavby po E2E“, ačkoli E2E před ním neproběhlo.
 const OBNOVA_BEZ_E2E = ' Zprávu dalšího commitu odvoď z jeho obsahu; E2E v tomto pokusu ještě neproběhlo, „po E2E“ do ní nepiš.'
-const spust = (prompt, opts) => runSePredavkou(obnovaOd >= 0 && P >= obnovaPokus && FAZE_OBNOVY.indexOf(fazeObn) >= obnovaOd
-  ? `${prompt}\nObnova běhu (${obnovaZnacka}): výsledek této fáze z přerušeného běhu neplatí; změř a proveď ji znovu nad dnešním stavem.${opts.agentType === 'dev-pipeline:deploy' ? `${OBNOVA_COMMITU}${/:[01]$/.test(S(opts.label)) ? OBNOVA_BEZ_E2E : ''}` : ''}` : prompt, opts)
+// Věta obnovy je pro všechny fáze stejná. Vlastní (obnovaVeta) nese jen kolo 2 E2E nad verdikty kola 1 převzatými ze zastaveného běhu
+// (1.13.0, spec E14): obecná věta by verifikátorovi řekla, ať změří všechno znovu.
+const OBNOVA_VETA = 'výsledek této fáze z přerušeného běhu neplatí; změř a proveď ji znovu nad dnešním stavem.'
+const spust = (prompt, { obnovaVeta, ...opts }) => runSePredavkou(obnovaOd >= 0 && P >= obnovaPokus && FAZE_OBNOVY.indexOf(fazeObn) >= obnovaOd
+  ? `${prompt}\nObnova běhu (${obnovaZnacka}): ${obnovaVeta || OBNOVA_VETA}${opts.agentType === 'dev-pipeline:deploy' ? `${OBNOVA_COMMITU}${/:[01]$/.test(S(opts.label)) ? OBNOVA_BEZ_E2E : ''}` : ''}` : prompt, opts)
 // Rámec každého agenta bloku (1.8.0, § 3 A1): kontext řezu, args majitele a pět vět: autonomie, vize-spory s definicí konzervativní
 // volby odkazem (§ 2.1), návrat strojově, společná pravidla odkazem na TVAR-DOKUMENTU.md (čekání na proces na pozadí, souběh ve stromu,
 // pojmenování souborů, čtení po sekcích; v zadání se neopakují), hranice souborů. Každá věta pod 40 slov (test sedimentu počítá
@@ -670,6 +752,7 @@ const ramecZ = () => [
   'Tah končí jen strukturovaným návratem podle schématu: textová pole stručně; co se nevejde, zapiš do souboru v docs/reviews/ (jen .md a .json) a vrať cestu.',
   `Společná pravidla agentů běhu (čekání na proces na pozadí, souběh ve sdíleném stromu, pojmenování souborů, čtení dokumentů po sekcích) a tvar dokumentů: ${tvar}; čti sekci Společná pravidla agentů a sekce své role (PRD a E2E, Vize-spory, Follow-ups, Čekání na čas).`,
   'docs/handoff.md je stav orchestrátora, ne tvůj vstup: nečti ho; co máš vědět, je v tomto zadání.',
+  `Pomocné soubory (skripty, výpisy, dočasná data) piš do scratchpadu jen pod podsložku ${SCRATCH_SLOZKA}: scratchpad sdílíš se souběžnými agenty a soubor stejného jména by si přepsali.`,
   'Hranice: měníš jen soubory své role podle zadání; cizí soubory a rozpracovanou práci jiných agentů nevracíš (git checkout, restore, stash, clean; guard je blokuje) ani neformátuješ.',
 ].join('\n')
 let ramec = ramecZ()
@@ -724,8 +807,11 @@ const FIX = { type: 'object', required: ['opraveno', 'opravene_ids', 'zmenena_mi
   novy_krok_po_nasazeni: { type: 'array', items: { type: 'object', required: ['krok', 'duvod'], properties: { krok: { type: 'string' }, duvod: { type: 'string' }, opora: { type: 'string', description: 'doslovná citace Povolení z PRD nebo rozhodnutí majitele, do jehož účelu a hranic krok spadá; krok mimo účel nebo hranice nech bez opory' }, kriterium: { type: 'string', description: 'kritérium (značka s názvem), kvůli kterému krok vznikl' } } }, description: 'operace nad platformou nebo živým systémem, kterou oprava vyžaduje a PRD ji v krocích po nasazení nejmenuje; sám ji neprováděj, nepřipravuj v konfiguraci ani nepiš do PRD' },
   ...PREDAVKA,
 } }
-const REVIEW = { type: 'object', required: ['nalezu', 'blokujicich', 'balicky', 'report_path'], properties: {
+// bezpecnostni_dosah (1.13.0, spec A6) je povinné: chybějící odpověď by na lehké cestě běhu vypadala jako „bez dosahu“.
+const REVIEW = { type: 'object', required: ['nalezu', 'blokujicich', 'balicky', 'report_path', 'bezpecnostni_dosah'], properties: {
   nalezu: { type: 'integer' }, blokujicich: { type: 'integer' }, report_path: str('absolutní cesta k reportu'),
+  bezpecnostni_dosah: { type: 'boolean', description: 'true = posuzovaný diff sahá na přihlášení, oprávnění nebo vstupy od návštěvníka, i když v něm nález nemáš' },
+  bezpecnostni_dosah_duvod: str('při true jednou větou, čeho se diff dotýká (soubor a co dělá); při false prázdné'),
   balicky: { type: 'array', items: { type: 'object', required: ['soubory', 'nalezy'], properties: { soubory: arr('disjunktní množina souborů'), nalezy: arr('identifikátory nálezů z reportu'), security: { type: 'boolean' } } } },
   nalezy_soubory: NALEZY_SOUBORY,
   follow_up_ids: arr('nálezy, které nejsou k opravě v řezu (FOLLOW-UP)'),
@@ -770,6 +856,11 @@ const DEPLOY = { type: 'object', required: ['stav', 'commit'], properties: {
   security_radkem: str('hash commitu řezu, do jehož zprávy jsi dal řádek fix(security) (bezpečnostní oprava bez samostatného commitu); jinak prázdné'),
   health: str('první řádek „aplikace: <app>@<verze nebo deployment id> nasazeno | <app> nenasazeno (<důvod z diffu>) | …“ za každou aplikaci, které se diff od báze dotkl; pak doklad, že běží: status platformy + behaviorální doklad (nebo odložený se změřenou baseline, nebo neexistuje s důvodem)'), url: str(''),
   duvod: str('při failed: přesná chyba'),
+  // Příkazy nasazení doslova (1.13.0, spec E5): ze zápisu nasazení nešlo poznat, že cíl nasadil příkaz bez prostředí. Jdou do historie nasazení
+  // a s ní do souboru výsledku.
+  prikazy: { type: 'array', items: { type: 'object', required: ['cil', 'prikaz'], properties: { cil: str('cíl nasazení podle runbooku (aplikace, worker, úloha)'), prikaz: str('spuštěný nasazovací příkaz doslova, s prostředím a přepínači') } }, description: 'každý spuštěný nasazovací příkaz, jeden záznam na cíl; prázdné, když se nic nenasazovalo' },
+  // Zkouška kritických cest (1.13.0, spec A5): pouští ji nasazovací příkaz projektu před přepnutím provozu, deploy její výsledek opisuje.
+  kriticke_cesty: { type: 'object', required: ['stav'], properties: { stav: { type: 'string', enum: ['prosly', 'selhaly', 'projekt-nema'] }, detail: str('počet cest a první selhaná, nebo co ve výstupu nasazovacího příkazu chybí') }, description: 'výsledek zkoušky kritických cest opsaný z výstupu nasazovacího příkazu; selhaly jen se stavem failed bez infra; nevyplňuj, když se nic nenasazovalo' },
   podminky: { type: 'array', items: { type: 'object', required: ['popis', 'vysledek'], properties: { popis: { type: 'string', description: 'popis podmínky doslova ze zadání' }, vysledek: { type: 'string', enum: ['splneno', 'nesplneno', 'nevztahuje-se'], description: 'nevztahuje-se jen u podmínky, která platí jen při zásahu, když nasazení nedělá, co její pravidlo zakazuje' }, zmereno: str('naměřená hodnota a čas; u nevztahuje-se co jsi proti diffu, migracím a krokům po nasazení ověřil'), zasah: str('jen u nesplněné podmínky, která platí jen při zásahu: čím nasazení zasahuje (soubor diffu, migrace, tabulka nebo krok po nasazení); bez něj se kvůli ní neodkládá') } }, description: 'vyhodnocení provozních podmínek ze zadání' },
   // Dveře a dosah řezu (§ 2.9): závěrečná zpráva podle nich ukáže, kde se dívat pečlivě.
   dvere: { type: 'string', enum: ['jednosměrné', 'obousměrné'], description: 'jednosměrné, když nasazení nese doklad před nasazením, migraci, zápis podle Povolení, odeslání zprávy, mazání nebo cokoli, co jeden revert nevrátí; jinak obousměrné' },
@@ -787,11 +878,22 @@ const OBNOVA_STAV = { type: 'object', required: ['head_shodny', 'nasazeni_doloze
   strom_cisty: { type: 'boolean', description: 'git status --porcelain mimo docs/ je prázdný (žádná necommitnutá změna kódu)' },
   doklad_pred: str(`cesta k docs/e2e/rez-${NN}-doklad-pred.md, když existuje (doklad před migrací z přerušeného běhu); jinak prázdné`),
   bez_review: { type: 'array', items: { type: 'object', required: ['commit'], properties: { commit: { type: 'string' }, popis: { type: 'string' } } }, description: 'pole bez_review ze souboru zastaveného běhu beze změny; bez souboru prázdné' },
-  review: { type: 'object', properties: { kola: { type: 'integer' }, nalezu: { type: 'integer' }, blokujicich: { type: 'integer' }, fix_agentu: { type: 'integer' } }, description: 'pole review ze souboru zastaveného běhu beze změny; bez souboru nevyplňuj' },
+  review: { type: 'object', properties: { kola: { type: 'integer' }, nalezu: { type: 'integer' }, blokujicich: { type: 'integer' }, fix_agentu: { type: 'integer' }, z_preruseneho_behu: { type: 'string' } }, description: 'pole review ze souboru zastaveného běhu beze změny; bez souboru nevyplňuj' },
   thermo: { type: 'object', properties: { nalezu: { type: 'integer' }, blokeru: { type: 'integer' }, oprava: { type: 'string' }, reporty: arr('cesty k reportům thermo s nálezy') }, description: 'pole thermo ze souboru zastaveného běhu beze změny; bez souboru nevyplňuj' },
   casti: { type: 'array', items: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, hotovo: { type: 'boolean' }, zrevidovano: { type: 'boolean' }, prostredi: { type: 'boolean' } } }, description: 'pole casti ze souboru zastaveného běhu beze změny; bez souboru prázdné' },
   prostredi: { type: 'array', items: { type: 'object' }, description: 'pole prostredi ze souboru zastaveného běhu beze změny; bez souboru prázdné' },
   e2e_selhani: { type: 'object', properties: { kriteria: arr('FAIL a prostředí z E2E přerušeného běhu'), reporty: arr('cesty k jejich reportům') }, description: 'pole e2e_selhani ze souboru zastaveného běhu beze změny; bez souboru nevyplňuj' },
+  // Verdikty kola 1 E2E a místa opravy po něm (1.13.0, spec E14): blok zastavený při nasazení opravy po E2E je zapsal do souboru zastavení
+  // a obnova od deploye podle nich po nasazení měří rovnou kolo 2. Vnitřní pole jsou vyjmenovaná, ať je agent opíše všechna.
+  e2e_kolo1: { type: 'object', properties: {
+    pokus: { type: 'integer' }, celkem: { type: 'integer' }, pass_bez_jmen: { type: 'integer' }, report_path: { type: 'string' },
+    pass_kriteria: arr(''), castecna_kriteria: arr(''), fail_kriteria: arr(''), vadna_kriteria: arr(''), bez_verdiktu: arr(''), zavazne_mimo_ak: arr(''), zelene_sekce: arr(''), prenesene_sekce: arr(''),
+    prostredi: { type: 'array', items: { type: 'object', properties: { kriterium: { type: 'string' }, sekce: { type: 'string' }, dukaz: { type: 'string' }, navrh: { type: 'string' } } } },
+    k_domereni: { type: 'array', items: { type: 'object', properties: { kriterium: { type: 'string' }, co_bezi: { type: 'string' }, kontrola: { type: 'string' }, nejdriv: { type: 'string' } } } },
+  }, description: 'pole e2e_kolo1 ze souboru zastaveného běhu beze změny, každé jeho pole celé a každý seznam se všemi položkami; bez souboru nebo bez pole nevyplňuj' },
+  oprava_po_e2e: { type: 'object', properties: { zmenena_mista: arr(''), rozsireny_popis: { type: 'string' }, bez_review: { type: 'boolean' } }, description: 'pole oprava_po_e2e ze souboru zastaveného běhu beze změny; bez souboru nebo bez pole nevyplňuj' },
+  // Bezpečnostní dosah, jak ho určila review přerušeného běhu (spec A6): obnova, která review nepřehrává, by ho jinak ztratila.
+  bezpecnostni_dosah: { type: 'object', properties: { ano: { type: 'boolean' }, duvod: { type: 'string' } }, description: 'pole bezpecnostni_dosah ze souboru zastaveného běhu beze změny; bez souboru nebo bez pole nevyplňuj' },
   dvere: { type: 'string', enum: ['jednosměrné', 'obousměrné'], description: 'z řádku „Dveře: … · Dosah: …“ posledního zápisu nasazení; bez zápisu nevyplňuj' },
   dosah: str('z téhož řádku zápisu nasazení; bez zápisu prázdné'),
   e2e: { type: 'object', properties: { vysledek: { type: 'string', enum: ['pass', 'pass-castecne', 'fail', 'vada-kriteria', 'prostredi'] }, celkem: { type: 'integer' }, pass: { type: 'integer' }, castecne: { type: 'integer' }, fail: { type: 'integer' }, vadna_kriteria: arr('vadná kritéria z reportu'), castecna_kriteria: arr('částečná kritéria z reportu'), citelnost: { type: 'array', items: { type: 'object', properties: { plocha: { type: 'string' }, co: { type: 'string' }, proc: { type: 'string' } } }, description: 'vady čitelnosti z reportu' }, k_domereni: { type: 'array', items: { type: 'object', properties: { kriterium: { type: 'string' }, co_bezi: { type: 'string' }, kontrola: { type: 'string' }, nejdriv: { type: 'string' } } }, description: 'kritéria k doměření z reportu' }, report_path: str('absolutní cesta k reportu') }, description: `jen když E2E posledního nasazení řezu ${NN} doběhlo (report docs/reviews/rez-${NN}-p*-e2e*-kolo-*.md po zápisu nasazení): jeho verdikt a počty; jinak nevyplňuj` },
@@ -833,7 +935,8 @@ const CLOSE = { type: 'object', required: ['ok', 'thermo_nesesouhlaseno', 'chybe
   chybejici_doklady: arr('artefakty, které PRD nebo vize předepisuje jako doklad řezu (měření, export, report v repu) a v commitu nejsou'),
   // Počty předávek do pole kontext nepatří (1.12.0, spec H1): návrat nese predavky (nástupci spuštění tímto voláním bloku: předávka hooku
   // i castecne bez předávky, přes všechny pokusy, po obnově od obnovené fáze); číslo z logu zůstává v journalu.
-  kontext: str(`souhrn záznamů řezu ${NN} z docs/.kontext.jsonl: nejvyšší hodnota podle typu agenta, počet compactů, čtení; počty předávek sem nepiš`),
+  // Od 1.13.0 (spec E11) pole agent neskládá: je to řádek příkazu co-dela.sh --kontext-rezu beze změny (ručně složený kontext se spletl).
+  kontext: str('výstup příkazu ze zadání (co-dela.sh --kontext-rezu) beze změny, jeden řádek; když příkaz selže, prázdné'),
   vysledek_soubor: str(`cesta k docs/.vysledek-stavba-${NN}.json, když jsi ho zapsal; jinak prázdné`),
   ...PREDAVKA,
 } }
@@ -861,9 +964,11 @@ const flakyZ = v => trimList(v && v.flaky)
 // ani review to nezastavily. Kontrakt předepisuje přesnou značku „neimplementováno: řez NN část Kx“: brána počítá jen pahýly svého
 // řezu (pahýl dřívějšího řezu, ani ve starém tvaru bez čísla řezu, tento řez neshodí) a pahýl části zastavené prostředím (její šev
 // zůstává záměrně, § 2.2) se nepočítá.
-const znackaPahylu = p => { const m = /neimplementováno:\s*řez\s*0*(\d+)\s+část\s+(K\d+)/i.exec(S(p)); return m ? { rez: Number(m[1]), cast: m[2].toUpperCase() } : null }
+// Číslo řezu smí nést písmeno (1.13.0, spec E2): značka i řez se porovnávají jako řetězce přes rezNorm. Dřív šlo o čísla, u řezu „21a“
+// vyšlo NaN a pahýl se nikdy nepřiznal.
+const znackaPahylu = p => { const m = /neimplementováno:\s*řez\s*0*(\d+[a-z]?)\s+část\s+(K\d+)/i.exec(S(p)); return m ? { rez: rezNorm(m[1]).toLowerCase(), cast: m[2].toUpperCase() } : null }
 const castZPahylu = p => { const z = znackaPahylu(p); return z ? z.cast : '' }
-const pahylyZ = v => trimList(v && v.pahyly).filter(p => { const z = znackaPahylu(p); return !!z && z.rez === Number(NN) && !zastavene.has(z.cast) })
+const pahylyZ = v => trimList(v && v.pahyly).filter(p => { const z = znackaPahylu(p); return !!z && z.rez === rezNorm(NN).toLowerCase() && !zastavene.has(z.cast) })
 // Pahýl části, kterou stavba vůbec nestaví (tabulka Částí se rozešla se seznamem stavby): fix brány ji nedopíše, řez končí.
 const pahylyMimo = v => pahylyZ(v).filter(p => !casti.some(c => c.id.toUpperCase() === castZPahylu(p)))
 // Strop flaky platí pro samostatné běhy; celá zelená suita po opakování je zelená i nad ním (1.11.0, spec C2): ze 6 pokusů spálených na bráně
@@ -922,13 +1027,22 @@ const zapisProvedene = d => {
 const bylProveden = k => (idKroku(k) != null && provedeneKroky.has(`#${idKroku(k)}`)) || provedeneKroky.has(`t:${normKrok(k.krok)}`)
 const vynechane = d => krokyStav(d, 'vynechano').map(fmtKrok)
 const chybneKroky = d => [...krokyStav(d, 'selhalo').map(k => `selhal ${fmtKrok(k)}`), ...krokyStav(d, 'vynechano').filter(k => !bylProveden(k)).map(k => `vynechán ${fmtKrok(k)}`)]
+// Zkouška kritických cest a příkazy nasazení z návratu deploye (1.13.0, spec A5 a E5). Selhaná zkouška je selhání nasazení ve fázi deploy,
+// ať agent vrátil failed nebo success, a nikdy infra: vadu nese nasazovaný kód, zastavení by čekalo na člověka zbytečně a dorovnání
+// deploye nad stejným stromem by selhalo stejně. Stav projekt-nema nic nemění.
+const kritickeZ = d => {
+  const x = d && d.kriticke_cesty && typeof d.kriticke_cesty === 'object' ? d.kriticke_cesty : null, stav = x ? S(x.stav).trim() : ''
+  return ['prosly', 'selhaly', 'projekt-nema'].includes(stav) ? { stav, detail: S(x.detail).trim().slice(0, 300) } : null
+}
+const kritickeSelhaly = d => !!d && ['success', 'failed'].includes(d.stav) && (kritickeZ(d) || {}).stav === 'selhaly'
+const prikazyZ = d => pole(d && d.prikazy).filter(x => x && typeof x === 'object' && S(x.prikaz).trim()).map(x => ({ cil: S(x.cil).trim().slice(0, 80), prikaz: S(x.prikaz).trim().slice(0, 600) })).slice(0, 20)
 // Krok nevztahuje-se (podmínka z PRD vyhodnocená a nenastala, 1.7.0) chybou není; chybneKroky bere jen selhalo a vynechano.
-const chybaNasazeni = (d, k) => !d ? nic(`deploy:řez ${NN}${pz()}:${k}`, 'deploy agent') : d.stav === 'failed' ? S(d.duvod) || 'deploy selhal' : d.stav === 'odlozeno' ? `nasazení odloženo${S(d.nejdriv).trim() ? ` do ${S(d.nejdriv).trim()}` : ''}: ${S(d.duvod) || 'bez důvodu'}` : d.stav === 'success' && chybneKroky(d).length ? `krok po nasazení: ${chybneKroky(d).join(' | ').slice(0, 600)}` : ''
+const chybaNasazeni = (d, k) => !d ? nic(`deploy:řez ${NN}${pz()}:${k}`, 'deploy agent') : kritickeSelhaly(d) ? `zkouška kritických cest selhala: ${[kritickeZ(d).detail, d.stav === 'failed' ? S(d.duvod).trim() : ''].filter(Boolean).join('; ') || 'bez detailu'}` : d.stav === 'failed' ? S(d.duvod) || 'deploy selhal' : d.stav === 'odlozeno' ? `nasazení odloženo${S(d.nejdriv).trim() ? ` do ${S(d.nejdriv).trim()}` : ''}: ${S(d.duvod) || 'bez důvodu'}` : d.stav === 'success' && chybneKroky(d).length ? `krok po nasazení: ${chybneKroky(d).join(' | ').slice(0, 600)}` : ''
 // Odklad bez platného času nejdriv (revize 1.7.0, plan-check 6, code-review N6) nemá na kdy naplánovat obnovu: orchestrátor by
 // tiše stál. Bere se proto jako infra zastavení (g) s otázkou, ne jako odklad.
 const platnyCas = v => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(S(v).trim())
 const odkladBezCasu = d => !!(d && d.stav === 'odlozeno' && !platnyCas(d.nejdriv))
-const infra = d => !!(d && ((d.stav === 'failed' && d.infra) || odkladBezCasu(d)))
+const infra = d => !!(d && ((d.stav === 'failed' && d.infra && !kritickeSelhaly(d)) || odkladBezCasu(d)))
 const odlozeno = d => !!(d && d.stav === 'odlozeno' && platnyCas(d.nejdriv))
 // Zastavení bloku bez spotřeby pokusu: infra selhání čeká na člověka, odklad na čas nejdriv.
 const zastavit = d => infra(d) || odlozeno(d)
@@ -999,7 +1113,8 @@ const zdrojeText = (zdroje, vsechnyThermo = new Map()) => {
 const OSY_REFRESHE = ` Kontrola v bloku PRD ověřila jen technickou validitu proti kódu a kritéria; nad dnešním stromem proto zkontroluj i osy A (úplnost vůči řádku plánu a vizi), D a E (rozsah a optimalita), nálezy z nich jen BLOKUJE nebo OVĚŘIT PRVNÍ.${standardy}`
 const hypBlokujici = hyp ? hyp.blokujici : []
 const hypOstatni = hyp ? hyp.ids.filter(x => !hypBlokujici.includes(x)) : []
-// Mini-řez nad týmž stromem (spec H7): blok PRD právě skončil a strom se nezměnil, další kontrola PRD by jen přeměřila totéž ($3,57, 13 min u řezu 23).
+// Lehké PRD nad týmž stromem (spec H7; mini-řez nebo řez lehké cesty běhu): blok PRD právě skončil a strom se nezměnil, další kontrola PRD by
+// jen přeměřila totéž ($3,57, 13 min u řezu 23). Zadání ani log proto nemluví jen o mini-řezu: agent na řezu lehké cesty mini-řez nestaví.
 // Ostatní řezy refresh dál mají: v běhu brief-a-provedeni našel 49 blokujících nálezů.
 const bezRefreshe = prdLehke && !prdStale.length
 const hypVeta = () => !hyp ? '' : ` Zbylé nálezy kontroly PRD, které blok PRD neopravil (${hyp.report}), přeměř jako hypotézy nad dnešním stromem: ${hypBlokujici.length ? `blokující ${hypBlokujici.join(', ')} jako první, ` : ''}${hypOstatni.length ? `ostatní (formulace a zbytek) ${hypOstatni.join(', ')}` : hypBlokujici.length ? 'jiné nejsou' : 'všechny'}. Platný blokující zapiš do svého reportu jako nález (zapracování ho opraví), neplatný jmenuj v reportu jako ověřeně neplatný.${hyp.bezKontroly.length ? ` Tyto nálezy zapracoval blok PRD bez kontroly: ověř, že zapracování platí, a nové chyby v něm hlas jako blokující. Nálezy: ${hyp.bezKontroly.join(', ')}.` : ''}`
@@ -1017,7 +1132,7 @@ const refreshFix = k => spust(`${ramec}
   { label: `prd-refresh-fix:řez ${NN}`, phase: 'Refresh PRD', agentType: 'dev-pipeline:prd', schema: PRD_FIX, ...M.opusH })
 
 // Vstupy implementace společné malému řezu i částem: hypotézy (prd-check, refresh, orchestrátor) a diagnóza.
-const hypotezyText = (refresh, jenSvoje) => `${hyp ? `Zbylé nálezy prd-checku jako hypotézy k ověření, ne fakta${jenSvoje ? ' (jen ty, které se týkají tvé práce; z reportu čti jen nálezy podle id)' : ''}: ${hyp.report} (${trimList([...hypBlokujici, ...hyp.ids]).join(', ') || 'všechny'}).\n${bezRefreshe && hyp.bezKontroly.length ? `Tyto nálezy zapracoval blok PRD bez další kontroly a refresh se u mini-řezu nekoná; ověř, že zapracování platí: ${hyp.bezKontroly.join(', ')}.\n` : ''}` : ''}${refresh ? `PRD bylo před stavbou přeměřeno nad dnešním stromem (${refresh.report_path}); zbylé nálezy (${(refresh.nalezy_ids || []).join(', ') || 'žádné'}) ber jako hypotézy.\n` : ''}${hypText ? `Hypotézy od orchestrátora k ověření, ne fakta (stav stromu po předchozím řezu, rozhodnutí uživatele): ${hypText.slice(0, 1500)}\n` : ''}`
+const hypotezyText = (refresh, jenSvoje) => `${hyp ? `Zbylé nálezy prd-checku jako hypotézy k ověření, ne fakta${jenSvoje ? ' (jen ty, které se týkají tvé práce; z reportu čti jen nálezy podle id)' : ''}: ${hyp.report} (${trimList([...hypBlokujici, ...hyp.ids]).join(', ') || 'všechny'}).\n${bezRefreshe && hyp.bezKontroly.length ? `Tyto nálezy zapracoval blok PRD bez další kontroly a refresh se u lehkého PRD (mini-řez nebo řez lehké cesty běhu) nekoná; ověř, že zapracování platí: ${hyp.bezKontroly.join(', ')}.\n` : ''}` : ''}${refresh ? `PRD bylo před stavbou přeměřeno nad dnešním stromem (${refresh.report_path}); zbylé nálezy (${(refresh.nalezy_ids || []).join(', ') || 'žádné'}) ber jako hypotézy.\n` : ''}${hypText ? `Hypotézy od orchestrátora k ověření, ne fakta (stav stromu po předchozím řezu, rozhodnutí uživatele): ${hypText.slice(0, 1500)}\n` : ''}`
 // Hypotézy kontroly PRD, které kontrola nemohla spustit (overit_prvni): malý řez je dostane celé, řez s částmi po kritériích k části,
 // zbytek kontrakt (bez kontraktu integrace). Ověřit je jde až nad stavěným kódem, proto hned na začátku stavby.
 const kId = s => S(s).trim().split(/[\s:(,;]/)[0].toUpperCase()
@@ -1154,8 +1269,8 @@ const fixThermo = ths => spust(`${ramec}
 
 const review = (zadani, report, label) => spust(`${ramec}
 
-Úkol: ${zadani} Report do ${report}. Vrať počty, disjunktní balíčky po souborech s identifikátory nálezů a cestu; nálezy samotné nevracej. Každý nález v reportu nese BLOKUJE NASAZENÍ nebo FOLLOW-UP; nad plochou, která zapisuje do produkce (migrace, deploy a datové skripty, mazání), je práh přísnější: i PLAUSIBLE nález tam BLOKUJE.${standardy}`,
-  { label, phase: 'Review', agentType: 'dev-pipeline:code-review', schema: REVIEW, ...M.opusH })
+Úkol: ${zadani} Report do ${report}. Vrať počty, disjunktní balíčky po souborech s identifikátory nálezů a cestu; nálezy samotné nevracej. Každý nález v reportu nese BLOKUJE NASAZENÍ nebo FOLLOW-UP; nad plochou, která zapisuje do produkce (migrace, deploy a datové skripty, mazání), je práh přísnější: i PLAUSIBLE nález tam BLOKUJE. Vrať i bezpecnostni_dosah s důvodem, i když nález nemáš.${standardy}`,
+  { label, phase: 'Review', agentType: 'dev-pipeline:code-review', schema: REVIEW, ...M.opusH }).then(r => { if (r) zapisDosah(r.bezpecnostni_dosah, r.bezpecnostni_dosah_duvod); return r })
 const reviewRez = () => review(`code-review řezu ${NN}, kolo 1. Rozsah: pracovní strom (celá změna řezu včetně netrackovaných souborů).`, rep('code-review', 1), `review:řez ${NN}:1`)
 const reviewCast = (c, soubory) => review(`code-review části ${c.id} (${c.nazev}) řezu ${NN}, kolo 1. Rozsah: VÝHRADNĚ soubory části: ${soubory.join(', ')} (PRD části ${c.prd_path || 'v kostře'}${c.kriteria.length ? `; z kostry ${prdPath} čti ze sekce kritérií jen kritéria části podle ID ${c.kriteria.join(', ')}` : ''}); kontrakt a jiné části neposuzuj, švy a duplicity mezi částmi posoudí integrační review.`,
   rep(`code-review-cast-${c.id}`, 1), `review:řez ${NN}:část ${c.id}:1`)
@@ -1307,9 +1422,11 @@ const odkladBezZasahu = d => {
   const nesplnene = podminkySPlatnosti(d).filter(p => p.vysledek === 'nesplneno')
   return nesplnene.length && nesplnene.every(p => p.plati === 'pri-zasahu' && !S(p.zasah).trim()) ? nesplnene : []
 }
+// Zkouška kritických cest v zadání deploye (spec A5): plugin ji nepouští, agent opisuje výsledek z výstupu nasazovacího příkazu.
+const KRITICKE_CESTY = ` Zkoušku kritických cest${kritickeSeznam ? ` (seznam projektu: ${kritickeSeznam})` : ''} pouští nasazovací příkaz projektu sám před přepnutím provozu; ty ji nespouštíš, jen dokládáš: její výsledek opiš z výstupu nasazovacího příkazu podle runbooku a vrať v kriticke_cesty (stav prosly nebo selhaly, do detail počet cest a první selhanou). Selhaná zkouška je failed bez infra s důvodem. Když projekt zkoušku nemá nebo ji nasazovací příkaz nepustil, vrať stav projekt-nema${kritickeSeznam ? ' a do detail napiš, co ve výstupu chybí' : ''}.`
 const deploy = (k, pozn, x = {}) => spust(`${ramec}
 
-Úkol: commit a nasazení řezu ${NN} (běh ${k}). ${podminkyVeta(x)}${x.commitRezu ? `Commit řezu už existuje (${x.commitRezu}): vznikl před dokladem, který nese jeho hash. Nový commit řezu nedělej, pokyny ke commitu řezu níže jsou splněné; v poli commit vrať tento hash a doklad (jen docs/) commitni se zápisem nasazení. ` : ''}Jeden commit na vize větvi: „rez ${NN}: <shrnutí z PRD>“${pozn ? ` (${pozn})` : ''}. Do commitu patří kód řezu, docs/prd/rez-${NN}* a docs/e2e/rez-${NN}* (kromě zápisu nasazení) a sdílené dokumenty běhu (handoff, journal, follow-ups, vize-spory, docs/mereni); rozpracované PRD a scénáře jiných řezů (rez-MM s jiným číslem) nech netrackované, commituje je jejich řez. Build verzi ani marker samostatným commitem nezvedáš (patří do řezu před bránou); když chybí a postup ji vyžaduje, commitni ji spolu s obsahem. ${ZVEDNI} Pole commit je poslední commit „rez ${NN}“ (git log --grep, hash z git rev-parse), i když tento běh nový commit řezu nevytvořil (dorovnání prostředí, jen fix(security)); nikdy commit zápisu nasazení, nikdy dopočítaný ani zkrácený.${x.security && x.security.length ? ` Bezpečnostní opravy řezu: ${secText(x.security)}. Před commitem řezu je commitni samostatně zprávou fix(security): …, když jejich soubory nenesou jinou změnu řezu (git diff souboru ukáže jen opravu); jinak přidej do zprávy commitu řezu řádek fix(security): … a hash toho commitu vrať v security_radkem. Hashe samostatných commitů vrať v security_commity (i když nasazení potom selže).` : ''}${x.predchozi ? ` Předchozí pokus selhal ve fázi „${x.predchozi.faze}“: ${S(x.predchozi.detail).slice(0, 600)}${x.diag ? ` · diagnóza: ${S(x.diag.pricina).slice(0, 400)} · doporučení: ${S(x.diag.doporuceni).slice(0, 300)}` : ''}; nasazení tomu přizpůsob.` : ''}${x.prostredi ? ` E2E hlásí vadu prostředí: ${S(x.prostredi).slice(0, 800)}; dorovnej nasazení tak, aby ji odstranilo (typicky kroky po nasazení z PRD).` : ''} ${x.predDokladem ? 'Řez nese doklad před nasazením: teď jen commitni řez, doklad vznikne nad tímto commitem a nasazení přijde potom; nic nenasazuj, migraci neaplikuj, kroky po nasazení nespouštěj, zápis nasazení nepiš; stav commit-only.' : x.jenCommit ? `Oprava po E2E se nedotkla apps ani packages: jen commitni, nic nenasazuj, kroky po nasazení nespouštěj, zápis nasazení nepiš; stav commit-only.` : deployMode === 'commit-only' || !runtimeDopad ? 'Projekt nasazuje uživatel nebo řez nemá runtime dopad: skonči commitem, stav commit-only.' : `Deploy podle deploy konfigurace projektu${runbook ? ` (runbook: ${runbook})` : ' (sekce Deploy v CLAUDE.md projektu nebo docs/deploy.md)'}: marker docs/.deploy-unlocked vytvoř samostatným příkazem před deployem, počkej na doložený stav platformy (SUCCESS/FAILED) a vrať dva nezávislé doklady, že běží (druhý smí být odložený se změřenou baseline před nasazením, nebo neexistuje s důvodem; pozorovatelný rozdíl nevyráběj akcí v produkci).${deployOkno ? ` Zakázané okno nasazení: ${deployOkno}; když do něj spadáš, počkej do jeho konce a ještě 10 minut rezervy, jen když to celé trvá nejvýš ~60 minut; jinak odklad (níže).` : ''}${appPristup ? ` Pokyny majitele k prostředí a nasazení jsou závazné a mají přednost před skripty repa (skript, který nasazuje jinam nebo jinak, než pokyny říkají, nepoužij nebo doplň o správné parametry): ${appPristup}.` : ''}${dokladPred ? ` Řez nese migraci s dokladem před nasazením: migraci aplikuj jen když existuje ${x.doklad || dokladPath}; bez něj migraci neaplikuj, nic nenasazuj a vrať failed s důvodem „chybí doklad před migrací“.${x.doklad && !x.commitRezu ? ` Doklad vznikl dřív${x.dokladCommit ? ` nad commitem řezu ${x.dokladCommit}` : ' v přerušeném běhu'} a zachycuje stav před prvním zápisem: platí dál, i když řez od té doby dostal další commit.` : ''}` : ''} Co nasadit, urči podle git diff --stat <báze>..HEAD -- apps packages a importů změněných balíčků, nikdy podle diffu jednoho commitu: báze je poslední commit se zprávou „zápis nasazení“ (git log --grep 'zápis nasazení' -1 --format=%H), když žádný není, git merge-base HEAD main; nasaď každou aplikaci, které se diff dotkl, a pole health začni řádkem „aplikace: <app>@<verze nebo deployment id> nasazeno | <app> nenasazeno (<důvod z diffu>) | …“. Když PRD (kostra ${prdPath}) má sekci „Nasazení a kroky po něm“, proveď po nasazení každý krok a vrať ho v kroky_po_nasazeni s číslem kroku z PRD (id), textem kroku a se stavem ${KROKY_STAVY}. ${ZIVY_DEPLOY} ${CERSTVA_ROZHODNUTI}${x.provedene && x.provedene.length ? ` Předchozí nasazení tohoto řezu už provedlo: ${x.provedene.join(' | ').slice(0, 1200)}. Krok, jehož vstup tvoje změna neovlivňuje, znovu nespouštěj a vrať ho jako vynechano s důvodem „provedeno v předchozím nasazení“; krok, kterého se změna týká, proveď znovu.` : ''}${x.dorovnani ? ' Dorovnání: minulý pokus selhal jen na krocích po nasazení a strom se od minulého nasazení nezměnil; nasaď jen to, co diff od báze žádá, a proveď znovu kroky, které selhaly nebo byly vynechány.' : ''}${x.noveKroky && x.noveKroky.length ? ` Oprava po E2E vyžaduje nový krok po nasazení s oporou v Povolení: ${x.noveKroky.map(kr => `${kr.krok} (důvod: ${kr.duvod}; opora: ${kr.opora})`).join(' | ').slice(0, 1200)}. Proveď ho po nasazení v účelu a hranicích citované opory a vrať v kroky_po_nasazeni bez id, s textem kroku a stavem.` : ''} Zápis nasazení zapiš do ${nasazeniPath} (čas, commit řezu, co se nasadilo, doklady, kroky po nasazení; další nasazení téhož řezu připiš pod předchozí) a commitni ho samostatně až po commitu řezu; vrať report_path a commit_zapisu. Do zápisu přidej řádek „Dveře: jednosměrné | obousměrné · Dosah: <web | admin | data | zóna | platforma>“ (jednosměrné, když řez nese doklad před nasazením, migraci, zápis podle Povolení, odeslání zprávy, mazání nebo cokoli, co jeden revert nevrátí) a totéž vrať v dvere a dosah. Pole commit je commit řezu, ne commit zápisu. Selhání mimo kód řezu vrať jako failed s infra: true a infra_trida: clovek, když nápravu udělá jen člověk (přihlášení nebo účet CLI, oprávnění, token, limit tarifu), nebo platforma, když jde o dočasný výpadek platformy (pauza nasazení, 5xx, incident na status stránce; důkaz do duvod). ${ODKLAD}`}${x.zmenyOprav && x.zmenyOprav.length ? ` Změny pracovního stromu z oprav tohoto bloku (soubory: ${x.zmenyOprav.slice(0, 80).join(', ')}${x.zmenyOprav.length > 80 ? ` a dalších ${x.zmenyOprav.length - 80}` : ''}) patří řezu a commitují se s ním. Cizí jsou jen rozpracované soubory jiných řezů (rez-MM).` : ''} Formátovací kontrolu pouštěj jen nad soubory řezu, ne nad celým repem. Nikdy si nedomýšlej postup, který projekt nedokumentuje.`,
+Úkol: commit a nasazení řezu ${NN} (běh ${k}). ${podminkyVeta(x)}${x.commitRezu ? `Commit řezu už existuje (${x.commitRezu}): vznikl před dokladem, který nese jeho hash. Nový commit řezu nedělej, pokyny ke commitu řezu níže jsou splněné; v poli commit vrať tento hash a doklad (jen docs/) commitni se zápisem nasazení. ` : ''}Jeden commit na vize větvi: „rez ${NN}: <shrnutí z PRD>“${pozn ? ` (${pozn})` : ''}. Do commitu patří kód řezu, docs/prd/rez-${NN}* a docs/e2e/rez-${NN}* (kromě zápisu nasazení) a sdílené dokumenty běhu (handoff, journal, follow-ups, vize-spory, docs/mereni); rozpracované PRD a scénáře jiných řezů (rez-MM s jiným číslem) nech netrackované, commituje je jejich řez. Build verzi ani marker samostatným commitem nezvedáš (patří do řezu před bránou); když chybí a postup ji vyžaduje, commitni ji spolu s obsahem. ${ZVEDNI} Pole commit je poslední commit „rez ${NN}“ (git log --grep, hash z git rev-parse), i když tento běh nový commit řezu nevytvořil (dorovnání prostředí, jen fix(security)); nikdy commit zápisu nasazení, nikdy dopočítaný ani zkrácený.${x.security && x.security.length ? ` Bezpečnostní opravy řezu: ${secText(x.security)}. Před commitem řezu je commitni samostatně zprávou fix(security): …, když jejich soubory nenesou jinou změnu řezu (git diff souboru ukáže jen opravu); jinak přidej do zprávy commitu řezu řádek fix(security): … a hash toho commitu vrať v security_radkem. Hashe samostatných commitů vrať v security_commity (i když nasazení potom selže).` : ''}${x.predchozi ? ` Předchozí pokus selhal ve fázi „${x.predchozi.faze}“: ${S(x.predchozi.detail).slice(0, 600)}${x.diag ? ` · diagnóza: ${S(x.diag.pricina).slice(0, 400)} · doporučení: ${S(x.diag.doporuceni).slice(0, 300)}` : ''}; nasazení tomu přizpůsob.` : ''}${x.prostredi ? ` E2E hlásí vadu prostředí: ${S(x.prostredi).slice(0, 800)}; dorovnej nasazení tak, aby ji odstranilo (typicky kroky po nasazení z PRD).` : ''} ${x.predDokladem ? 'Řez nese doklad před nasazením: teď jen commitni řez, doklad vznikne nad tímto commitem a nasazení přijde potom; nic nenasazuj, migraci neaplikuj, kroky po nasazení nespouštěj, zápis nasazení nepiš; stav commit-only.' : x.jenCommit ? `Oprava po E2E se nedotkla apps ani packages: jen commitni, nic nenasazuj, kroky po nasazení nespouštěj, zápis nasazení nepiš; stav commit-only.` : deployMode === 'commit-only' || !runtimeDopad ? 'Projekt nasazuje uživatel nebo řez nemá runtime dopad: skonči commitem, stav commit-only.' : `Deploy podle deploy konfigurace projektu${runbook ? ` (runbook: ${runbook})` : ' (sekce Deploy v CLAUDE.md projektu nebo docs/deploy.md)'}: marker docs/.deploy-unlocked vytvoř samostatným příkazem před deployem, počkej na doložený stav platformy (SUCCESS/FAILED) a vrať dva nezávislé doklady, že běží (druhý smí být odložený se změřenou baseline před nasazením, nebo neexistuje s důvodem; pozorovatelný rozdíl nevyráběj akcí v produkci).${deployOkno ? ` Zakázané okno nasazení: ${deployOkno}; když do něj spadáš, počkej do jeho konce a ještě 10 minut rezervy, jen když to celé trvá nejvýš ~60 minut; jinak odklad (níže).` : ''}${appPristup ? ` Pokyny majitele k prostředí a nasazení jsou závazné a mají přednost před skripty repa (skript, který nasazuje jinam nebo jinak, než pokyny říkají, nepoužij nebo doplň o správné parametry): ${appPristup}.` : ''}${hypNasazeni ? ` Pokyny orchestrátora k tomuto nasazení, doslova: „${hypNasazeni}“ Proveď je spolu s runbookem; když runbooku nebo pokynům majitele odporují, mezi nimi nevybírej: nic nenasazuj a vrať failed s infra: true, infra_trida: clovek a důvodem, který jmenuje pokyn i místo, se kterým se rozchází.` : ''}${dokladPred ? ` Řez nese migraci s dokladem před nasazením: migraci aplikuj jen když existuje ${x.doklad || dokladPath}; bez něj migraci neaplikuj, nic nenasazuj a vrať failed s důvodem „chybí doklad před migrací“.${x.doklad && !x.commitRezu ? ` Doklad vznikl dřív${x.dokladCommit ? ` nad commitem řezu ${x.dokladCommit}` : ' v přerušeném běhu'} a zachycuje stav před prvním zápisem: platí dál, i když řez od té doby dostal další commit.` : ''}` : ''} Co nasadit, urči z diffu od báze, nikdy z diffu jednoho commitu: báze je poslední commit se zprávou „zápis nasazení“ (git log --grep 'zápis nasazení' -1 --format=%H), když žádný není, git merge-base HEAD main. Cíle nasazení (aplikace, worker, úloha) urči z mapy cesta → cíl v runbooku nad git diff --stat <báze>..HEAD a nasaď každý cíl, do jehož cest diff sahá, i přes sdílený balíček, který cíl sestavuje; jen když runbook mapu nemá, platí záloha git diff --stat <báze>..HEAD -- apps packages a importy změněných balíčků. Každý cíl nasaď příkazem z runbooku i s prostředím a přepínači, které předepisuje, a každý spuštěný nasazovací příkaz vrať doslova v prikazy (cil, prikaz). Pole health začni řádkem „aplikace: <app>@<verze nebo deployment id> nasazeno | <app> nenasazeno (<důvod z diffu>) | …“ a po nasazení pořiď za každý nasazený cíl doklad prostředí, který runbook předepisuje (cíl běží v prostředí, do kterého měl jít, a odpovídá).${KRITICKE_CESTY} Když PRD (kostra ${prdPath}) má sekci „Nasazení a kroky po něm“, proveď po nasazení každý krok a vrať ho v kroky_po_nasazeni s číslem kroku z PRD (id), textem kroku a se stavem ${KROKY_STAVY}. ${ZIVY_DEPLOY} ${CERSTVA_ROZHODNUTI}${x.provedene && x.provedene.length ? ` Předchozí nasazení tohoto řezu už provedlo: ${x.provedene.join(' | ').slice(0, 1200)}. Krok, jehož vstup tvoje změna neovlivňuje, znovu nespouštěj a vrať ho jako vynechano s důvodem „provedeno v předchozím nasazení“; krok, kterého se změna týká, proveď znovu.` : ''}${x.dorovnani ? ' Dorovnání: minulý pokus selhal jen na krocích po nasazení a strom se od minulého nasazení nezměnil; nasaď jen to, co diff od báze žádá, a proveď znovu kroky, které selhaly nebo byly vynechány.' : ''}${x.noveKroky && x.noveKroky.length ? ` Oprava po E2E vyžaduje nový krok po nasazení s oporou v Povolení: ${x.noveKroky.map(kr => `${kr.krok} (důvod: ${kr.duvod}; opora: ${kr.opora})`).join(' | ').slice(0, 1200)}. Proveď ho po nasazení v účelu a hranicích citované opory a vrať v kroky_po_nasazeni bez id, s textem kroku a stavem.` : ''} Zápis nasazení zapiš do ${nasazeniPath} (čas, commit řezu, co se nasadilo a u každého cíle řádek „příkaz: <nasazovací příkaz doslova>“, doklady, řádek „Kritické cesty: prošly | selhaly | projekt nemá“ s detailem, kroky po nasazení; další nasazení téhož řezu připiš pod předchozí) a commitni ho samostatně až po commitu řezu; vrať report_path a commit_zapisu. Do zápisu přidej řádek „Dveře: jednosměrné | obousměrné · Dosah: <web | admin | data | zóna | platforma>“ (jednosměrné, když řez nese doklad před nasazením, migraci, zápis podle Povolení, odeslání zprávy, mazání nebo cokoli, co jeden revert nevrátí) a totéž vrať v dvere a dosah. Pole commit je commit řezu, ne commit zápisu. Selhání mimo kód řezu vrať jako failed s infra: true a infra_trida: clovek, když nápravu udělá jen člověk (přihlášení nebo účet CLI, oprávnění, token, limit tarifu), nebo platforma, když jde o dočasný výpadek platformy (pauza nasazení, 5xx, incident na status stránce; důkaz do duvod). ${ODKLAD}`}${x.zmenyOprav && x.zmenyOprav.length ? ` Změny pracovního stromu z oprav tohoto bloku (soubory: ${x.zmenyOprav.slice(0, 80).join(', ')}${x.zmenyOprav.length > 80 ? ` a dalších ${x.zmenyOprav.length - 80}` : ''}) patří řezu a commitují se s ním. Cizí jsou jen rozpracované soubory jiných řezů (rez-MM).` : ''} Formátovací kontrolu pouštěj jen nad soubory řezu, ne nad celým repem. Nikdy si nedomýšlej postup, který projekt nedokumentuje.`,
   { label: `deploy:řez ${NN}${pz()}:${k}`, phase: x.predDokladem ? 'Doklad' : 'Deploy', agentType: 'dev-pipeline:deploy', schema: DEPLOY, ...M.sonM })
 
 // Doklad před nasazením (jen když ho PRD předepsalo): Sonnet agent pořídí snímek dotčených dat dotazy jen pro čtení
@@ -1329,8 +1446,8 @@ const doklad = commitRezu => spust(`${ramec}
 const meridlaText = o => (o.meridla || []).length ? `; výsledky měřidel: ${o.meridla.join(' | ').slice(0, 800)}` : ''
 const e2eProhlizec = (k, o) => spust(`${ramec}
 
-Úkol: E2E verifikace řezu ${NN}, kolo ${k}${o.sekce ? ` (verifikátor ${o.cast} z ${o.pocet}${o.samostatne ? '' : ' souběžných'})` : ''}: projdi scénáře z ${e2ePath} proti běžící aplikaci${appPristup ? ` (přístup: ${appPristup})` : ' (přístup podle CLAUDE.md projektu)'}${o.sekce ? `, ale VÝHRADNĚ sekce: ${o.sekce.join(' | ')}; ${o.samostatne ? 'ostatní sekce už ověřili ostatní verifikátoři a nad aplikací teď běžíš sám' : 'ostatní verifikátoři souběžně ověřují ostatní sekce nad touž aplikací'}, do jejich dat nesahej` : ''}${o.fail ? `. Kolo 2 po opravě: přeměř VÝHRADNĚ kritéria, která v kole 1 selhala: ${o.fail.join(' | ')}; u ostatních kritérií jen ověř, že se jejich plocha načte bez chyby (smoke, jeden krok na plochu), verdikty z kola 1 nepřeměřuj a do seznamů kritérií dej jen přeměřená; smoke selhání vrať ve fail_kriteria s předponou „smoke:“` : ''}, verdikt per kritérium PASS / PASS-částečně / FAIL s důkazy do reportu ${o.report}. ${PASTI_CTI} Nejdřív ověř prostředí: nasazená revize je commit řezu${o.commit ? ` (${o.commit})` : ''} nebo pozdější commit, který od něj mění jen docs/ (zápis nasazení)${o.nasazeni ? `, zápis nasazení ${o.nasazeni},` : ''} a přihlášení ze zadání funguje; když ne, vrať to v poli prostredi_nasazeni a kritéria neměř, nic nenasazuj (nasazení není tvoje fáze) a handoff nečti. Neověřuješ kód: nezakládej worktree, nic neinstaluj, nespouštěj testy ani typecheck. Kritéria označená [měřidlo] změřila brána (report ${o.brana || 'brány tohoto pokusu'}${meridlaText(o)}); do seznamů kritérií je nedávej. Prohlížeč bez okna (bez --headed), na konci agent-browser close.${o.zmeny ? ` Odchylky od PRD a rozšířené zásahy oprav tohoto pokusu: ${o.zmeny}; scénář, který jim odporuje, vrať ve vadna_kriteria s druhem „scénář zastaral po opravě“, ne jako FAIL.` : ''} Čísla a výčty v chování aplikace přepočítej sám dotazem nad nasazenou revizí; hodnotu z PRD, journalu ani souhrnu implementace nepřebírej. Kritérium, které nejde splnit (chybí ti credential, měří se až po uzavíracím commitu), koliduje s jiným kritériem nebo Ne-cílem vize, padá na nálezu, který prokazatelně existoval před řezem a řez ho nemá v rozsahu, nebo jeho neobnovitelný jednorázový zdroj spotřeboval dřívější krok běhu (druh „zdroj spotřebován vlastní chybou“, credential nechybí; zdroj, který se sám obnoví, sem nepatří), vrať ve vadna_kriteria s dokladem druhu, ne jako FAIL; FAIL je jen skutečné selhání implementace. Kritérium, které čeká na běh nebo čas déle než ~30 minut, neměř do konce: změř start a průběh a vrať ho v k_domereni s čtecí kontrolou a časem nejdriv. Stejně kritérium, jehož kvóta platformy (nebo denní pojistka starší vize, kterou majitel potvrdil jako mez) je dnes vyčerpaná: vrať ho v k_domereni (co_bezi = stav meze a co je změřené, kontrola = sekce a kroky scénáře k přeměření, nejdriv = začátek dalšího dne meze), ne ve vadna_kriteria. Vadu čitelnosti, která kritérium neshazuje, vrať v citelnost, ne jako FAIL. Kritérium, jehož měření nejde provést kvůli prostředí (nestálá síť, chyba cizí služby, měřicí stanoviště je tento stroj proti produkci), vrať hned v tomto kole v prostredi s důkazem a návrhem (odkud měřit, nebo přijmout), ne jako FAIL po opakování. FAIL, jehož příčina prokazatelně leží mimo hranici řezu (jiný modul, infrastruktura, cizí služba), nech ve fail_kriteria a připoj k němu pricina_mimo_rez s důkazem. Každé změřené kritérium vrať v právě jednom seznamu (pass_kriteria jen značky, částečná, FAIL, vadná, prostředí, k doměření), počty z nich skládá blok; závažné nálezy mimo kritéria (bezpečnost, data) vrať zvlášť od kosmetických. ${ZIVY_E2E} ${CERSTVA_ROZHODNUTI} Testovací data s prefixem ${o.sekce ? `[E2E-${o.cast}]` : '[E2E]'}, po sobě ukliď.`,
-  { label: `e2e:řez ${NN}${pz()}:${k}${o.sekce ? `:${o.cast}` : ''}`, phase: 'E2E', agentType: 'dev-pipeline:e2e-verifier', schema: E2E, ...M.opusM })
+Úkol: E2E verifikace řezu ${NN}, kolo ${k}${o.sekce ? ` (verifikátor ${o.cast} z ${o.pocet}${o.samostatne ? '' : ' souběžných'})` : ''}: projdi scénáře z ${e2ePath} proti běžící aplikaci${appPristup ? ` (přístup: ${appPristup})` : ' (přístup podle CLAUDE.md projektu)'}${o.sekce ? `, ale VÝHRADNĚ sekce: ${o.sekce.join(' | ')}; ${o.samostatne ? 'ostatní sekce už ověřili ostatní verifikátoři a nad aplikací teď běžíš sám' : 'ostatní verifikátoři souběžně ověřují ostatní sekce nad touž aplikací'}, do jejich dat nesahej` : ''}${o.fail ? `. Kolo 2 po opravě: přeměř VÝHRADNĚ kritéria, která v kole 1 selhala: ${o.fail.join(' | ')}${pole(o.dotcene).length ? `, a celé sekce scénářů, kterých se oprava dotkla: ${o.dotcene.join(' | ')}` : ''}; u ostatních kritérií jen ověř, že se jejich plocha načte bez chyby (smoke, jeden krok na plochu), verdikty z kola 1 nepřeměřuj a do seznamů kritérií dej jen přeměřená; smoke selhání vrať ve fail_kriteria s předponou „smoke:“` : ''}, verdikt per kritérium PASS / PASS-částečně / FAIL s důkazy do reportu ${o.report}. ${PASTI_CTI} Nejdřív ověř prostředí: nasazená revize je commit řezu${o.commit ? ` (${o.commit})` : ''} nebo pozdější commit, který od něj mění jen docs/ (zápis nasazení)${o.nasazeni ? `, zápis nasazení ${o.nasazeni},` : ''} a přihlášení ze zadání funguje; když ne, vrať to v poli prostredi_nasazeni a kritéria neměř, nic nenasazuj (nasazení není tvoje fáze) a handoff nečti. Neověřuješ kód: nezakládej worktree, nic neinstaluj, nespouštěj testy ani typecheck. Kritéria označená [měřidlo] změřila brána (report ${o.brana || 'brány tohoto pokusu'}${meridlaText(o)}); do seznamů kritérií je nedávej. Prohlížeč bez okna (bez --headed), na konci agent-browser close.${o.zmeny ? ` Odchylky od PRD a rozšířené zásahy oprav tohoto pokusu: ${o.zmeny}; scénář, který jim odporuje, vrať ve vadna_kriteria s druhem „scénář zastaral po opravě“, ne jako FAIL.` : ''} Čísla a výčty v chování aplikace přepočítej sám dotazem nad nasazenou revizí; hodnotu z PRD, journalu ani souhrnu implementace nepřebírej. Kritérium, které nejde splnit (chybí ti credential, měří se až po uzavíracím commitu), koliduje s jiným kritériem nebo Ne-cílem vize, padá na nálezu, který prokazatelně existoval před řezem a řez ho nemá v rozsahu, nebo jeho neobnovitelný jednorázový zdroj spotřeboval dřívější krok běhu (druh „zdroj spotřebován vlastní chybou“, credential nechybí; zdroj, který se sám obnoví, sem nepatří), vrať ve vadna_kriteria s dokladem druhu, ne jako FAIL; FAIL je jen skutečné selhání implementace. Kritérium, které čeká na běh nebo čas déle než ~30 minut, neměř do konce: změř start a průběh a vrať ho v k_domereni s čtecí kontrolou a časem nejdriv. Stejně kritérium, jehož kvóta platformy (nebo denní pojistka starší vize, kterou majitel potvrdil jako mez) je dnes vyčerpaná: vrať ho v k_domereni (co_bezi = stav meze a co je změřené, kontrola = sekce a kroky scénáře k přeměření, nejdriv = začátek dalšího dne meze), ne ve vadna_kriteria. Vadu čitelnosti, která kritérium neshazuje, vrať v citelnost, ne jako FAIL. Kritérium, jehož měření nejde provést kvůli prostředí (nestálá síť, chyba cizí služby, měřicí stanoviště je tento stroj proti produkci), vrať hned v tomto kole v prostredi s důkazem a návrhem (odkud měřit, nebo přijmout), ne jako FAIL po opakování. FAIL, jehož příčina prokazatelně leží mimo hranici řezu (jiný modul, infrastruktura, cizí služba), nech ve fail_kriteria a připoj k němu pricina_mimo_rez s důkazem. Každé změřené kritérium vrať v právě jednom seznamu (pass_kriteria jen značky, částečná, FAIL, vadná, prostředí, k doměření), počty z nich skládá blok; závažné nálezy mimo kritéria (bezpečnost, data) vrať zvlášť od kosmetických. ${ZIVY_E2E} ${CERSTVA_ROZHODNUTI} Testovací data s prefixem ${o.sekce ? `[E2E-${o.cast}]` : '[E2E]'}, po sobě ukliď.`,
+  { label: `e2e:řez ${NN}${pz()}:${k}${o.sekce ? `:${o.cast}` : ''}`, phase: 'E2E', agentType: 'dev-pipeline:e2e-verifier', schema: E2E, ...M.opusM, ...(o.obnovaVeta ? { obnovaVeta: o.obnovaVeta } : {}) })
 
 // Počty E2E ze seznamů (1.12.0, spec I2, I3): verifikátor vracel čísla celkem, pass, castecne a fail vedle seznamů a blok je sčítal; 18 ze
 // 44 návratů stavby mělo castecne jiné než délku seznamu a celkem počítalo kritérium za každou sekci znovu. Zdroj pravdy jsou seznamy:
@@ -1424,7 +1541,8 @@ const e2e = async (k, o = {}) => {
     const chybi = e2eSkupiny.map((_, i) => i).filter(i => !vys[i])
     if (chybi.length) return { chybi: chybi.map(i => nic(`e2e:řez ${NN}${pz()}:${k}:${PISMENA[i]}`, `verifikátor ${PISMENA[i]}`)).join('; ') }
     vys.forEach((r, i) => { if (!r.preneseno && zeleny(r)) e2eZelene.set(i, r) })
-    return { ...mergeE2E(vys, vys.map(x => x.report_path).filter(Boolean).join(' + '), `E2E ${k}`), prenesene_sekce: [...prenos].flatMap(i => e2eSkupiny[i]) }
+    // Zelené sekce tohoto kola (skupiny bez FAIL, i přenesené): soubor zastavení je nese s verdikty kola 1 (spec E14).
+    return { ...mergeE2E(vys, vys.map(x => x.report_path).filter(Boolean).join(' + '), `E2E ${k}`), prenesene_sekce: [...prenos].flatMap(i => e2eSkupiny[i]), zelene_sekce: vys.flatMap((r, i) => zeleny(r) ? e2eSkupiny[i] : []) }
   }
   return e2eProhlizec(k, { ...o, report: rep('e2e', k) })
 }
@@ -1516,18 +1634,20 @@ const ZASTAVENE_SEZNAMY = `Když existuje ${zastavenoPath}, připoj jeho seznamy
 const krokPasti = (sel, bod) => sel.kriteria.length ? ` (${bod}) Pasti ověřování: E2E řezu mělo FAIL nebo kritéria zastavená prostředím (${celySeznam(sel.kriteria)}${sel.reporty.length ? `; reporty ${sel.reporty.join(', ')}` : ''}). Příčinu, kterou by příští ověřovatel nebo autor PRD objevoval znovu, dopiš do ${PASTI_PATH} jedním řádkem „příznak → co s tím [řez ${NN}]“; jednorázovou vadu kódu nepiš, u opakované pasti jen připiš řez. Když stránka neexistuje a máš co zapsat, založ ji.` : ''
 const closeZastaveno = s => spust(`${ramec}
 
-Úkol: uzavření ZASTAVENÉHO bloku řezu ${NN} (režim zastaveno): blok se zastavil ve fázi ${s.faze} (${S(s.detail).slice(0, 400)}) a čeká na obnovu. Zapiš do ${cwd}/${zastavenoPath} tento JSON, beze změny a bez zkracování: ${JSON.stringify({ rez: NN, vysledek: 'zastaveno', pokusy: P, faze: s.faze, ...dvereDosah(), follow_ups: s.follow_ups, odchylky: s.odchylky, pasti_opravene: s.pasti, odmitnute: s.odmitnute, bez_review: bezReview.slice(0, 8), review: s.review, thermo: s.thermo, casti: stavCasti().map(c => ({ ...c, zrevidovano: castiStav.get(c.id).zrevidovano })), prostredi: prostrediStav, e2e_selhani: e2eSelhani })}. Když soubor už existuje (blok se zastavil podruhé), jeho follow_ups, odchylky, pasti_opravene a odmitnute zachovej a položky z JSON k nim připoj s deduplikací podle textu; ostatní pole přepiš z JSON. Cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné a důvod napiš do poznamka). Nic jiného nedělej: journal, follow-ups, PRD ani kód neměň, necommituj.`,
+Úkol: uzavření ZASTAVENÉHO bloku řezu ${NN} (režim zastaveno): blok se zastavil ve fázi ${s.faze} (${S(s.detail).slice(0, 400)}) a čeká na obnovu. Zapiš do ${cwd}/${zastavenoPath} tento JSON, beze změny a bez zkracování: ${JSON.stringify({ rez: NN, vysledek: 'zastaveno', pokusy: P, faze: s.faze, ...dvereDosah(), follow_ups: s.follow_ups, odchylky: s.odchylky, pasti_opravene: s.pasti, odmitnute: s.odmitnute, bez_review: bezReview.slice(0, 8), review: s.review, thermo: s.thermo, casti: stavCasti().map(c => ({ ...c, zrevidovano: castiStav.get(c.id).zrevidovano })), prostredi: prostrediStav, e2e_selhani: e2eSelhani, e2e_kolo1: s.e2e_kolo1 || null, oprava_po_e2e: s.oprava_po_e2e || null, bezpecnostni_dosah: dosahZReview() })}. Když soubor už existuje (blok se zastavil podruhé), jeho follow_ups, odchylky, pasti_opravene a odmitnute zachovej a položky z JSON k nim připoj s deduplikací podle textu; ostatní pole přepiš z JSON. Cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné a důvod napiš do poznamka). Nic jiného nedělej: journal, follow-ups, PRD ani kód neměň, necommituj.`,
   { label: `uzavření:řez ${NN}:zastaveno`, phase: 'Uzavření', agentType: 'dev-pipeline:uzavreni', schema: ZASTAVENO, ...M.sonL })
 
+// Kontext řezu pro návrat (1.13.0, spec E11): jeden řádek skriptu pluginu, agent ho neskládá ani neupravuje.
+const KONTEXT_REZU = `Pole kontext neskládej sám: v ${cwd} spusť \`bash ${a.plugin_root ? `${a.plugin_root}/scripts/co-dela.sh` : 'scripts/co-dela.sh pluginu dev-pipeline'} --kontext-rezu ${NN}\` a jediný řádek jeho výstupu vrať v poli kontext beze změny; když příkaz selže, nech pole prázdné.`
 const close = s => spust(`${ramec}
 
-Úkol: uzavření řezu ${NN}. (0) Ověř commit řezu: git cat-file -t ${s.commit} musí vrátit commit a zpráva commitu nese „rez ${NN}“; když ne, najdi skutečný commit řezu (git log --grep) a vrať ho v commit_overeny; hash nikdy nedopočítávej.${s.security.length ? ` Totéž pro bezpečnostní commity ${s.security.join(', ')}: neexistující vrať v chybejici_commity.` : ''} (1) PRD frontmatter${sCastmi ? ' kostry' : ''}: status: done, commit: ověřený commit řezu z bodu 0. (2) Srovnej PRD (${prdVse}) a E2E scénáře s tím, co se skutečně postavilo; odchylky: ${celySeznam(s.odchylky)}. Dokument nesmí tvrdit něco jiného než kód; uprav dotčené věty.${s.vadna.length ? ` Vadná kritéria podle E2E (${celySeznam(s.vadna)}): u každého nech text kritéria, připiš „VADNÉ KRITÉRIUM: <doklad>; čeká na rozhodnutí majitele“ a zapiš záznam do docs/vize-spory.md s navrženou odpovědí.` : ''}${s.prostredi.length ? ` Kritéria a části zastavené prostředím (${celySeznam(s.prostredi)}): u každého kritéria nech text, připiš „PROSTŘEDÍ: <důkaz>; čeká na rozhodnutí majitele (návrh: <návrh>)“ a zapiš do docs/vize-spory.md záznam ve tvaru otázky s navrženou odpovědí (tvar: ${tvar}, sekce Vize-spory); pokus to nestojí.` : ''}${s.mimoRez.length ? ` FAIL kritéria s příčinou mimo hranici řezu (${celySeznam(s.mimoRez)}): u každého nech text, připiš „MIMO ŘEZ: <důkaz>; čeká na rozhodnutí majitele“ a zapiš do docs/vize-spory.md otázku s navrženou odpovědí.` : ''}${s.prenesene.length ? ` Sekce E2E přenesené z dřívějšího kola bez přeměření (oprava se jich netýkala): ${celySeznam(s.prenesene)}; uveď je v journalu.` : ''}${s.kDomereni.length ? ` Kritéria čekající na doměření (${celySeznam(s.kDomereni)}): u každého nech text, připiš „K DOMĚŘENÍ: <co běží>; ověří orchestrátor od <nejdriv> příkazem <kontrola>“ a uveď je v journalu.` : ''} (3) Doklady: když PRD nebo vize předepisuje artefakt v repu jako doklad řezu (měření, export, report), ověř, že existuje a je v ověřeném commitu řezu (git show --stat); chybějící vrať v chybejici_doklady. (4) Thermo: ${s.thermo_paths.length ? `projdi v ${s.thermo_paths.join(', ')} nálezy BLOCKER a HIGH a u každého urči podle kódu, zda je opraven, nebo zůstává; neopravený zapiš do follow-ups s odvozením (nález, proč zůstal); počet bez obojího vrať v thermo_nesesouhlaseno.` : 'thermo bez nálezů, thermo_nesesouhlaseno: 0.'} (5) Připoj do docs/journal.md heredocem záznam: datum, řez, co je hotové, odchylky, pokusy ${s.pokusy}, E2E ${s.e2e}, review ${s.review}, thermo ${s.thermo}; odmítnuté nálezy s důvodem: ${s.odmitnute.length ? celySeznam(s.odmitnute) : 'žádné'}${s.jinak.length ? `; opravy jinou příčinou, než nález tvrdil: ${celySeznam(s.jinak)}` : ''}; výsledky měřidel brány: ${s.meridla.length ? celySeznam(s.meridla) : 'žádná měřidla'}; kroky po nasazení: ${s.kroky.length ? celySeznam(s.kroky) : 'žádné'}; předávky bloku stavby: ${s.predavky} (ze zadání); z docs/.kontext.jsonl (když existuje) záznamy řezu ${NN}: nejvyšší hodnota podle typu agenta, počet compactů a předávky řezu ve všech blocích (záznamy udalost „predavka“, log); obě čísla předávek zapiš do journalu s popiskem a nesrovnávej je (log počítá i blok PRD a obnovu); v poli kontext vrať jen nejvyšší hodnotu podle typu agenta, počet compactů a čtení, počty předávek sem nepiš. (6) Připoj do docs/follow-ups.md pod nadpis „## Řez ${NN} <název řezu z PRD>“ (založ ho jen pro tento řez, cizí nadpisy neměň) tyto položky (jedna odrážka = jedna, s kontextem; každá začíná značkami „[řez ${NN} · <oblast>] [<osud>]“, které položky už nesou: oblast „obecné“ nebo „review“ nahraď modulem nebo plochou ze slovníku projektu, osud (rozhodnutí | oprava | nápad | obsah) nech, chybí-li, doplň a text položky s osudem rozhodnutí začni „rozhodne majitel:“ nebo „rozhodne orchestrátor:“, když ho nenese, obojí podle ${tvar}, sekce Follow-ups): ${celySeznam(s.follow_ups)}. Položka „<id> (FOLLOW-UP z <report>)“ je nález code-review k odložení: text a kontext vezmi z reportu. Položku „zlevnit stráž: <test>“ vynech, když ji follow-ups pro tentýž test už otevřenou nesou. ${ZASTAVENE_SEZNAMY}${krokPasti(s.e2eSelhani, '6b')} (7) Po zápisu spusť kontroly pre-commit hooku projektu, které míří na dokumenty běhu v docs/ (follow-ups, journal)${rychleKontroly ? `, a rychlé kontroly nad celým stromem: ${rychleKontroly}` : ''}; text oprav, dokud neprojdou. Smaž docs/.deploy-unlocked, když existuje. (8) Pusť formátovač projektu na dotčené docs/*.md, když ho projekt má. (9) Zapiš do ${cwd}/docs/.vysledek-stavba-${NN}.json (soubor celý přepiš) přesně tento JSON, beze změny a bez zkracování: ${JSON.stringify(s.vysledek)}; cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné). Necommituj (commituje další řez), do kódu nesahej.`,
+Úkol: uzavření řezu ${NN}. (0) Ověř commit řezu: git cat-file -t ${s.commit} musí vrátit commit a zpráva commitu nese „rez ${NN}“; když ne, najdi skutečný commit řezu (git log --grep) a vrať ho v commit_overeny; hash nikdy nedopočítávej.${s.security.length ? ` Totéž pro bezpečnostní commity ${s.security.join(', ')}: neexistující vrať v chybejici_commity.` : ''} (1) PRD frontmatter${sCastmi ? ' kostry' : ''}: status: done, commit: ověřený commit řezu z bodu 0. (2) Srovnej PRD (${prdVse}) a E2E scénáře s tím, co se skutečně postavilo; odchylky: ${celySeznam(s.odchylky)}. Dokument nesmí tvrdit něco jiného než kód; uprav dotčené věty.${s.vadna.length ? ` Vadná kritéria podle E2E (${celySeznam(s.vadna)}): u každého nech text kritéria, připiš „VADNÉ KRITÉRIUM: <doklad>; čeká na rozhodnutí majitele“ a zapiš záznam do docs/vize-spory.md s navrženou odpovědí.` : ''}${s.prostredi.length ? ` Kritéria a části zastavené prostředím (${celySeznam(s.prostredi)}): u každého kritéria nech text, připiš „PROSTŘEDÍ: <důkaz>; čeká na rozhodnutí majitele (návrh: <návrh>)“ a zapiš do docs/vize-spory.md záznam ve tvaru otázky s navrženou odpovědí (tvar: ${tvar}, sekce Vize-spory); pokus to nestojí.` : ''}${s.mimoRez.length ? ` FAIL kritéria s příčinou mimo hranici řezu (${celySeznam(s.mimoRez)}): u každého nech text, připiš „MIMO ŘEZ: <důkaz>; čeká na rozhodnutí majitele“ a zapiš do docs/vize-spory.md otázku s navrženou odpovědí.` : ''}${s.prenesene.length ? ` Sekce E2E přenesené z dřívějšího kola bez přeměření (oprava se jich netýkala): ${celySeznam(s.prenesene)}; uveď je v journalu.` : ''}${s.kDomereni.length ? ` Kritéria čekající na doměření (${celySeznam(s.kDomereni)}): u každého nech text, připiš „K DOMĚŘENÍ: <co běží>; ověří orchestrátor od <nejdriv> příkazem <kontrola>“ a uveď je v journalu.` : ''} (3) Doklady: když PRD nebo vize předepisuje artefakt v repu jako doklad řezu (měření, export, report), ověř, že existuje a je v ověřeném commitu řezu (git show --stat); chybějící vrať v chybejici_doklady. (4) Thermo: ${s.thermo_paths.length ? `projdi v ${s.thermo_paths.join(', ')} nálezy BLOCKER a HIGH a u každého urči podle kódu, zda je opraven, nebo zůstává; neopravený zapiš do follow-ups s odvozením (nález, proč zůstal); počet bez obojího vrať v thermo_nesesouhlaseno.` : 'thermo bez nálezů, thermo_nesesouhlaseno: 0.'} (5) Připoj do docs/journal.md heredocem záznam: datum, řez, co je hotové, odchylky, pokusy ${s.pokusy}, E2E ${s.e2e}, review ${s.review}, thermo ${s.thermo}; odmítnuté nálezy s důvodem: ${s.odmitnute.length ? celySeznam(s.odmitnute) : 'žádné'}${s.jinak.length ? `; opravy jinou příčinou, než nález tvrdil: ${celySeznam(s.jinak)}` : ''}; výsledky měřidel brány: ${s.meridla.length ? celySeznam(s.meridla) : 'žádná měřidla'}; kroky po nasazení: ${s.kroky.length ? celySeznam(s.kroky) : 'žádné'}; předávky bloku stavby: ${s.predavky} (ze zadání); z docs/.kontext.jsonl (když existuje) záznamy řezu ${NN}: nejvyšší hodnota podle typu agenta, počet compactů a předávky řezu ve všech blocích (záznamy udalost „predavka“, log); obě čísla předávek zapiš do journalu s popiskem a nesrovnávej je (log počítá i blok PRD a obnovu). ${KONTEXT_REZU} (6) Připoj do docs/follow-ups.md pod nadpis „## Řez ${NN} <název řezu z PRD>“ (založ ho jen pro tento řez, cizí nadpisy neměň) tyto položky (jedna odrážka = jedna, s kontextem; každá začíná značkami „[řez ${NN} · <oblast>] [<osud>]“, které položky už nesou: oblast „obecné“ nebo „review“ nahraď modulem nebo plochou ze slovníku projektu, osud (rozhodnutí | oprava | nápad | obsah) nech, chybí-li, doplň a text položky s osudem rozhodnutí začni „rozhodne majitel:“ nebo „rozhodne orchestrátor:“, když ho nenese, obojí podle ${tvar}, sekce Follow-ups): ${celySeznam(s.follow_ups)}. Položka „<id> (FOLLOW-UP z <report>)“ je nález code-review k odložení: text a kontext vezmi z reportu. Položku „zlevnit stráž: <test>“ vynech, když ji follow-ups pro tentýž test už otevřenou nesou. ${ZASTAVENE_SEZNAMY}${krokPasti(s.e2eSelhani, '6b')} (7) Po zápisu spusť kontroly pre-commit hooku projektu, které míří na dokumenty běhu v docs/ (follow-ups, journal)${rychleKontroly ? `, a rychlé kontroly nad celým stromem: ${rychleKontroly}` : ''}; text oprav, dokud neprojdou. Smaž docs/.deploy-unlocked, když existuje. (8) Pusť formátovač projektu na dotčené docs/*.md, když ho projekt má. (9) Zapiš do ${cwd}/docs/.vysledek-stavba-${NN}.json (soubor celý přepiš) přesně tento JSON, beze změny a bez zkracování: ${JSON.stringify(s.vysledek)}; cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné). Necommituj (commituje další řez), do kódu nesahej.`,
   { label: `uzavření:řez ${NN}`, phase: 'Uzavření', agentType: 'dev-pipeline:uzavreni', schema: CLOSE, ...M.sonM })
 // Uzavření selhaného bloku (režim selhání, 1.6.0): seznamy všech pokusů zapíše agent uzavření, ne orchestrátor z notifikace, která
 // by je useknula (review 1.6.0 N3). Commit řezu se neověřuje, PRD status se nemění.
 const closeSelhani = s => spust(`${ramec}
 
-Úkol: uzavření SELHANÉHO bloku řezu ${NN} (režim selhání): řez selhal ve fázi ${s.faze} po ${s.pokusy} pokusech: ${S(s.detail).slice(0, 600)}${s.diag ? ` · diagnóza: ${S(s.diag).slice(0, 400)}` : ''}. Commit řezu neověřuj, PRD status neměň, thermo nesesouhlasuj, do kódu nesahej. (1) Připoj do docs/journal.md heredocem záznam: datum, řez ${NN}, „selhal ve fázi ${s.faze}“ s detailem, pokusy ${s.pokusy}; odchylky od PRD: ${celySeznam(s.odchylky)}; opravené pasti: ${celySeznam(s.pasti)}; odmítnuté nálezy s důvodem: ${s.odmitnute.length ? celySeznam(s.odmitnute) : 'žádné'}.${s.prostredi.length ? ` Kritéria a části zastavené prostředím (${celySeznam(s.prostredi)}): zapiš do docs/vize-spory.md otázku s navrženou odpovědí (tvar: ${tvar}, sekce Vize-spory).` : ''} (2) Připoj do docs/follow-ups.md pod nadpis „## Řez ${NN} <název řezu z PRD>“ (založ ho jen pro tento řez) tyto položky (jedna odrážka = jedna, s kontextem; každá začíná značkami „[řez ${NN} · <oblast>] [<osud>]“, které položky už nesou: oblast „obecné“ nebo „review“ nahraď modulem nebo plochou ze slovníku projektu, osud (rozhodnutí | oprava | nápad | obsah) nech, chybí-li, doplň a text položky s osudem rozhodnutí začni „rozhodne majitel:“ nebo „rozhodne orchestrátor:“, když ho nenese, obojí podle ${tvar}, sekce Follow-ups): ${celySeznam(s.follow_ups)}. Položka „<id> (FOLLOW-UP z <report>)“ je nález code-review k odložení: text a kontext vezmi z reportu. ${ZASTAVENE_SEZNAMY}${krokPasti(s.e2eSelhani, '2b')} (3) Po zápisu spusť kontroly pre-commit hooku projektu nad dokumenty běhu v docs/ (follow-ups, journal)${rychleKontroly ? `, a rychlé kontroly nad celým stromem: ${rychleKontroly}` : ''}; text oprav, dokud neprojdou. Pusť formátovač projektu na dotčené docs/*.md, když ho projekt má. (4) Zapiš do ${cwd}/docs/.vysledek-stavba-${NN}.json (soubor celý přepiš) přesně tento JSON, beze změny a bez zkracování: ${JSON.stringify(s.vysledek)}; cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné). Necommituj. commit_overeny nech prázdné, thermo_nesesouhlaseno 0, chybejici_doklady prázdné; kontext z docs/.kontext.jsonl pro řez ${NN} jako u běžného uzavření (bez počtů předávek).`,
+Úkol: uzavření SELHANÉHO bloku řezu ${NN} (režim selhání): řez selhal ve fázi ${s.faze} po ${s.pokusy} pokusech: ${S(s.detail).slice(0, 600)}${s.diag ? ` · diagnóza: ${S(s.diag).slice(0, 400)}` : ''}. Commit řezu neověřuj, PRD status neměň, thermo nesesouhlasuj, do kódu nesahej. (1) Připoj do docs/journal.md heredocem záznam: datum, řez ${NN}, „selhal ve fázi ${s.faze}“ s detailem, pokusy ${s.pokusy}; odchylky od PRD: ${celySeznam(s.odchylky)}; opravené pasti: ${celySeznam(s.pasti)}; odmítnuté nálezy s důvodem: ${s.odmitnute.length ? celySeznam(s.odmitnute) : 'žádné'}.${s.prostredi.length ? ` Kritéria a části zastavené prostředím (${celySeznam(s.prostredi)}): zapiš do docs/vize-spory.md otázku s navrženou odpovědí (tvar: ${tvar}, sekce Vize-spory).` : ''} (2) Připoj do docs/follow-ups.md pod nadpis „## Řez ${NN} <název řezu z PRD>“ (založ ho jen pro tento řez) tyto položky (jedna odrážka = jedna, s kontextem; každá začíná značkami „[řez ${NN} · <oblast>] [<osud>]“, které položky už nesou: oblast „obecné“ nebo „review“ nahraď modulem nebo plochou ze slovníku projektu, osud (rozhodnutí | oprava | nápad | obsah) nech, chybí-li, doplň a text položky s osudem rozhodnutí začni „rozhodne majitel:“ nebo „rozhodne orchestrátor:“, když ho nenese, obojí podle ${tvar}, sekce Follow-ups): ${celySeznam(s.follow_ups)}. Položka „<id> (FOLLOW-UP z <report>)“ je nález code-review k odložení: text a kontext vezmi z reportu. ${ZASTAVENE_SEZNAMY}${krokPasti(s.e2eSelhani, '2b')} (3) Po zápisu spusť kontroly pre-commit hooku projektu nad dokumenty běhu v docs/ (follow-ups, journal)${rychleKontroly ? `, a rychlé kontroly nad celým stromem: ${rychleKontroly}` : ''}; text oprav, dokud neprojdou. Pusť formátovač projektu na dotčené docs/*.md, když ho projekt má. (4) Zapiš do ${cwd}/docs/.vysledek-stavba-${NN}.json (soubor celý přepiš) přesně tento JSON, beze změny a bez zkracování: ${JSON.stringify(s.vysledek)}; cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné). Necommituj. commit_overeny nech prázdné, thermo_nesesouhlaseno 0, chybejici_doklady prázdné. ${KONTEXT_REZU}`,
   { label: `uzavření:řez ${NN}:selhání`, phase: 'Uzavření', agentType: 'dev-pipeline:uzavreni', schema: CLOSE, ...M.sonM })
 
 // ---------- obnova: stav přerušeného běhu ----------
@@ -1540,8 +1660,52 @@ let obnovaStavOk = false, obnovaStavBezi = null
 let skokObnovy = '', stavZObnovy = null
 // Review, thermo a části zastaveného běhu (1.11.0, spec B5): pokus, který je přeskočí, je převezme, jinak řez 19a vypadal jako bez review.
 let revizeZObnovy = null
+// Obnova, která review přeskočila a ze zastaveného běhu ho nepřevzala (1.13.0, spec E4): návrat nese review.z_preruseneho_behu
+// „nepreneseno“ místo nul, které vypadaly jako řez bez review. Počty, které tento běh sám naměřil (review oprav po obnově), zůstávají.
+let revizeNeprenesena = false
+const reviewPocty = (kola, nalezu, blokujicich, fixAgentu) => !revizeNeprenesena ? { kola, nalezu, blokujicich, fix_agentu: fixAgentu }
+  : { ...(kola || nalezu || blokujicich || fixAgentu ? { kola, nalezu, blokujicich, fix_agentu: fixAgentu } : {}), z_preruseneho_behu: 'nepreneseno' }
+// Verdikty kola 1 E2E ze zastaveného běhu (1.13.0, spec E14). Blok zastavený při nasazení opravy po E2E je zapsal do souboru zastavení;
+// obnova od deploye je přes obnova-stav převezme a pokus po nasazení měří rovnou kolo 2 (jmenovaná FAIL a sekce dotčené opravou), ostatní
+// verdikty platí z kola 1. Dřív žily jen v paměti pokusu a obnova přehrála celé kolo 1: cache Workflow vrací jen nezměněný prefix volání
+// a obnova-stav ho před deployem láme, takže se z ní nevrátí ani E2E kola 1, ani oprava po něm. Celé E2E platí dál bez pole v souboru,
+// bez jmenovaných FAIL, při bez_cache, při obnově od jiné fáze nebo do jiného pokusu a když seznamy nesedí s počtem celkem (opis agentem
+// ztratil nebo přidal kritérium).
+let kolo1ZObnovy = null
+// Poslední commit řezu před nasazením po obnově (z obnova-stav): commit opravy po E2E bez review se zapíše, jen když je nový.
+let commitPredObnovou = ''
+// Sekce dotčená opravou: některá její oblast je cesta změněného souboru, její předek, nebo jméno některého jeho adresáře.
+const sekceDotcena = (oblasti, soubory) => oblasti.some(o => soubory.some(p => p === o || p.startsWith(`${o}/`) || p.split('/').slice(0, -1).includes(o)))
+function kolo1ZeSouboru(os) {
+  const k = os.e2e_kolo1
+  if (!k || typeof k !== 'object' || Array.isArray(k) || !Object.keys(k).length) return null
+  const o = os.oprava_po_e2e && typeof os.oprava_po_e2e === 'object' && !Array.isArray(os.oprava_po_e2e) ? os.oprava_po_e2e : {}
+  const texty = xs => trimList(pole(xs).filter(x => typeof x === 'string'))
+  const objekty = xs => pole(xs).filter(x => x && typeof x === 'object' && S(x.kriterium).trim()).map(x => ({ ...x }))
+  const fail = texty(k.fail_kriteria), passBez = Math.max(0, Math.floor(Number(k.pass_bez_jmen)) || 0), report = S(k.report_path).trim()
+  const soubory = cestyZ(texty(o.zmenena_mista))
+  const dotcene = e2eSekce.filter(s => s.oblasti.length && sekceDotcena(s.oblasti, soubory.map(f => f.toLowerCase()))).map(s => s.nazev)
+  // Vždy nový objekt: normE2E ho upravuje na místě.
+  const e1 = () => ({ vysledek: 'fail', spocteno: true, fail: fail.length, fail_bez_jmen: 0, pass_bez_jmen: passBez, fail_kriteria: [...fail],
+    pass_kriteria: texty(k.pass_kriteria), castecna_kriteria: texty(k.castecna_kriteria), vadna_kriteria: texty(k.vadna_kriteria), bez_verdiktu: texty(k.bez_verdiktu),
+    prostredi: objekty(k.prostredi), k_domereni: objekty(k.k_domereni), zavazne_mimo_ak: texty(k.zavazne_mimo_ak), kosmeticke: [], citelnost: [], prostredi_nasazeni: '',
+    report_path: report, prenesene_sekce: trimList([...texty(k.prenesene_sekce), ...texty(k.zelene_sekce).filter(s => !dotcene.includes(s))]) })
+  const celkem = mapaE2E(e1()).size + passBez
+  const duvod = obnovaBezCache ? 'obnova bez cache'
+    : obnovaOdPuvodni !== DEPLOY_I ? `obnova od fáze ${FAZE_OBNOVY[obnovaOdPuvodni]}, ne od deploye`
+      : !runtimeDopad ? 'řez bez runtime dopadu'
+        : Math.floor(Number(k.pokus)) !== obnovaPokus ? `kolo 1 je z pokusu ${S(k.pokus) || '?'}, obnova běží od pokusu ${obnovaPokus}`
+          : !fail.length ? 'soubor nejmenuje žádné FAIL kritérium'
+            : celkem !== Math.floor(Number(k.celkem)) ? `seznamy kritérií (${celkem}) nesedí s počtem celkem (${S(k.celkem) || '?'})` : ''
+  if (duvod) { log(`obnova: verdikty kola 1 E2E ze souboru zastavení se nepřevezmou (${duvod}); E2E po nasazení změří všechna kritéria`); return null }
+  log(`obnova: verdikty kola 1 E2E převzaty ze souboru zastavení (${celkem} kritérií, z toho ${fail.length} FAIL${report ? `, report ${report}` : ''}); po nasazení se měří rovnou kolo 2${dotcene.length ? ` včetně sekcí dotčených opravou (${dotcene.join(' | ')})` : ''}`)
+  return { e1, dotcene, soubory, report, rozsireny: S(o.rozsireny_popis).trim().slice(0, 600), mista: texty(o.zmenena_mista), bezReview: S(o.bez_review).trim().toLowerCase() === 'true',
+    soubor: { e2e_kolo1: k, oprava_po_e2e: os.oprava_po_e2e || null } }
+}
 function prevezmiRevizi() {
-  if (!revizeZObnovy) return
+  // Bez souboru zastavení (limit účtu, starší blok) nebo bez pole review v něm není co převzít; značku nese dál i soubor, který ji už má.
+  if (!revizeZObnovy || !(revizeZObnovy.review && Object.keys(revizeZObnovy.review).length) || S(revizeZObnovy.review.z_preruseneho_behu).trim()) revizeNeprenesena = true
+  if (!revizeZObnovy) { log('obnova: review zastaveného běhu není odkud převzít, návrat ho ponese jako nepřenesené'); return }
   const x = revizeZObnovy, r = x.review || {}, t = x.thermo
   revizeZObnovy = null
   const c = k => Number(r[k]) || 0
@@ -1563,7 +1727,7 @@ function zjistiObnovaStav() {
 async function zjistiObnovaStavTed() {
   const os = await runSePredavkou(`${ramec}
 
-Úkol: stav obnovy řezu ${NN}, značka ${obnovaZnacka} (režim obnova-stav, nic neměníš, nic nenasazuješ): přečti zápisy nasazení ${cwd}/docs/e2e/rez-${NN}-nasazeni*.md a ${cwd}/${zastavenoPath}, když existují. Vrať commit řezu ze zápisu nasazení (git rev-parse, nikdy dopočítaný), zda git rev-parse HEAD je tento commit nebo pozdější commit měnící jen docs/, zda zápis dokládá úspěšné nasazení tohoto commitu, a kroky po nasazení, které přerušený běh vyřídil se stavem provedeno nebo nevztahuje-se (s číslem kroku z PRD a se stavem). Bez zápisu vrať head_shodny false a nasazeni_dolozeno false. Nezávisle na zápisu vrať commit_pokusu (poslední commit „rez ${NN}“ podle git log --grep, git rev-parse; když žádný není, prázdné), brana_nad_head: true jen když ${cwd}/docs/.verify-passed existuje a jeho pole tree se rovná výstupu \`bash ${a.plugin_root ? `${a.plugin_root}/scripts/tree-hash.sh` : 'scripts/tree-hash.sh pluginu dev-pipeline'} ${cwd}\` (dnešní pracovní strom i s necommitnutými změnami), strom_cisty (git status --porcelain mimo docs/ prázdný), doklad_pred (cesta k ${cwd}/docs/e2e/rez-${NN}-doklad-pred.md, když existuje), bez_review, review, thermo, casti a prostredi ze souboru zastaveného běhu beze změny, dvere a dosah z řádku „Dveře: … · Dosah: …“ posledního zápisu nasazení a e2e: verdikt a počty E2E posledního nasazení řezu, jen když jeho report existuje, i s jeho vadami čitelnosti v citelnost.`,
+Úkol: stav obnovy řezu ${NN}, značka ${obnovaZnacka} (režim obnova-stav, nic neměníš, nic nenasazuješ): přečti zápisy nasazení ${cwd}/docs/e2e/rez-${NN}-nasazeni*.md a ${cwd}/${zastavenoPath}, když existují. Vrať commit řezu ze zápisu nasazení (git rev-parse, nikdy dopočítaný), zda git rev-parse HEAD je tento commit nebo pozdější commit měnící jen docs/, zda zápis dokládá úspěšné nasazení tohoto commitu, a kroky po nasazení, které přerušený běh vyřídil se stavem provedeno nebo nevztahuje-se (s číslem kroku z PRD a se stavem). Bez zápisu vrať head_shodny false a nasazeni_dolozeno false. Nezávisle na zápisu vrať commit_pokusu (poslední commit „rez ${NN}“ podle git log --grep, git rev-parse; když žádný není, prázdné), brana_nad_head: true jen když ${cwd}/docs/.verify-passed existuje a jeho pole tree se rovná výstupu \`bash ${a.plugin_root ? `${a.plugin_root}/scripts/tree-hash.sh` : 'scripts/tree-hash.sh pluginu dev-pipeline'} ${cwd}\` (dnešní pracovní strom i s necommitnutými změnami), strom_cisty (git status --porcelain mimo docs/ prázdný), doklad_pred (cesta k ${cwd}/docs/e2e/rez-${NN}-doklad-pred.md, když existuje), bez_review, review, thermo, casti a prostredi ze souboru zastaveného běhu beze změny, bezpecnostni_dosah, e2e_kolo1 a oprava_po_e2e z téhož souboru celé a beze změny (jen když je soubor nese), dvere a dosah z řádku „Dveře: … · Dosah: …“ posledního zápisu nasazení a e2e: verdikt a počty E2E posledního nasazení řezu, jen když jeho report existuje, i s jeho vadami čitelnosti v citelnost.`,
     { label: `obnova-stav:řez ${NN}`, phase: 'Vstup', agentType: 'dev-pipeline:deploy', schema: OBNOVA_STAV, ...M.sonL })
   if (os) {
     // Provedené kroky jen když se deploy přeměřuje (od_faze ≤ deploy): jinak jde deploy přerušeného pokusu z cache a jeho prompt se nesmí změnit.
@@ -1574,6 +1738,10 @@ async function zjistiObnovaStavTed() {
     for (const x of pole(os.bez_review)) if (x && typeof x === 'object') pridejBezReview(x.commit, S(x.popis))
     // FAIL a prostředí z E2E přerušeného běhu pro krok pastí v uzavření (review N3 dávky 2b): stav modulu obnovu nepřežije.
     if (os.e2e_selhani && typeof os.e2e_selhani === 'object') zapisSelhaniE2E(pole(os.e2e_selhani.kriteria), pole(os.e2e_selhani.reporty).join(' + '))
+    kolo1ZObnovy = kolo1ZeSouboru(os)
+    commitPredObnovou = S(os.commit_pokusu).trim() || S(os.commit_rezu).trim()
+    // Dosah z review přerušeného běhu: „ano“ platí dál; „ne“ jen tam, kde review tento běh nepřehrává (počítá se jako jedna odpověď).
+    if (os.bezpecnostni_dosah && typeof os.bezpecnostni_dosah === 'object' && typeof os.bezpecnostni_dosah.ano === 'boolean') zapisDosah(os.bezpecnostni_dosah.ano, os.bezpecnostni_dosah.duvod)
     if ((os.review && typeof os.review === 'object' && Object.keys(os.review).length) || (os.thermo && typeof os.thermo === 'object' && Object.keys(os.thermo).length) || pole(os.casti).length || pole(os.prostredi).length) revizeZObnovy = { review: os.review, thermo: os.thermo && Object.keys(os.thermo).length ? os.thermo : null, casti: os.casti, prostredi: os.prostredi }
     const nasazenoHead = os.head_shodny === true && os.nasazeni_dolozeno === true
     // Doklad pro přeskočení fází před deployem: bez_cache nasazený commit řezu (jako 1.9.0), obnova podle stavu zelená brána nad dnešním
@@ -1700,9 +1868,12 @@ const seznamy = (follow, odch, pasti, zapsano) => ({ follow_ups: zapsano ? [] : 
   follow_ups_pocet: follow.length, odchylky_pocet: odch.length, pasti_pocet: pasti.length, seznamy_zapsane: zapsano })
 // Všechna nasazení bloku a commit řezu z prvního úspěšného nasazení (u řezu s opravou po E2E je poslední commit jen oprava).
 // Do návratu (kratka) jde health zkrácený: celé health každého nasazení dělalo návrat selhání nad limit runtime (review 1.6.0 N3).
-const historie = kratka => ({ nasazeni: nasazeniHist.map(x => ({ ...x, ...(kratka ? { health: S(x.health).slice(0, 200) } : {}) })), commit_hlavni: (nasazeniHist.find(x => (x.stav === 'success' || x.stav === 'commit-only') && x.commit) || {}).commit || '' })
+const historie = kratka => ({ nasazeni: nasazeniHist.map(x => ({ ...x, ...(kratka ? { health: S(x.health).slice(0, 200), ...(x.prikazy ? { prikazy: x.prikazy.map(p => ({ ...p, prikaz: p.prikaz.slice(0, 160) })) } : {}) } : {}) })), commit_hlavni: (nasazeniHist.find(x => (x.stav === 'success' || x.stav === 'commit-only') && x.commit) || {}).commit || '' })
 // Dveře a dosah z posledního nasazení, které je vrátilo (§ 2.9): do souboru výsledku i selhaného a zastaveného bloku.
 const dvereDosah = () => { const x = [...nasazeniHist].reverse().find(y => y.dvere) || {}; return { dvere: x.dvere || '', dosah: x.dosah || '' } }
+// Zkouška kritických cest z posledního nasazení, které ji vrátilo (spec A5): do každého návratu i souboru výsledku; bez ní pole chybí
+// (blok nenasazoval, nebo deploy výsledek zkoušky nevrátil).
+const kritickeNavrat = () => { const x = [...nasazeniHist].reverse().find(y => y.kriticke_cesty); return x ? { kriticke_cesty: x.kriticke_cesty } : {} }
 // Návrat pod 6 000 znaků (1.6.0): runtime notifikace useká výsledek kolem 8,1 k a konec návratu by se ztratil (review 1.6.0 N3:
 // selhání po třech pokusech mělo 13,4 k a fix(security) hashe stály až na konci). Podstatná pole jdou na začátek návratu; když se
 // seznamy přesto nevejdou (uzavření je nezapsalo), zkrátí se položky a ubírá se od konce méně důležitých seznamů. Ubrané položky
@@ -1716,7 +1887,7 @@ const doLimitu = r => {
   if (delka() <= LIMIT_NAVRATU) return r
   const SEZ = ['reports', 'nasazeni', 'prenesene_sekce', 'odmitnute', 'pasti_opravene', 'odchylky', 'spory', 'follow_ups', 'prostredi', 'oblasti', 'rozhodnuti', 'k_domereni']
   const POSLEDNI = ['rozhodnuti', 'k_domereni']
-  const kratce = x => typeof x === 'string' ? (x.length > 240 ? `${x.slice(0, 239)}…` : x) : x && typeof x === 'object' ? { ...x, ...('health' in x ? { health: S(x.health).slice(0, 120) } : {}), ...(Array.isArray(x.kroky_po_nasazeni) ? { kroky_po_nasazeni: x.kroky_po_nasazeni.length } : {}) } : x
+  const kratce = x => typeof x === 'string' ? (x.length > 240 ? `${x.slice(0, 239)}…` : x) : x && typeof x === 'object' ? { ...x, ...('health' in x ? { health: S(x.health).slice(0, 120) } : {}), ...(Array.isArray(x.kroky_po_nasazeni) ? { kroky_po_nasazeni: x.kroky_po_nasazeni.length } : {}), ...(Array.isArray(x.prikazy) ? { prikazy: x.prikazy.length } : {}) } : x
   const cele = Object.fromEntries(SEZ.filter(k => Array.isArray(r[k])).map(k => [k, [...r[k]]]))
   const text = x => typeof x === 'string' ? x : JSON.stringify(x)
   // Položky do logu po řádcích do ~5 500 znaků, aby dlouhý seznam nezůstal useknutý.
@@ -1784,6 +1955,9 @@ async function pokus(n, predchozi, diag) {
     log(`${co}: prostředí (${S(r.dukaz).trim().slice(0, 120)}); pokus se nepočítá, jde majiteli jako otázka`)
     return true
   }
+  // Místa změněná opravným cyklem po E2E (oprava, oprava po jejím review, oprava brány): při zastavení na jejím nasazení jdou do souboru
+  // zastavení jako oprava_po_e2e (spec E14). Mimo ten cyklus null, sběr se nevede.
+  let mistaOpravyE2E = null
   const sber = (r, sec = {}, stare = false) => {
     if (!r) return
     followUps.push(...(r.follow_ups || [])); odchylky.push(...(r.odchylky_od_prd || [])); spory.push(...(r.spory || [])); pasti.push(...(r.pasti_opravene || []))
@@ -1795,6 +1969,7 @@ async function pokus(n, predchozi, diag) {
       pridejSec({ soubory: sec.soubory || cestyZ(r.zmenena_mista), popis: `${sec.zdroj || 'bezpečnostní oprava'}: ${trimList(r.zmenena_mista).join('; ').slice(0, 400) || 'viz report'}` })
     }
     odmitnute.push(...pole(r.odmitnuto).filter(Boolean).map(o => `${S(o.id)}: ${S(o.duvod)}`)); jinak.push(...trimList(r.jinak_nez_nalez))
+    if (mistaOpravyE2E) mistaOpravyE2E.push(...trimList(r.zmenena_mista))
     if (r.rozsireny_zasah && S(r.rozsireny_popis).trim()) rozsirene.push(S(r.rozsireny_popis).trim())
   }
   const sberImpl = (r, stare = false) => { if (!r) return; sber(r, {}, stare); if (r.souhrn_path && !reports.includes(r.souhrn_path)) reports.push(r.souhrn_path) }
@@ -1822,18 +1997,36 @@ async function pokus(n, predchozi, diag) {
     // řezu 2 opravy necommitnul a E2E by měřilo strom bez nich).
     const zmenyOprav = n >= 2 || k > 1 ? [...zmenyBloku] : []
     const volby = { ...x, security: securityOpravy.slice(secOdeslano), provedene: [...new Set(provedeneKroky.values())], doklad: dokladCesta, dokladCommit, zmenyOprav }
+    // Příznak nasazeniBezVysledku (spec E4) a položku historie mění jen volání, které se opravdu spustilo. Deploy, který se nespustil
+    // (agenti neběží už před ním, třeba po limitu u obnova-stav, nebo spuštění selhalo výjimkou), nic nasadit nemohl: příznak ani
+    // historii nemění. Spuštěné volání bez výsledku nasadit mohlo; platí to i pro opakování po odkladu bez doloženého zásahu.
+    const stitek = `deploy:řez ${NN}${pz()}:${k}`
+    const nasazuje = !x.jenCommit && !x.predDokladem && deployMode !== 'commit-only' && runtimeDopad
+    let spusteno = pocetSpusteni(stitek)
     let d = await deploy(k, pozn, volby)
+    const nespusten = !d && pocetSpusteni(stitek) === spusteno
+    if (nasazuje && !nespusten) nasazeniBezVysledku = !d
     // Odklad bez doloženého zásahu (spec E3): jedno opakování s větou v zadání; když ani to nevrátí výsledek, platí první odklad.
     const bezZasahu = x.jenCommit ? [] : odkladBezZasahu(d)
+    let opakovaniBezVysledku = false
     if (bezZasahu.length) {
       const ktere = bezZasahu.map(p => S(p.popis).trim()).join(' | ').slice(0, 300)
       log(`deploy běh ${k}: odklad bez doloženého zásahu (${ktere}); podmínky platí jen při zásahu, deploy běží jednou znovu`)
-      d = await deploy(k, pozn, { ...volby, bezZasahu: ktere }) || d
+      spusteno = pocetSpusteni(stitek)
+      const znovu = await deploy(k, pozn, { ...volby, bezZasahu: ktere })
+      opakovaniBezVysledku = !znovu && pocetSpusteni(stitek) > spusteno
+      if (nasazuje && (znovu || opakovaniBezVysledku)) nasazeniBezVysledku = !znovu
+      if (opakovaniBezVysledku) log(`deploy běh ${k}: opakování po odkladu bez zásahu nevrátilo výsledek; platí první odklad, ale nasadit mohlo`)
+      d = znovu || d
     }
     // Commit řezu před dokladem (spec J1) má v historii vlastní stav: nasazený není a do commit_hlavni nesmí, dokud ho nenasadí běh 1.
-    nasazeniHist.push({ pokus: n, k, pozn: S(pozn), stav: !d ? 'bez výsledku' : x.predDokladem && d.stav !== 'failed' ? 'commit-pred-dokladem' : S(d.stav), commit: d ? S(d.commit).trim() : '', health: d ? S(d.health) : '',
+    // Nasazení se selhanou zkouškou kritických cest vede historie jako failed, i když agent vrátil success (spec A5): provoz se nepřepnul
+    // a commit_hlavni ho nesmí vzít za nasazený.
+    if (!nespusten) nasazeniHist.push({ pokus: n, k, pozn: S(pozn), stav: !d ? 'bez výsledku' : x.predDokladem && d.stav !== 'failed' ? 'commit-pred-dokladem' : kritickeSelhaly(d) ? 'failed' : S(d.stav), commit: d ? S(d.commit).trim() : '', health: d ? S(d.health) : '',
       ...(d && S(d.dvere).trim() && !x.predDokladem ? { dvere: S(d.dvere).trim(), dosah: S(d.dosah).trim().slice(0, 40) } : {}),
+      ...(prikazyZ(d).length ? { prikazy: prikazyZ(d) } : {}), ...(kritickeZ(d) ? { kriticke_cesty: kritickeZ(d) } : {}),
       kroky_po_nasazeni: d ? pole(d.kroky_po_nasazeni).filter(Boolean).map(kr => ({ ...(idKroku(kr) != null ? { id: idKroku(kr) } : {}), krok: S(kr.krok), stav: S(kr.stav), duvod: S(kr.duvod) })) : [] })
+    if (opakovaniBezVysledku) nasazeniHist.push({ pokus: n, k, pozn: 'opakování po odkladu bez zásahu', stav: 'bez výsledku', commit: '', health: '', kroky_po_nasazeni: [] })
     // Hashe fix(security) bere blok z každého návratu, i z neúspěšného: deploy, který commitnul a pak padl (infra), je vytvořil
     // (revize 1.4.0: po zastavení se ztratily a obnova poslala tytéž opravy ke commitu znovu). Opravy s commitem jsou odeslané.
     if (d) securityCommity.push(...trimList(d.security_commity))
@@ -1846,6 +2039,8 @@ async function pokus(n, predchozi, diag) {
     }
     const chyba = chybaNasazeni(d, k)
     if (!chyba || (d && (trimList(d.security_commity).length || radkem))) secOdeslano = posilam
+    // Projekt se seznamem kritických cest, jehož nasazení zkoušku nedoložilo: stav projekt-nema nic nemění, log to jen řekne.
+    if (kritickeSeznam && d && d.stav === 'success' && !x.jenCommit && !x.predDokladem && (kritickeZ(d) || { stav: 'projekt-nema' }).stav === 'projekt-nema') log(`deploy běh ${k}: projekt má seznam kritických cest (${kritickeSeznam}), nasazení jejich zkoušku nedoložilo${kritickeZ(d) && kritickeZ(d).detail ? ` (${kritickeZ(d).detail})` : ''}`)
     // Provedené kroky z každého nasazení, i z toho, které padlo na jiném kroku (řez 2 v běhu web-rijen je opakoval).
     if (d) zapisProvedene(d)
     if (!chyba && !x.predDokladem) {
@@ -1879,7 +2074,7 @@ async function pokus(n, predchozi, diag) {
     const nalezuVse = nalezu + soucet(drive, 'nalezu'), blokujicichVse = blokujicich + soucet(drive, 'blokujicich'), fixAgentuVse = fixAgentu + soucet(drive, 'fixAgentu')
     const thermoOprava = !thsVse.length ? 'bez výsledku' : thNalezuVse === 0 ? 'nic' : (thermoFix || drive.some(r => r.thermoFix) ? 'samostatně' : 've vlně review')
     return { drive, thsVse, thNalezuVse, thBlokeruVse, kolaVse, nalezuVse, blokujicichVse, fixAgentuVse, thermoOprava,
-      review: { kola: kolaVse, nalezu: nalezuVse, blokujicich: blokujicichVse, fix_agentu: fixAgentuVse }, thermo: thsVse.length ? { nalezu: thNalezuVse, blokeru: thBlokeruVse, oprava: thermoOprava, reporty: thsVse.filter(t => t.nalezu > 0).map(t => t.report_path).filter(Boolean) } : null }
+      review: reviewPocty(kolaVse, nalezuVse, blokujicichVse, fixAgentuVse), thermo: thsVse.length ? { nalezu: thNalezuVse, blokeru: thBlokeruVse, oprava: thermoOprava, reporty: thsVse.filter(t => t.nalezu > 0).map(t => t.report_path).filter(Boolean) } : null }
   }
   // Jedno kolo review nad diffem opravy po E2E (spec F1): blokující opraví dávky balíčku, ostatní jdou do follow-ups. Vrací, zda review proběhlo.
   const revizeOpravy = async (f, co, stitek, typ, kolo, vynutit = false) => {
@@ -1913,7 +2108,7 @@ async function pokus(n, predchozi, diag) {
     return true
   }
   // Seznamy, review, thermo a části zastaveného běhu (zastavení nasazení i vadné kritérium) zapíše levné uzavření do souboru zastaveného běhu.
-  const zapisZastaveni = async (faze, detail) => {
+  const zapisZastaveni = async (faze, detail, kolo1 = {}) => {
     const sezn = { follow_ups: osudy([...driveSeznamy.follow, ...zeStropu.follow, ...followUps]), odchylky: trimList([...driveSeznamy.odch, ...zeStropu.odch, ...odchylky]), pasti: trimList([...driveSeznamy.pasti, ...zeStropu.pasti, ...pasti]) }
     // Review, thermo a části jdou do návratu i souboru (spec B5): obnova je převezme, řez jinak vypadá jako bez review.
     const rv = souhrnRevize()
@@ -1921,9 +2116,9 @@ async function pokus(n, predchozi, diag) {
     let zapsano = ''
     // FAIL a prostředí z E2E přerušeného běhu (review N3 dávky 2b) jdou do souboru taky: obnova je přes obnova-stav vrátí a krok pastí
     // v uzavření je zná, i když E2E po obnově projde.
-    if (sezn.follow_ups.length || sezn.odchylky.length || sezn.pasti.length || bezReview.length || maRevizi || e2eSelhani.kriteria.length) {
+    if (sezn.follow_ups.length || sezn.odchylky.length || sezn.pasti.length || bezReview.length || maRevizi || e2eSelhani.kriteria.length || kolo1.e2e_kolo1) {
       await vstup('Uzavření', 'uzavreni')
-      const cz = await closeZastaveno({ faze, detail, ...sezn, odmitnute: [...rv.drive.flatMap(r => r.odmitnute || []), ...odmitnute], review: rv.review, thermo: rv.thermo })
+      const cz = await closeZastaveno({ faze, detail, ...sezn, odmitnute: [...rv.drive.flatMap(r => r.odmitnute || []), ...odmitnute], review: rv.review, thermo: rv.thermo, ...kolo1 })
       zapsano = cz && cz.ok ? S(cz.vysledek_soubor).trim() || `${cwd}/${zastavenoPath}` : ''
       log(zapsano ? `zastavení: seznamy přerušeného běhu zapsané (${sezn.follow_ups.length} follow-upů, ${sezn.odchylky.length} odchylek, ${sezn.pasti.length} pastí) do ${zapsano}` : `zastavení: seznamy přerušeného běhu se nepodařilo zapsat, návrat je nese celé (${sezn.follow_ups.length} follow-upů, ${sezn.odchylky.length} odchylek, ${sezn.pasti.length} pastí)`)
     }
@@ -1939,7 +2134,8 @@ async function pokus(n, predchozi, diag) {
   // Commit řezu a fix(security), které deploy stihl před pádem, jdou do návratu: obnova je jinak commitne podruhé (revize 1.4.0).
   // Odklad (1.7.0) zastaví stejně jako infra, jen s fází deploy-odklad a časem nejdriv; pokus se nepočítá ani u něj.
   // Seznamy přerušeného běhu zapíše levné uzavření do docs/.vysledek-stavba-NN-zastaveno.json (§ 1.5 spec 1.7.0).
-  const zastav = async d => {
+  // Zastavení při nasazení opravy po E2E (spec E14) nese kolo1 = { e2e_kolo1, oprava_po_e2e } pro soubor zastavení.
+  const zastav = async (d, kolo1 = {}) => {
     const odklad = odlozeno(d)
     // Výpadek platformy (1.10.0) nečeká na člověka: orchestrátor obnovu zkusí sám po ~30 min (běh zaklad-dat čekal na pauze nasazení
     // Railway 5 h na odpověď majitele).
@@ -1947,7 +2143,7 @@ async function pokus(n, predchozi, diag) {
     const faze = odklad ? 'deploy-odklad' : vypadek ? 'deploy-vypadek' : 'deploy-infra'
     const detail = (odkladBezCasu(d) ? `odklad bez platného nejdriv (${S(d.nejdriv).trim() || 'prázdné'}): ${S(d.duvod) || 'bez důvodu'}` : S(d.duvod)).slice(0, 1500)
     if (odkladBezCasu(d)) log(`deploy vrátil odklad bez platného nejdriv („${S(d.nejdriv).trim()}“): blok zastaví jako infra selhání, obnovu nemá na kdy naplánovat`)
-    const { sezn, rv, zapsano, mame } = await zapisZastaveni(faze, detail)
+    const { sezn, rv, zapsano, mame } = await zapisZastaveni(faze, detail, kolo1)
     return { vysledek: 'zastaveno', faze, ...(odklad ? { nejdriv: S(d.nejdriv).trim() } : { infra: true, ...(vypadek ? { infra_trida: 'platforma' } : {}) }), detail, pokusy: n, commit: S(d.commit).trim(), security_commity: trimList(securityCommity), ...(securityRadkem.length ? { security_radkem: [...securityRadkem] } : {}), bez_review: bezReview.slice(0, 8), review: rv.review, thermo: rv.thermo, ...seznamy(sezn.follow_ups, sezn.odchylky, sezn.pasti, !!zapsano || !mame), ...(zapsano ? { zastaveno_soubor: zapsano } : {}), spory, reports, rozhodnuti: [], ...historie(true) }
   }
   // Vadné kritérium z implementace nebo z diagnózy (spec G2 a G3): blok se zastaví před integrací, review a bránou, pokus se nepočítá a strom
@@ -1962,7 +2158,7 @@ async function pokus(n, predchozi, diag) {
   if (obnovaHned && n === obnovaPokus) await zjistiObnovaStav()
   let refresh = null
   // Obnova podle stavu s doloženou bránou nepřeměřuje PRD: kód je hotový a brána ho změřila (refresh by jen zbytečně zapracovával PRD).
-  if (bezRefreshe && hypBlokujici.length && n === 1) log(`refresh PRD se u mini-řezu nekoná (strom se od bloku PRD nezměnil): ${hypBlokujici.length} blokujících nálezů jde implementaci jako hypotézy`)
+  if (bezRefreshe && hypBlokujici.length && n === 1) log(`refresh PRD se u lehkého PRD nekoná (mini-řez nebo řez lehké cesty běhu; strom se od bloku PRD nezměnil): ${hypBlokujici.length} blokujících nálezů jde implementaci jako hypotézy`)
   if (n === 1 && (prdStale.length || (hypBlokujici.length && !bezRefreshe)) && !(obnovaPodleStavu && obnovaStavOk && n === obnovaPokus)) {
     await vstup('Refresh PRD', 'refresh')
     refresh = await refreshCheck()
@@ -2219,16 +2415,38 @@ async function pokus(n, predchozi, diag) {
   // Pokus 2+ po selhání v deployi nebo E2E: deploy dostane příčinu a diagnózu (v řezu 1 běhu bez-dluhu dostal deploy v každém
   // pokusu stejné zadání a zopakoval tutéž chybu).
   const predDeploy = predchozi && ['deploy', 'e2e'].includes(predchozi.faze) ? predchozi : null
-  let d = zNasazeni ? nasazeniZObnovy() : zPredchoziho ? { stav: 'success', commit: zPredchoziho.commit, kroky_po_nasazeni: [], health: zPredchoziho.health, report_path: nasazeniPath } : await nasad(1, dorovnani ? 'dorovnání kroků po nasazení' : '', { predchozi: predDeploy, diag, dorovnani, ...(commitPredDokladem ? { commitRezu: commitPredDokladem } : {}) })
-  if (zastavit(d)) return zastav(d)
+  // Obnova od deploye s verdikty kola 1 ze souboru zastavení (spec E14): přerušený pokus stál na nasazení opravy po E2E, takže první
+  // nasazení po obnově je to druhé (běh 2, „oprava po E2E“) a po něm se měří rovnou kolo 2. Jen v přerušeném pokusu, který fáze před
+  // deployem nepřehrává živě (malý řez z cache, řez s částmi nad doloženým stavem); další zastavení nese verdikty do souboru znovu.
+  const prevzate = kolo1ZObnovy && n === obnovaPokus && !zNasazeni && !zPredchoziho && !dorovnani && (!obnovaPodleStavu || preskoc) ? kolo1ZObnovy : null
+  if (kolo1ZObnovy && n === obnovaPokus && !prevzate) log(`pokus ${n}: verdikty kola 1 E2E ze souboru zastavení se nepoužijí (pokus běží celý nebo jen dorovnává nasazení); E2E změří všechna kritéria`)
+  if (prevzate) { for (const f of prevzate.soubory) zmenyBloku.add(f); if (prevzate.rozsireny) rozsirene.push(prevzate.rozsireny) }
+  // Malý řez obnovený od deploye přes cache (spec E4): review před deployem se vrátilo z cache, ale co přerušený běh zrevidoval a opravil
+  // za deployem (oprava po E2E), se nepřehrává. Počty proto bere ze souboru zastavení: jsou to součty celého přerušeného běhu, tedy
+  // nejméně tolik, kolik dalo přehrání. Bez nich a s převzatým kolem 1 (oprava po E2E jistě proběhla) je review nepřenesené.
+  if (obnova && !obnovaHned && n === obnovaPokus && obnovaOdPuvodni === DEPLOY_I && !zNasazeni && !zPredchoziho) {
+    const r = revizeZObnovy && revizeZObnovy.review
+    if (r && Object.keys(r).length && !S(r.z_preruseneho_behu).trim()) {
+      kola = Math.max(kola, Number(r.kola) || 0); nalezu = Math.max(nalezu, Number(r.nalezu) || 0); blokujicich = Math.max(blokujicich, Number(r.blokujicich) || 0); fixAgentu = Math.max(fixAgentu, Number(r.fix_agentu) || 0)
+      log(`pokus ${n}: počty review převzaty ze souboru zastavení (${kola} kol, ${nalezu} nálezů, ${fixAgentu} fix agentů)`)
+    } else if (prevzate) revizeNeprenesena = true
+  }
+  const behNasazeni = prevzate ? 2 : 1
+  let d = zNasazeni ? nasazeniZObnovy() : zPredchoziho ? { stav: 'success', commit: zPredchoziho.commit, kroky_po_nasazeni: [], health: zPredchoziho.health, report_path: nasazeniPath } : prevzate ? await nasad(2, 'oprava po E2E') : await nasad(1, dorovnani ? 'dorovnání kroků po nasazení' : '', { predchozi: predDeploy, diag, dorovnani, ...(commitPredDokladem ? { commitRezu: commitPredDokladem } : {}) })
+  // Oprava po E2E, kterou review před zastavením neprošlo (spec E14): commit, kterým ji toto nasazení commitlo, jde do bez_review hned
+  // po commitu, ještě před případným dalším zastavením, stejně jako v běhu bez přerušení. Commit shodný s posledním commitem řezu před
+  // obnovou znamená, že oprava commitnutá není.
+  if (prevzate && prevzate.bezReview && d && S(d.commit).trim() && S(d.commit).trim() !== commitPredObnovou) pridejBezReview(d.commit, `oprava po E2E (pokus ${n}) bez review: ${prevzate.mista.slice(0, 4).join('; ') || 'viz journal'}`)
+  if (zastavit(d)) return zastav(d, prevzate ? prevzate.soubor : {})
   // Selhání jen na kroku po nasazení (deploy commitnul a nasadil): malý řez v dalším pokusu jen dorovná deploy. Deploy uspěl
   // (success), nebo vrátil failed bez infra, ale commitnul a nese vadné kroky (podle deploy.md hlásí success; starší výklad
   // „nasazení selhalo“ vracel failed a dorovnání by se nespustilo).
-  const jenKrok = x => !!x && (x.stav === 'success' || (x.stav === 'failed' && !x.infra && !!S(x.commit).trim() && chybneKroky(x).length > 0))
-  if (chybaNasazeni(d, 1)) return fail('deploy', chybaNasazeni(d, 1), jenKrok(d) ? { krokSelhal: true } : {})
+  // Selhaná zkouška kritických cest dorovnáním deploye nad stejným stromem neprojde: další pokus jde celý (spec A5).
+  const jenKrok = x => !!x && !kritickeSelhaly(x) && (x.stav === 'success' || (x.stav === 'failed' && !x.infra && !!S(x.commit).trim() && chybneKroky(x).length > 0))
+  if (chybaNasazeni(d, behNasazeni)) return fail('deploy', chybaNasazeni(d, behNasazeni), jenKrok(d) ? { krokSelhal: true } : {})
   // Commit, který běží v prostředí: E2E ho ověřuje jako nasazenou revizi (commit opravy bez nasazení ho nemění).
   let nasazeny = S(d.commit).trim()
-  log(`deploy: ${d.stav}, commit ${d.commit}${krokyPo.length ? `, ${krokyPo.length} kroků po nasazení` : ''}${securityCommity.length ? `, ${securityCommity.length} bezpečnostních commitů` : ''}`)
+  log(`deploy: ${d.stav}, commit ${d.commit}${kritickeZ(d) ? `, kritické cesty ${kritickeZ(d).stav}` : ''}${krokyPo.length ? `, ${krokyPo.length} kroků po nasazení` : ''}${securityCommity.length ? `, ${securityCommity.length} bezpečnostních commitů` : ''}`)
 
   // ---- E2E ----
   // Čisté E2E přerušeného běhu (pass nebo pass-castecne, bez FAIL a vadných kritérií) při skoku rovnou na uzavření: počty z jeho reportu.
@@ -2291,9 +2509,10 @@ async function pokus(n, predchozi, diag) {
   const prenos = n > 1 && !dorovnani ? skupinyKPrenosu(oblastiTed) : new Set()
   if (prenos.size) log(`E2E: ${prenos.size} ${prenos.size === 1 ? 'skupina sekcí se přenáší' : 'skupiny sekcí se přenášejí'} z posledního zeleného kola (oblasti mimo opravu): ${[...prenos].flatMap(i => e2eSkupiny[i]).join(' | ')}`)
   const e2eOpts = () => ({ commit: nasazeny, nasazeni: nasazeniReport, brana: branaReport, meridla, zmeny: zmenyPokusu(), prenos })
-  let e = skok === 'uzavreni' ? e2eZObnovy() : await e2e(1, e2eOpts())
+  let e = skok === 'uzavreni' ? e2eZObnovy() : prevzate ? prevzate.e1() : await e2e(1, e2eOpts())
   // Tvar položky čte sběr várek čitelnosti v kolečku (follow-ups.py --text 'čitelnost:'): text za značkami musí začínat „čitelnost:“.
   const citelnostDoFollow = () => { for (const t of citelnostText(e.citelnost)) followUps.push(`[řez ${NN} · E2E] [oprava] čitelnost: ${t}`) }
+  const kosmetikaDoFollow = () => followUps.push(...(e.kosmeticke || []).map(k => `[řez ${NN} · E2E] [oprava] E2E kosmetika: ${k}`))
   // I pokus, který selže za E2E, zapíše položky čitelnosti do follow-ups, jinak by zůstaly jen v reportu.
   const failE2E = detail => { citelnostDoFollow(); return fail('e2e', detail) }
   if (e2eNic(e, 1)) return fail('e2e', e2eNic(e, 1))
@@ -2303,7 +2522,7 @@ async function pokus(n, predchozi, diag) {
     log(`E2E 1: vada nasazení (${vadaNasazeni(e).slice(0, 160)}); dorovnání nasazení a jedno přeměření`)
     const dp = await nasad(2, 'dorovnání prostředí po E2E', { prostredi: vadaNasazeni(e) })
     if (zastavit(dp)) return zastav(dp)
-    if (chybaNasazeni(dp, 2)) return fail('deploy', chybaNasazeni(dp, 2))
+    if (chybaNasazeni(dp, 2)) return fail('deploy', chybaNasazeni(dp, 2), jenKrok(dp) ? { krokSelhal: true } : {})
     d = dp; nasazeny = S(dp.commit).trim()
     e = await e2e(1, e2eOpts())
     if (e2eNic(e, 1)) return fail('e2e', `${e2eNic(e, 1)} po dorovnání prostředí`)
@@ -2311,11 +2530,15 @@ async function pokus(n, predchozi, diag) {
   }
   normE2E(e, skok === 'uzavreni' ? 'E2E přerušeného běhu' : 'E2E 1'); reports.push(e.report_path)
   const preneseneSekce = trimList(e.prenesene_sekce)
-  log(`E2E 1: ${e.vysledek} (${e.pass}/${e.celkem}, částečně ${e.castecne}, fail ${e.fail}${e.vadna_kriteria.length ? `, vadná kritéria ${e.vadna_kriteria.length}` : ''}${e.prostredi.length ? `, prostředí ${e.prostredi.length}` : ''}${e.citelnost.length ? `, čitelnost ${e.citelnost.length}` : ''}${e.k_domereni.length ? `, k doměření ${e.k_domereni.length}` : ''}${e2eSkupiny.length >= 2 ? `, ${e2eSkupiny.length} verifikátoři` : ''}${preneseneSekce.length ? `, přeneseno sekcí ${preneseneSekce.length}` : ''})`)
+  log(`E2E 1${prevzate ? ' (verdikty z běhu před zastavením, neměřilo se znovu)' : ''}: ${e.vysledek} (${e.pass}/${e.celkem}, částečně ${e.castecne}, fail ${e.fail}${e.vadna_kriteria.length ? `, vadná kritéria ${e.vadna_kriteria.length}` : ''}${e.prostredi.length ? `, prostředí ${e.prostredi.length}` : ''}${e.citelnost.length ? `, čitelnost ${e.citelnost.length}` : ''}${e.k_domereni.length ? `, k doměření ${e.k_domereni.length}` : ''}${e2eSkupiny.length >= 2 ? `, ${e2eSkupiny.length} verifikátoři` : ''}${preneseneSekce.length ? `, přeneseno sekcí ${preneseneSekce.length}` : ''})`)
   if (e.vysledek === 'fail') zapisSelhaniE2E(trimList(e.fail_kriteria).length ? e.fail_kriteria : [`${e.fail} FAIL bez jmen`], e.report_path)
   if (e.vysledek === 'fail' && n === MAX_POKUSU && mimoRezVse(e)) e = uzavritMimoRez(e)
   if (e.vysledek === 'fail') {
-    const fe = await fixE2E(e, 1); sber(fe, { zdroj: 'oprava po E2E' }); fixAgentu += fe ? 1 : 0
+    // Po obnově s převzatým kolem 1 (spec E14) opravu udělal běh před zastavením a neslo ji nasazení výše: oprava, její review, brána
+    // ani další nasazení se neopakují (fe je null, zásah „nic“) a jde se rovnou na kolo 2.
+    mistaOpravyE2E = []
+    const rozsirenePred = rozsirene.length
+    const fe = prevzate ? null : await fixE2E(e, 1); sber(fe, { zdroj: 'oprava po E2E' }); fixAgentu += fe ? 1 : 0
     // Nový krok nad platformou z opravy (§ 2.4): s oporou v Povolení jde do nasazení jako další krok (vynutí nasazení); bez opory se
     // oprava nenasadí (jen commit), kritérium jde majiteli jako otázka a kolo 2 ho nepřeměřuje.
     const nove = pole(fe && fe.novy_krok_po_nasazeni).filter(x => x && S(x.krok).trim()).map(x => ({ krok: S(x.krok).trim().slice(0, 300), duvod: S(x.duvod).trim().slice(0, 300), opora: S(x.opora).trim().slice(0, 300), kriterium: S(x.kriterium).trim().slice(0, 160) }))
@@ -2327,6 +2550,25 @@ async function pokus(n, predchozi, diag) {
       for (const x of bezOpory) rozhodnuti.push({ typ: 'novy_krok', kriterium: x.kriterium || vyjmuta.join(' | ').slice(0, 300), krok: x.krok, duvod: x.duvod })
     }
     if (sOporou.length) log(`oprava po E2E přidává krok po nasazení s oporou v Povolení: ${sOporou.map(x => x.krok).join(' | ').slice(0, 200)}`)
+    // Zastavení při nasazení opravy (spec E14): verdikty kola 1 a místa opravy jdou do souboru zastavení, obnova od deploye pak kolo 1
+    // neměří znovu. Bez jmenovaných FAIL (nejde říct, co přeměřit), u řezu bez runtime dopadu (kolo 2 měří vždy všechno) a s novým krokem
+    // po nasazení z opravy (krok a otázku pro majitele zná jen oprava, obnova ji má zopakovat) se nezapisují a obnova měří všechno.
+    const kolo1ProSoubor = () => {
+      const proc = !runtimeDopad ? 'řez bez runtime dopadu' : !failKola1.length || (Number(e.fail_bez_jmen) || 0) > 0 ? 'FAIL bez jmen' : nove.length ? 'oprava žádá nový krok po nasazení' : ''
+      if (proc) { log(`zastavení při nasazení opravy po E2E: verdikty kola 1 se do souboru zastavení nezapisují (${proc}); obnova změří všechna kritéria`); return {} }
+      // Čitelnost a kosmetika kola 1 jdou do follow-ups zastavení hned: kolo 2 po obnově je neměří a v paměti pokusu by nepřežily.
+      citelnostDoFollow(); kosmetikaDoFollow()
+      const neprazdne = x => Object.fromEntries(Object.entries(x).filter(([, h]) => Array.isArray(h) ? h.length : h))
+      log(`zastavení při nasazení opravy po E2E: verdikty kola 1 (${e.celkem} kritérií, ${failKola1.length} FAIL) a místa opravy jdou do souboru zastavení; obnova od deploye změří jen kolo 2`)
+      return {
+        e2e_kolo1: { pokus: n, celkem: e.celkem, report_path: S(e.report_path), pass_kriteria: pole(e.pass_kriteria), fail_kriteria: failKola1,
+          ...neprazdne({ castecna_kriteria: pole(e.castecna_kriteria), vadna_kriteria: pole(e.vadna_kriteria), prostredi: pole(e.prostredi), k_domereni: pole(e.k_domereni), bez_verdiktu: trimList(e.bez_verdiktu),
+            pass_bez_jmen: Number(e.pass_bez_jmen) || 0, zavazne_mimo_ak: trimList(e.zavazne_mimo_ak), zelene_sekce: trimList(e.zelene_sekce), prenesene_sekce: trimList(e.prenesene_sekce) }) },
+        // bez_review: oprava kódu, jejíž review nevrátilo výsledek nebo nechalo blokující nález. Commit, kterým ji nasazení po obnově
+        // commitne, pak patří do bez_review stejně jako v běhu bez přerušení (kolečko ho dostane k review).
+        oprava_po_e2e: neprazdne({ zmenena_mista: trimList(mistaOpravyE2E).slice(0, 60), rozsireny_popis: rozsirene.slice(rozsirenePred).join(' | ').slice(0, 600), bez_review: (zasah === 'kod' || zasah === 'mimo') && !e2eZrevidovano }),
+      }
+    }
     // Oprava po E2E, která změnila kód, projde bránou jako bezpečnostní oprava (běh web-rijen: řezy 4 a 10 šly do nasazení bez
     // brány). Kód mimo apps a packages (měřicí nástroj, skript) bránou a jen commitem bez nasazení, jen docs commitem, bez změny nic.
     const zasah = zasahOpravy(fe)
@@ -2353,13 +2595,16 @@ async function pokus(n, predchozi, diag) {
       const d2 = await nasad(2, nasadit === 'kod' ? 'oprava po E2E' : 'oprava po E2E bez nasazení', nasadit === 'kod' ? { noveKroky: sOporou } : { jenCommit: true })
       // Commit opravy bez review hned po commitu, ještě před případným zastavením; commit shodný s předchozím znamená, že oprava commitnutá není.
       if ((zasah === 'kod' || zasah === 'mimo') && !e2eZrevidovano && d2 && S(d2.commit).trim() && S(d2.commit).trim() !== predOpravou) pridejBezReview(d2.commit, `oprava po E2E (pokus ${n}) bez review: ${trimList(fe && fe.zmenena_mista).slice(0, 4).join('; ') || 'viz journal'}`)
-      if (zastavit(d2)) return zastav(d2)
+      if (zastavit(d2)) return zastav(d2, kolo1ProSoubor())
       // Vady čitelnosti z kola 1 jdou do follow-ups i při selhaném nasazení opravy (review N2): jinak v posledním pokusu zůstaly jen v reportu.
-      if (chybaNasazeni(d2, 2)) { citelnostDoFollow(); return fail('deploy', chybaNasazeni(d2, 2)) }
+      // Selhaný krok po nasazení opravy (commit i nasazení proběhly) je totéž selhání jako u prvního nasazení pokusu: návrat nese
+      // krok_selhal a další pokus jen dorovná deploy (strom se od nasazení nezměnil).
+      if (chybaNasazeni(d2, 2)) { citelnostDoFollow(); return fail('deploy', chybaNasazeni(d2, 2), jenKrok(d2) ? { krokSelhal: true } : {}) }
       // Commit opravy mimo kód aplikace řez nenasazuje: stav a health zůstávají z posledního nasazení, mění se jen commit řezu.
       if (nasadit === 'kod') { d = d2; nasazeny = S(d2.commit).trim() }
       else d = { ...d, commit: S(d2.commit).trim() || d.commit }
-    } else log('E2E 1: oprava nic nezměnila, kolo 2 bez nového nasazení')
+    } else log(prevzate ? 'E2E: opravu po kole 1 udělal běh před zastavením a neslo ji nasazení po obnově; měří se rovnou kolo 2' : 'E2E 1: oprava nic nezměnila, kolo 2 bez nového nasazení')
+    mistaOpravyE2E = null
     await vstup('E2E', 'e2e')
     const e1 = e
     // Kolo 2 přeměří jen jmenovaná FAIL kritéria kola 1 (bez kritérií vyjmutých kvůli kroku mimo Povolení). Když kolo 1 hlásí víc
@@ -2372,7 +2617,7 @@ async function pokus(n, predchozi, diag) {
       log('E2E: kolo 2 se nekoná, všechna FAIL kritéria kola 1 čekají na rozhodnutí majitele (krok mimo Povolení)')
       e = normE2E({ ...e1, fail: 0, fail_bez_jmen: 0, fail_kriteria: [], bez_verdiktu: [...pole(e1.bez_verdiktu), ...failKola1] })
     } else {
-      const e2 = await e2e(2, { ...e2eOpts(), fail: vse ? null : jmenovana })
+      const e2 = await e2e(2, { ...e2eOpts(), fail: vse ? null : jmenovana, ...(prevzate ? { dotcene: prevzate.dotcene, obnovaVeta: `kolo 1 změřil běh před zastavením a jeho verdikty platí${prevzate.report ? ` (report ${prevzate.report}, nepřepisuj ho)` : ''}; nad dnešním nasazením změř jen to, co zadání jmenuje.` } : {}) })
       if (e2eNic(e2, 2)) return failE2E(`${e2eNic(e2, 2)} v kole 2`)
       if (vadaNasazeni(e2)) return failE2E(`vada nasazení v kole 2: ${vadaNasazeni(e2).slice(0, 600)}`)
       // Plné přeměření, které nezměřilo nic, není pass: kolo 1 mělo kritéria, kolo 2 je vrátilo nula (neproběhlo není spadlo).
@@ -2395,7 +2640,7 @@ async function pokus(n, predchozi, diag) {
     zapisSelhaniE2E(e.prostredi.map(x => `prostředí: ${x.kriterium} (${x.dukaz})`), e.report_path)
   }
   for (const x of prostrediStav) if (!rozhodnuti.includes(x)) rozhodnuti.push(x)
-  followUps.push(...(e.kosmeticke || []).map(k => `[řez ${NN} · E2E] [oprava] E2E kosmetika: ${k}`))
+  kosmetikaDoFollow()
   // Závažné nálezy mimo kritéria: oprava bez commitu, brána nad ní a nasazení se samostatným commitem fix(security).
   if ((e.zavazne_mimo_ak || []).length) {
     log(`E2E: ${e.zavazne_mimo_ak.length} závažných nálezů mimo kritéria, oprava, brána a samostatný commit`)
@@ -2438,7 +2683,7 @@ async function pokus(n, predchozi, diag) {
   // Řez s částmi skládá revizi pokusů, které padly až za review (revizeDrive), s tímto pokusem; malý řez reviduje každý pokus celý,
   // kromě dorovnání deploye, obnovy nad přeskočenou bránou a vadného kritéria z diagnózy, které review nepouští a berou revizi předchozích pokusů.
   const { drive, thsVse, thNalezuVse, thBlokeruVse, kolaVse, nalezuVse, blokujicichVse, fixAgentuVse, thermoOprava } = souhrnRevize()
-  const e2eText = `${e.vysledek} ${e.pass}/${e.celkem}${e.castecne ? ` (částečně ${e.castecne})` : ''}${e.vadna_kriteria.length ? ` (vadná kritéria ${e.vadna_kriteria.length})` : ''}`
+  const e2eText = `${e.vysledek} ${e.pass}/${e.celkem}${e.castecne ? ` (částečně ${e.castecne})` : ''}${e.vadna_kriteria.length ? ` (vadná kritéria ${e.vadna_kriteria.length})` : ''}${prevzate ? ' (kolo 1 z běhu před zastavením, po obnově změřeno kolo 2)' : ''}`
   const reviewText = `${kolaVse} kol, ${nalezuVse} nálezů, ${fixAgentuVse} fix agentů`
   const thermoText = thsVse.length ? `${thNalezuVse} nálezů, ${thBlokeruVse} blokujících, oprava ${thermoOprava}` : 'bez výsledku'
   const odmitnuteSeznam = trimList([...drive.flatMap(r => r.odmitnute), ...odmitnute])
@@ -2453,7 +2698,9 @@ async function pokus(n, predchozi, diag) {
   const mimoRez = rozhodnuti.filter(x => x && typeof x === 'object' && x.typ === 'mimo_rez')
   // Soubor výsledku (docs/.vysledek-stavba-NN.json) nese i rez, vysledek, pokusy, faze, dvere a dosah: závěrečná zpráva (zprava.py) z něj skládá tabulku řezů.
   // Od 1.12.0 (spec K1) nese i rozhodnuti a spory celé: návrat je nad limitem krátí a ubírá (zkraceno) a soubor je dřív neměl vůbec.
-  const plne = { vysledek: 'hotovo', pokusy: cisloPokusu(n), faze: 'uzavreni', reports: reportsVse, odmitnute: odmitnuteSeznam, meridla, nasazeni: historie().nasazeni, kroky_po_nasazeni: krokyPo, dvere, dosah, prostredi: prostrediPolozky, mimo_rez: mimoRez, prenesene_sekce: preneseneSekce, bez_review: bezReview.slice(0, 8), k_domereni: e.k_domereni, citelnost: e.citelnost, rozhodnuti, spory }
+  // Od 1.13.0 (spec A6) nese i bezpecnostni_dosah ve tvaru návratu: orchestrátor podle něj v lehkém finále rozhoduje o bezpečnostním čtení
+  // a po compactu nebo při startu rovnou finální fází návrat z notifikace nemá; dosah z review jinde na disku není.
+  const plne = { vysledek: 'hotovo', pokusy: cisloPokusu(n), faze: 'uzavreni', reports: reportsVse, odmitnute: odmitnuteSeznam, meridla, nasazeni: historie().nasazeni, kroky_po_nasazeni: krokyPo, dvere, dosah, ...kritickeNavrat(), bezpecnostni_dosah: dosahNavrat(), prostredi: prostrediPolozky, mimo_rez: mimoRez, prenesene_sekce: preneseneSekce, bez_review: bezReview.slice(0, 8), k_domereni: e.k_domereni, citelnost: e.citelnost, rozhodnuti, spory }
   const c = await close({ commit: d.commit, security: trimList(securityCommity), odchylky, pokusy: cisloPokusu(n), e2e: e2eText, review: reviewText, thermo: thermoText,
     thermo_paths: thsVse.filter(t => t.nalezu > 0).map(t => t.report_path).filter(Boolean), follow_ups: followVse, vadna: e.vadna_kriteria, prostredi: prostrediPolozky, mimoRez, prenesene: preneseneSekce, kDomereni: e.k_domereni,
     odmitnute: odmitnuteSeznam, jinak: trimList([...drive.flatMap(r => r.jinak), ...jinak]), meridla, kroky: krokyPo, predavky: predavekCelkem, e2eSelhani,
@@ -2478,9 +2725,9 @@ async function pokus(n, predchozi, diag) {
     : plne
   return {
     vysledek: 'hotovo', pokusy: cisloPokusu(n), profil, commit: commitOvereny || d.commit, commit_zapisu: commitZapisu, deploy: d.stav, health: S(d.health).slice(0, 800), doklad_pred: dokladPred ? (dokladCesta || dokladPath) : null,
-    dvere, dosah, oblasti: [...oblastiVse], prostredi: prostrediPolozky, prenesene_sekce: preneseneSekce, k_domereni: e.k_domereni,
-    e2e: { vysledek: e.vysledek, celkem: e.celkem, pass: e.pass, castecne: e.castecne, fail: e.fail, castecna_kriteria: e.castecna_kriteria || [], vadna_kriteria: e.vadna_kriteria, prostredi: e.prostredi.map(x => x.kriterium), ...(e.citelnost.length ? { citelnost: citelnostText(e.citelnost).slice(0, MAX_CITELNOST_NAVRAT).map(t => t.slice(0, 240)), citelnost_pocet: e.citelnost.length } : {}) },
-    review: { kola: kolaVse, nalezu: nalezuVse, blokujicich: blokujicichVse, fix_agentu: fixAgentuVse, security_commity: secCommity },
+    dvere, dosah, ...kritickeNavrat(), bezpecnostni_dosah: dosahNavrat(), oblasti: [...oblastiVse], prostredi: prostrediPolozky, prenesene_sekce: preneseneSekce, k_domereni: e.k_domereni,
+    e2e: { vysledek: e.vysledek, celkem: e.celkem, pass: e.pass, castecne: e.castecne, fail: e.fail, castecna_kriteria: e.castecna_kriteria || [], vadna_kriteria: e.vadna_kriteria, prostredi: e.prostredi.map(x => x.kriterium), ...(prevzate ? { kolo1_prevzato: true } : {}), ...(e.citelnost.length ? { citelnost: citelnostText(e.citelnost).slice(0, MAX_CITELNOST_NAVRAT).map(t => t.slice(0, 240)), citelnost_pocet: e.citelnost.length } : {}) },
+    review: { ...reviewPocty(kolaVse, nalezuVse, blokujicichVse, fixAgentuVse), security_commity: secCommity },
     thermo: thsVse.length ? { nalezu: thNalezuVse, blokeru: thBlokeruVse, oprava: thermoOprava, nesesouhlaseno: c ? (c.thermo_nesesouhlaseno || 0) : null } : null,
     rozhodnuti, ...seznamy(followVse, odchylky, pastiVse, Boolean(c && c.ok)), spory,
     uzavreni: c ? c.ok : false, chybejici_doklady: c ? (c.chybejici_doklady || []) : [], chybejici_commity: chybejiciCommity,
@@ -2504,7 +2751,7 @@ let pokusuBylo = MAX_POKUSU
 // podruhé, bez obnova-stav, a v pokusu 3 znovu zastavila blok na rozhodnuté vadě z diagnózy. Čas resetu blok nezná, čte ho z notifikace.
 const zastavAgenti = n => {
   log(`řez ${NN} zastaven v pokusu ${n}: agenti neběží (${agentiDole.slice(0, 200)}); pokus se nepočítá, diagnóza ani uzavření neběží, blok čeká na obnovu přes resumeFromRunId se stejnými args${obnovaIn ? ' včetně obnova' : ''}`)
-  return doLimitu({ ok: true, rez: NN, vysledek: 'zastaveno', faze: 'agenti', infra: true, infra_trida: 'ucet', detail: `agenti neběží: ${agentiDole}`.slice(0, 600), pokusy: n, ...(obnovaIn ? { obnova: obnovaIn } : {}),
+  return doLimitu({ ok: true, rez: NN, vysledek: 'zastaveno', faze: 'agenti', infra: true, infra_trida: 'ucet', detail: `agenti neběží: ${agentiDole}`.slice(0, 600), pokusy: n, ...(nasazeniBezVysledku ? { nasazeni_mozne: true } : {}), ...(obnovaIn ? { obnova: obnovaIn } : {}),
     casti: stavCasti(), predavky: predavekCelkem, security_commity: trimList(securityCommity), ...(securityRadkem.length ? { security_radkem: [...securityRadkem] } : {}), bez_review: bezReview.slice(0, 8),
     ...seznamy([], [], [], true), spory: [], reports: [], rozhodnuti: [], ...historie(true) })
 }
@@ -2538,14 +2785,16 @@ let cSel = null
 if (vseSel.follow.length || vseSel.odch.length || vseSel.pasti.length || e2eSelhani.kriteria.length) {
   await vstup('Uzavření', 'uzavreni')
   cSel = await closeSelhani({ faze: last.faze, detail: last.detail, pokusy: pokusuBylo, diag: diag && diag.pricina, follow_ups: vseSel.follow, odchylky: vseSel.odch, pasti: vseSel.pasti, odmitnute: odmitnuteSel, prostredi: prostrediStav, e2eSelhani,
-    vysledek: { rez: NN, vysledek: 'selhalo', pokusy: pokusuBylo, faze: last.faze, ...dvereDosah(), follow_ups: vseSel.follow, odchylky: vseSel.odch, pasti_opravene: vseSel.pasti, reports: reportsSel, odmitnute: odmitnuteSel, nasazeni: historie().nasazeni, rozhodnuti: last.rozhodnuti || [], spory: pole(last.spory) } })
+    vysledek: { rez: NN, vysledek: 'selhalo', pokusy: pokusuBylo, faze: last.faze, ...dvereDosah(), ...kritickeNavrat(), follow_ups: vseSel.follow, odchylky: vseSel.odch, pasti_opravene: vseSel.pasti, reports: reportsSel, odmitnute: odmitnuteSel, nasazeni: historie().nasazeni, rozhodnuti: last.rozhodnuti || [], spory: pole(last.spory) } })
   log(cSel && cSel.ok ? `uzavření selhání: seznamy zapsané (${vseSel.follow.length} follow-upů)` : 'uzavření selhání neprošlo: seznamy jdou v návratu, zapíše je orchestrátor')
 }
 const zapsanoSel = Boolean(cSel && cSel.ok)
 const souborSel = zapsanoSel ? S(cSel.vysledek_soubor).trim() : ''
 // Podstatná pole první (při useknutí se ztratí jen konec seznamů); hashe fix(security) z deployů všech pokusů jdou i do selhaného
 // návratu: commity v repu existují, orchestrátor je nesmí ztratit.
-return doLimitu({ ok: true, rez: NN, vysledek: 'selhalo', pokusy: pokusuBylo, faze: last.faze, detail: S(last.detail).slice(0, 1000),
+// krok_selhal (1.13.0, spec E6): řez selhal jen na kroku po nasazení (commit i nasazení proběhly). Mini-řez s jedním pokusem pak dostane
+// opravu bez commitu a obnovu od review, místo aby v produkci zůstal napůl hotový úklid.
+return doLimitu({ ok: true, rez: NN, vysledek: 'selhalo', pokusy: pokusuBylo, faze: last.faze, detail: S(last.detail).slice(0, 1000), ...(last.krokSelhal ? { krok_selhal: true } : {}), ...kritickeNavrat(),
   diagnoza: diagNavrat(diag),
   casti: stavCasti(), predavky: predavekCelkem, security_commity: trimList(securityCommity), ...(securityRadkem.length ? { security_radkem: [...securityRadkem] } : {}), bez_review: bezReview.slice(0, 8), commit_hlavni: historie().commit_hlavni,
   rozhodnuti: last.rozhodnuti || [], spory: last.spory, ...seznamy(vseSel.follow, vseSel.odch, vseSel.pasti, zapsanoSel),

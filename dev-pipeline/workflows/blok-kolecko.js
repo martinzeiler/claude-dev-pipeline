@@ -1,15 +1,15 @@
 export const meta = {
   name: 'blok-kolecko',
-  description: 'dev-pipeline závěrečné review kolečko vize: thermo, code-review kolo 1, vlna dluhu z follow-ups, bezpečnost dvěma metodikami, deploy a E2E kolečka, závěr; po každé vlně brána a commit, neúspěch vrací fázi obnovy, odklad zastaví s časem nejdriv, limit účtu fází agenti.',
-  whenToUse: 'Spouští orchestrátor /dev-pipeline:orchestrate ve finální fázi vize, nebo uživatel výslovně nad větší sérií změn, s args {cwd, plugin_root, args_file} (soubor docs/.kolecko.json) nebo s celými args; schéma je v KONTRAKT.md pluginu. Bez args nic nedělá, ne na jeden řez.',
+  description: 'dev-pipeline závěrečné review kolečko vize a údržbový běh: thermo, code-review kolo 1, dluh z follow-ups, bezpečnost, deploy a E2E, závěr (faze je zúží, rezim udrzba přidá review várek); neúspěch vrací fázi obnovy, odklad čas nejdriv, limit účtu fázi agenti.',
+  whenToUse: 'Spouští orchestrátor /dev-pipeline:orchestrate ve finální fázi vize a v údržbovém běhu, nebo uživatel výslovně nad větší sérií změn, s args {cwd, plugin_root, args_file} (soubor docs/.kolecko.json) nebo celými args; schéma: KONTRAKT.md. Bez args nic nedělá; na jeden řez jen s faze.',
   phases: [
     { title: 'Vstup', detail: 'jen s args_file: agent načte args ze souboru' },
     { title: 'Thermo', detail: 'strukturální audit větve, oprava jen BLOCKER/HIGH, brána, commit' },
     { title: 'Code-review 1', detail: 'korektnost větve po oblastech souběžně a commity bez review ze staveb, opravy po balíčcích souběžně (balíček nad 6 nálezů po dávkách ve vlnách bez společného souboru), brána, commit' },
-    { title: 'Dluh', detail: 'nejdřív čitelnost z E2E řezů (položky [oprava] s textem „čitelnost:“ z docs/follow-ups.md, až pět várek po 40), pak ostatní [oprava] napříč řezy podle závažnosti, až tři várky po 40; po balíčcích, brána, commit; závěr opravené a už vyřešené přeškrtne' },
+    { title: 'Dluh', detail: 'nejdřív čitelnost z E2E řezů (položky [oprava] s textem „čitelnost:“ z docs/follow-ups.md, až pět várek po 40), pak ostatní [oprava] napříč řezy podle závažnosti, až tři várky po 40; s dluh „beh“ jen položky zapsané do follow-ups od od_commitu; oprava mimo čitelnost jen s testem (jedno doplnění, pak selhání várky); varky_citelnosti a varky_dluhu stropy várek snižují; po balíčcích, v režimu údržby po várce jedno kolo review s opravou blokujících, brána, commit; várka zastavená kontrolou testu nebo review se odloží do patche a necommituje; závěr opravené a už vyřešené přeškrtne' },
     { title: 'Bezpečnost', detail: 'bezpečnostní čočka s checklistem ∥ security-review, opravy bez commitu, brána, samostatný commit fix(security)' },
-    { title: 'Deploy a E2E', detail: 'brána (jen když se strom od poslední zelené brány změnil), nasazení se zápisem nasazení, E2E scénáře kolečka, verifikátoři po skupinách sekcí, jedna oprava (oprava kódu přes jedno kolo review a bránu), čitelnost do follow-ups' },
-    { title: 'Závěr', detail: 'journal, follow-ups, plné seznamy včetně rozhodnutí a sporů do docs/.vysledek-kolecko.json, docs/.review-passed, commit docs' },
+    { title: 'Deploy a E2E', detail: 's args.faze jen po opravě, která změnila strom; brána (jen když se strom od poslední zelené brány změnil), nasazení se zápisem nasazení (příkazy po cílech, zkouška kritických cest), E2E scénáře kolečka (v režimu údržby kritérium mimo stálé Povolení jen do jen_testem), verifikátoři po skupinách sekcí, jedna oprava (oprava kódu přes jedno kolo review a bránu), čitelnost do follow-ups' },
+    { title: 'Závěr', detail: 'journal, follow-ups, kontroly projektu nad docs, plné seznamy včetně rozhodnutí a sporů do docs/.vysledek-kolecko.json, docs/.review-passed, commit docs' },
   ],
 }
 
@@ -23,11 +23,16 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
   const { args_file: argsFile, ...volani } = a
   if (!volani.cwd) { log('blok-kolecko: args_file bez cwd ve volání – nic se nespustilo'); return { ok: false, duvod: 'args_file: volání musí nést cwd' } }
   const soubor = S(argsFile).trim().startsWith('/') ? S(argsFile).trim() : `${S(volani.cwd)}/${S(argsFile).trim().replace(/^\.\//, '')}`
-  // Typy polí jako ve stavbě: kolečko čte jen řetězce a objekt obnovy, typ brání opisu jiné hodnoty než ze souboru.
+  // Typy polí jako ve stavbě: kolečko čte řetězce, seznamy a objekt hypotéz, typ brání opisu jiné hodnoty než ze souboru.
   const t = (type, d) => ({ type, description: d || 'hodnota opsaná ze souboru beze změny' })
   const ARGS = { type: 'object', properties: {
     chyba: t('string', 'jen když soubor args chybí nebo není platný JSON: důvod; jinak nevyplňuj'),
-    ...Object.fromEntries(['cwd', 'plugin_root', 'vize', 'produkt', 'rez', 'base', 'ne_cile', 'runbook', 'deploy_mode', 'deploy_okno', 'app_pristup', 'rychle_kontroly'].map(k => [k, t('string')])),
+    ...Object.fromEntries(['cwd', 'plugin_root', 'vize', 'produkt', 'rez', 'base', 'ne_cile', 'runbook', 'deploy_mode', 'deploy_okno', 'app_pristup', 'rychle_kontroly', 'kriticke_cesty_seznam', 'dluh', 'od_commitu', 'rezim'].map(k => [k, t('string')])),
+    // Stropy várek údržbového běhu (1.13.0, spec B2): čísla; typ dovoluje null, aby agent pole, které soubor nemá, nevyplňoval nulou.
+    ...Object.fromEntries(['varky_citelnosti', 'varky_dluhu'].map(k => [k, t(['integer', 'null'], 'celé číslo přesně jako v souboru; když ho soubor nemá, nevyplňuj')])),
+    // Fáze kolečka (1.13.0, spec A4) a pokyny orchestrátora k nasazení (spec E5): seznam a objekt, opis hlídá _delky jako u ostatních polí.
+    faze: { type: 'array', items: { type: 'string' }, description: 'celé pole beze změny' },
+    hypotezy: { type: 'object', properties: { nasazeni: { type: 'string' } }, description: 'celý objekt beze změny' },
     // Obnova do souboru nepatří (1.7.0, jako ve stavbě): přichází jen z volání orchestrátora.
     rozhodnuti_majitele: { type: 'array', items: { type: 'string' }, description: 'celé pole beze změny' },
     bez_review: { type: 'array', items: { type: 'object', properties: { rez: { type: 'string' }, commit: { type: 'string' }, popis: { type: 'string' } } }, description: 'commity bez review ze staveb, celé pole beze změny' },
@@ -44,7 +49,7 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
   // Stejná sémantika platí ve všech třech blocích, včetně kontroly obsahu podle _delky (1.11.0, spec E2): délka kompaktního JSON pole
   // v UTF-16 jednotkách se porovná s JSON.stringify; soubor bez _delky se nekontroluje.
   const VOLANI_POLE = ['cwd', 'plugin_root', 'rez', 'args_file']
-  const STALA_POLE = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly']
+  const STALA_POLE = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly', 'kriticke_cesty_seznam']
   const prazdne = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)
   const poleVolani = k => VOLANI_POLE.includes(k) || k in volani
   const seznamZ = r => Array.isArray(r._pole) ? r._pole.map(x => S(x).trim()).filter(Boolean) : null
@@ -56,18 +61,22 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
     const chybi = seznam.filter(k => k in ARGS.properties && !poleVolani(k) && (!(k in r) || prazdne(r[k])))
     const navic = Object.keys(r).filter(k => !SLUZEBNI.includes(k) && !poleVolani(k) && !STALA_POLE.includes(k) && !seznam.includes(k))
     const jinak = Object.keys(delky || {}).filter(k => k in ARGS.properties && !poleVolani(k) && k in r && !prazdne(r[k]) && !delkaSedi(r[k], delky[k]))
-    return { chybi, navic, jinak }
+    // Délky u jiného obsahu (1.13.0, spec E1): očekávaná ze _delky souboru a vrácená, obě jako délka kompaktního JSON; z rozdílu je
+    // vidět, jestli agent pole zkrátil, nebo dopsal.
+    const jinakDelky = jinak.map(k => `${k} (čekáno ${Number(delky[k])} znaků, vráceno ${JSON.stringify(r[k]).length})`)
+    return { chybi, navic, jinak, jinakDelky }
   }
   const nesedi = d => d.chybi.length || d.navic.length || d.jinak.length
-  const textRozdilu = d => `chybí: ${d.chybi.join(', ') || 'nic'}; navíc: ${d.navic.join(', ') || 'nic'}${d.jinak.length ? `; jiný obsah: ${d.jinak.join(', ')}` : ''}`
+  const textRozdilu = d => `chybí: ${d.chybi.join(', ') || 'nic'}; navíc: ${d.navic.join(', ') || 'nic'}${d.jinak.length ? `; jiný obsah: ${d.jinakDelky.join(', ')}` : ''}`
   // Stálá pole běhu z docs/.run-args.json vkládá do souboru kolečka args-bloku.py (1.10.0, jako v bloku PRD a ve stavbě): agent
   // opisuje jeden soubor, agent, který slučoval dva soubory, vynechával stálá pole.
   // Limit účtu už na startu (review N5): načítací agent bez výsledku dostane sondu jako run(), výjimka s textem limitu platí hned. Bez
   // odpovědi kolečko vrátí zastavení s fází agenti, jaké jde složit bez načtených args, ne obecné ok: false. run() a LIMIT_UCTU jsou
   // definované níž a tady by byly v TDZ, proto vlastní kopie.
+  // Session jiného účtu (1.13.0, spec E7, jako run() níž): spuštění se opakuje po minutě, nejvýš třikrát, pak platí zastavení s fází agenti.
   let agentiPriNacteni = ''
   const nacti = async doplnek => {
-    let r = null
+    let r = null, jinyUcet = 0
     for (let i = 0; i < 3 && !r && !agentiPriNacteni; i++) {
       try {
         r = await agent(`Závěrečné kolečko: načtení args bloku. Přečti ${soubor} a vrať jeho pole. Hodnoty opiš přesně, nic nezkracuj ani nedoplňuj. Když soubor kolečka chybí nebo není platný JSON, vrať jen pole chyba s důvodem. Jiné soubory nečti.${doplnek}`,
@@ -76,6 +85,10 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
         const chyba = S(e && e.message || e)
         log(`args:kolečko: spuštění selhalo (${chyba.slice(0, 120)})`)
         if (/usage limit|hit your .{0,40}limit|too far out to wait/i.test(chyba)) agentiPriNacteni = `args:kolečko: ${chyba.slice(0, 300)}`
+        else if (/belongs to another account/i.test(chyba)) {
+          if (jinyUcet >= 3) agentiPriNacteni = `args:kolečko: ${chyba.slice(0, 300)}`
+          else { jinyUcet++; i--; log(`args:kolečko: session patří jinému účtu, opakuji za 60 s (${jinyUcet}/3)`); await new Promise(res => typeof setTimeout === 'function' ? setTimeout(res, 60000) : res()) }
+        }
       }
     }
     if (!r && !agentiPriNacteni) {
@@ -181,8 +194,13 @@ const FAZE = [['Thermo', 'thermo'], ['Code-review 1', 'kolo 1'], ['Dluh', 'dluh'
 const bezDiakritiky = v => S(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase()
 // Obnova platí jen s neprázdným od_faze (1.7.0, jako ve stavbě: prázdný objekt obnovy z načítacího agenta zmařil cache obnovy).
 const obnovaIn = a.obnova && typeof a.obnova === 'object' && S(a.obnova.od_faze).trim() ? a.obnova : null
-const odFazeIn = obnovaIn ? bezDiakritiky(obnovaIn.od_faze) : ''
-const odFaze = odFazeIn === 'kolo 2' ? 'bezpecnost' : odFazeIn
+// od_faze smí nést doplněk za dvojtečkou (1.13.0, review B1): „dluh:odlozit“ vrací blok v obnova_od, když zastavenou várku nešlo
+// odložit a její neprověřené opravy zůstaly ve stromu. Obnova s ním začíná fázi Dluh odložením zbytků, dřív než cokoli commitne.
+const [odFazeIn, odDoplnek = ''] = obnovaIn ? bezDiakritiky(obnovaIn.od_faze).split(':').map(x => x.trim()) : ['']
+if (odDoplnek && !(odFazeIn === 'dluh' && odDoplnek === 'odlozit')) { log(`obnova: neznámý doplněk fáze „${S(a.obnova.od_faze).slice(0, 60)}“ (platí jen dluh:odlozit z návratu obnova_od) – nic se nespustilo`); return { ok: false, duvod: `obnova.od_faze: neznámý doplněk „${S(a.obnova.od_faze).slice(0, 60)}“ (platí jen dluh:odlozit)` } }
+const obnovaOdlozit = odDoplnek === 'odlozit'
+// Obnova od „e2e“ je obnova od nasazení (review B2): E2E kolečka patří do fáze Deploy a E2E a nasazená revize se ověřuje s ním.
+const odFaze = odFazeIn === 'kolo 2' ? 'bezpecnost' : odFazeIn === 'e2e' ? 'deploy' : odFazeIn
 const obnovaOd = obnovaIn ? FAZE.findIndex(([, k]) => k === odFaze) : -1
 // Neznámá fáze přeměří brány od thermo: brána navíc stojí minuty, červená brána z cache zmaří celou obnovu.
 const obnova = obnovaIn ? { od: Math.max(0, obnovaOd), znacka: S(obnovaIn.znacka).trim() || 'bez značky' } : null
@@ -218,6 +236,59 @@ const obnovaVeta = (ph, commitu) => obnova && FAZE.findIndex(([t]) => t === ph) 
 // Fáze selhání → od_faze obnovy (návrat obnova_od): orchestrátor ji nemusí odvozovat.
 const OBNOVA_OD = { thermo: 'thermo', 'code-review kolo 1': 'kolo 1', dluh: 'dluh', 'bezpečnost': 'bezpecnost', deploy: 'deploy', 'deploy-infra': 'deploy', 'deploy-odklad': 'deploy', 'deploy-vypadek': 'deploy', e2e: 'deploy' }
 
+// ---------- rozsah kolečka ----------
+// Rozsah vlny dluhu (1.13.0, spec B1): dluh „beh“ bere jen položky, které do follow-ups přibyly od commitu od_commitu (start běhu
+// z markeru), „vse“ všechny otevřené (ruční spuštění mimo běh, údržbový běh); bez pole platí „vse“. Neznámá hodnota a „beh“ bez platného
+// hashe jsou chyba vstupu jako chybějící args: sběr naslepo by vzal dluh všech vizí, kvůli kterému rozsah vznikl.
+const vstupniChyba = duvod => { log(`blok-kolecko: ${duvod} – nic se nespustilo`); return { ok: false, duvod } }
+const dluhIn = bezDiakritiky(a.dluh)
+if (dluhIn && !['beh', 'vse'].includes(dluhIn)) return vstupniChyba(`dluh: neznámá hodnota „${S(a.dluh).trim().slice(0, 40)}“ (platí beh, vse)`)
+const dluhBeh = dluhIn === 'beh'
+const odCommitu = S(a.od_commitu).trim()
+if (dluhBeh && !/^[0-9a-f]{7,40}$/i.test(odCommitu)) return vstupniChyba(`dluh „beh“ vyžaduje od_commitu (hash commitu, od kterého běh začal)${odCommitu ? `, je „${odCommitu.slice(0, 60)}“` : ', pole chybí'}`)
+const odVolba = dluhBeh ? ` --od-commitu ${odCommitu}` : ''
+// Fáze kolečka (1.13.0, spec A4): args.faze je podmnožina thermo, kolo 1, dluh, bezpecnost; bez pole běží všechny. Prázdné pole se bere
+// jako chybějící: prázdnou hodnotu ze souboru args blok od chybějící nerozliší. S polem faze se nasazuje a měří E2E jen tehdy, když
+// některá oprava změnila strom; závěr běží vždy.
+const FAZE_VOLITELNE = FAZE.slice(0, 4).map(([, k]) => k)
+const fazeIn = a.faze == null || a.faze === '' ? [] : Array.isArray(a.faze) ? a.faze : typeof a.faze === 'string' ? [a.faze] : null
+if (!fazeIn) return vstupniChyba(`faze: čekán seznam fází (${FAZE_VOLITELNE.join(', ')})`)
+const fazeZadane = [...new Set(fazeIn.map(bezDiakritiky).filter(Boolean))]
+const fazeNezname = fazeZadane.filter(f => !FAZE_VOLITELNE.includes(f))
+if (fazeNezname.length) return vstupniChyba(`faze: neznámá fáze ${fazeNezname.join(', ').slice(0, 120)} (platí ${FAZE_VOLITELNE.join(', ')})`)
+const fazeJen = fazeZadane.length ? FAZE_VOLITELNE.filter(f => fazeZadane.includes(f)) : null
+const bezi = k => !fazeJen || fazeJen.includes(k)
+// Režim údržby (1.13.0, spec B2): údržbový běh pouští kolečko nad stálým dokumentem projektu bez plánu řezů (args.vize). Po každé
+// várce dluhu i čitelnosti jde jedno kolo code-review nad diffem várky s opravou blokujících a kritérium E2E mimo stálé Povolení se
+// nevrací majiteli jako otázka, jde do jen_testem. Jiná hodnota je chyba vstupu; bez pole se chování nemění.
+const rezimIn = bezDiakritiky(a.rezim)
+if (rezimIn && rezimIn !== 'udrzba') return vstupniChyba(`rezim: neznámá hodnota „${S(a.rezim).trim().slice(0, 40)}“ (platí udrzba)`)
+const udrzba = rezimIn === 'udrzba'
+// Stropy várek dluhu na jednom místě: várka má nejvýš DLUH_VARKA položek, várek čitelnosti je nejvýš MAX_VAREK_CITELNOSTI a obecného
+// dluhu MAX_VAREK_DLUHU. Args varky_citelnosti a varky_dluhu (spec B2, řádek Velikost běhu dokumentu údržby) stropy jen snižují,
+// 0 ten druh várek vypne; platí v každém režimu. Hodnota mimo rozsah nebo necelé číslo je chyba vstupu.
+const DLUH_VARKA = 40
+const MAX_VAREK_DLUHU = 3
+const MAX_VAREK_CITELNOSTI = 5
+const stropVarek = (v, max) => {
+  if (v == null || v === '') return max
+  const n = typeof v === 'number' ? v : /^\d+$/.test(S(v).trim()) ? Number(S(v).trim()) : NaN
+  return Number.isInteger(n) && n >= 0 && n <= max ? n : null
+}
+const varekCitelnosti = stropVarek(a.varky_citelnosti, MAX_VAREK_CITELNOSTI)
+if (varekCitelnosti == null) return vstupniChyba(`varky_citelnosti: čekáno celé číslo 0 až ${MAX_VAREK_CITELNOSTI}, je „${S(a.varky_citelnosti).trim().slice(0, 40)}“`)
+const varekDluhu = stropVarek(a.varky_dluhu, MAX_VAREK_DLUHU)
+if (varekDluhu == null) return vstupniChyba(`varky_dluhu: čekáno celé číslo 0 až ${MAX_VAREK_DLUHU}, je „${S(a.varky_dluhu).trim().slice(0, 40)}“`)
+// Pokyny orchestrátora k nasazení (1.13.0, spec E5): jdou do zadání deploye doslova, proto se nekrátí; délku hlídá args-bloku.py a celé
+// args nad mez blok odmítne jako obnova.app_pristup.
+const NASAZENI_STROP = 'hypotezy.nasazeni nad 1 500 znaků: nasazovací postup patří do runbooku projektu, args nesou jen pokyn k tomuto nasazení'
+const hypotezyZ = v => { if (typeof v === 'string') { try { v = JSON.parse(v) } catch { return null } } return v && typeof v === 'object' && !Array.isArray(v) ? v : null }
+const hypNasazeni = S((hypotezyZ(a.hypotezy) || {}).nasazeni).trim()
+if (hypNasazeni.length > 1500) return vstupniChyba(`${NASAZENI_STROP} (je ${hypNasazeni.length})`)
+// Seznam kritických cest projektu (1.13.0, spec A5, stálé pole běhu): blok ho agentovi nasazení jen jmenuje; zkoušku pouští nasazovací
+// příkaz projektu a agent její výsledek opisuje.
+const kritickeSeznam = S(a.kriticke_cesty_seznam).trim().slice(0, 300)
+
 // ---------- pomocné ----------
 const cekej = ms => (ms > 0 && typeof setTimeout === 'function') ? new Promise(r => setTimeout(r, ms)) : Promise.resolve()
 // Opakované zadání nezná stav předchůdce (třída C2): strom může nést jeho rozdělanou práci, nový agent ji dřív přepsal od nuly.
@@ -226,16 +297,39 @@ const C2 = 'Předchozí běh tohoto zadání skončil bez výsledku a pracovní 
 // selhaného volání. Bez odpovědi platí příznak agentiDole, žádné další run() nic nespouští a kolečko vrátí zastavení s fází agenti. Sonda běží
 // vždy za třetím voláním téhož labelu a nikdy po úspěšném volání; výjimka s textem limitu nastaví příznak rovnou.
 const LIMIT_UCTU = /usage limit|hit your .{0,40}limit|too far out to wait/i
+// Session jiného účtu (1.13.0, spec E7, jako ve stavbě): po přepnutí účtu runtime spuštění agenta odmítne s textem „belongs to another
+// account“. Zadání za to nemůže a agent nezačal: stejné zadání (bez věty o rozdělané práci) se opakuje po minutě, nejvýš třikrát, a pak
+// platí příznak agentiDole jako u limitu účtu. Dřív takové volání skončilo třemi rychlými pokusy a fáze agenta tiše přeskočila.
+const JINY_UCET = /belongs to another account/i
+const JINY_UCET_CEKANI_MS = 60000
+const JINY_UCET_OPAKOVANI = 3
+// Scratchpad sdílejí souběžní agenti (1.13.0, spec E3): rámec posílá pomocné soubory do podsložky podle labelu agenta. Jméno podsložky
+// dosazuje run(), protože rámec se skládá jednou pro všechny agenty; nástupce po předávce sdílí podsložku předchůdce (label bez :nN).
+const SCRATCH_SLOZKA = '<podsložka agenta>'
+const slozkaLabelu = label => bezDiakritiky(S(label).replace(/:n\d+$/, '')).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'agent'
+const seScratchpadem = (prompt, label) => S(prompt).split(SCRATCH_SLOZKA).join(`${slozkaLabelu(label)}/`)
 let agentiDole = ''
 async function run(prompt, opts) {
   const label = opts.label || 'agent'
   if (agentiDole) return null
+  const zadani = seScratchpadem(prompt, label)
+  let jinyUcet = 0
   for (let i = 0; i <= 2; i++) {
     let r = null
-    try { r = await agent(i >= 1 ? `${prompt}\n\n${C2}` : prompt, opts) } catch (e) {
+    try { r = await agent(i >= 1 ? `${zadani}\n\n${C2}` : zadani, opts) } catch (e) {
       const chyba = String(e && e.message || e)
       log(`${label}: spuštění selhalo (${chyba.slice(0, 120)})`)
       if (LIMIT_UCTU.test(chyba)) { agentiDole = `${label}: ${chyba.slice(0, 300)}`; log(`${label}: limit účtu, agenti neběží; kolečko nic dalšího nespouští`); return null }
+      if (JINY_UCET.test(chyba)) {
+        if (jinyUcet >= JINY_UCET_OPAKOVANI) { agentiDole = `${label}: ${chyba.slice(0, 300)}`; log(`${label}: session patří jinému účtu i po ${JINY_UCET_OPAKOVANI} opakováních, agenti neběží; kolečko nic dalšího nespouští`); return null }
+        jinyUcet++
+        log(`${label}: session patří jinému účtu, opakuji za ${JINY_UCET_CEKANI_MS / 1000} s (${jinyUcet}/${JINY_UCET_OPAKOVANI})`)
+        await cekej(JINY_UCET_CEKANI_MS)
+        // Jiný agent mezitím mohl zjistit, že agenti neběží: další pokus už nic nespouští.
+        if (agentiDole) return null
+        i--
+        continue
+      }
     }
     if (r) return r
     if (agentiDole) return null
@@ -285,7 +379,7 @@ async function runSePredavkou(prompt, opts) {
 // pod 40 slov (test sedimentu počítá duplicity řádků mezi bloky). Soubory kolečka se jmenují kolecko-<co>.md (vzor v TVAR-DOKUMENTU).
 const ramecZ = () => [
   `Projekt: ${cwd} (absolutní cesty; commity jen na vize větvi, nikdy na ${base}).`,
-  `Závěrečné kolečko vize ${a.vize}${produkt ? ` · severka ${produkt}` : ''}. Rozsah: ${rozsah}.`,
+  `${udrzba ? `Údržbový běh: kolečko nad stálým dokumentem údržby ${a.vize} (Cíle, Ne-cíle, Mantinely a Povolení; plán řezů nemá, „vize“ v tomto zadání je tento dokument)` : `Závěrečné kolečko vize ${a.vize}`}${produkt ? ` · severka ${produkt}` : ''}. Rozsah: ${rozsah}.`,
   'Běh je autonomní: uživatele se neptáš a vykonáváš jen svou fázi, další spouští workflow.',
   `Rozpor s vizí zapiš do docs/vize-spory.md s citací řádku vize a pokračuj; tvar záznamu a definici konzervativní volby má ${tvar}, sekce Vize-spory.`,
   'Obsahová, právní a etická rozhodnutí nejsou tvoje: udělej, co vize říká, a riziko zapiš jako otázku s navrženou odpovědí „ponechat“.',
@@ -294,6 +388,7 @@ const ramecZ = () => [
   pokynOrchestratora ? `Pokyn orchestrátora pro tuto obnovu (provozní, ne rozhodnutí majitele): ${pokynOrchestratora}` : '',
   'Tah končí jen strukturovaným návratem podle schématu: textová pole stručně; co se nevejde, zapiš do souboru v docs/reviews/ (jen .md a .json) a vrať cestu.',
   `Společná pravidla agentů běhu (čekání na proces na pozadí, souběh ve sdíleném stromu, pojmenování souborů, čtení dokumentů po sekcích) a tvar dokumentů: ${tvar}; čti sekci Společná pravidla agentů a sekce své role (PRD a E2E, Vize-spory, Follow-ups, Čekání na čas).`,
+  `Pomocné soubory (skripty, výpisy, dočasná data) piš do scratchpadu jen pod podsložku ${SCRATCH_SLOZKA}: scratchpad sdílíš se souběžnými agenty a soubor stejného jména by si přepsali.`,
   'docs/handoff.md je stav orchestrátora, ne tvůj vstup: nečti ho; co máš vědět, je v tomto zadání.',
   'Hranice: měníš jen soubory své role podle zadání; cizí soubory a rozpracovanou práci jiných agentů nevracíš (git checkout, restore, stash, clean; guard je blokuje) ani neformátuješ.',
 ].filter(Boolean).join('\n')
@@ -340,9 +435,12 @@ const FIX = { type: 'object', required: ['opraveno', 'opravene_ids', 'zmenena_mi
   opraveno: { type: 'integer' },
   // Bez seznamu opravených id blok nepozná, který FOLLOW-UP nález balíčku zůstal (běh web-rijen: follow-upy se ztrácely).
   opravene_ids: arr('identifikátory nálezů ze zadání, které jsi opravil'),
-  odmitnuto: idDuvod('nálezy, které jsi po ověření neopravil, s důvodem', { blokuje: { type: 'boolean', description: 'nález byl BLOKUJE' }, druh: { type: 'string', enum: ['mimo soubory balíčku', 'nový mechanismus', 'jiné'], description: 'jen vlna dluhu: proč položka nejde opravit v této várce' } }),
+  odmitnuto: idDuvod('nálezy, které jsi po ověření neopravil, s důvodem', { blokuje: { type: 'boolean', description: 'nález byl BLOKUJE' }, druh: { type: 'string', enum: ['mimo soubory balíčku', 'nový mechanismus', 'bez testu', 'jiné'], description: 'jen vlna dluhu: proč položka nejde opravit v této várce; „bez testu“ = k opravě nejde napsat test, který bez ní padá' } }),
   // Vlna dluhu (1.10.0): položky ověřené jako už vyřešené závěr přeškrtne, aby zastaralé položky nezůstávaly otevřené.
   uz_vyreseno_ids: arr('jen vlna dluhu: položky, které jsi ověřil jako už vyřešené nebo bezpředmětné (kód věc řeší, soubor nebo mechanismus už neexistuje); nic na nich neopravuješ'),
+  // Test ke každé opravě dluhu (1.13.0, spec B3): položka v opravene_ids bez záznamu tady dostane jedno doplňovací volání balíčku; bez
+  // testu ani potom se várka necommituje. Várky čitelnosti test nenesou, ověří je E2E kolečka.
+  testy: { type: 'array', items: { type: 'object', required: ['id', 'test', 'cervena'], properties: { id: str('identifikátor opravené položky'), test: str('cesta k testu, který bez opravy padá, relativně ke kořeni projektu'), cervena: str('jeden řádek výstupu červeného běhu testu bez opravy') } }, description: 'jen vlna dluhu mimo várky čitelnosti: za každou položku v opravene_ids její test' },
   jinak_nez_nalez: arr('kde jsi opravil jinou příčinu, než nález tvrdil, a proč'),
   zmenena_mista: arr('soubor a symbol nebo oblast, kde jsi měnil'),
   rozsireny_zasah: { type: 'boolean', description: 'nový plošný mechanismus, sdílený layout či helper, nebo soubory mimo nálezy' },
@@ -389,7 +487,11 @@ const DEPLOY = { type: 'object', required: ['stav', 'commit'], properties: {
   infra_trida: { type: 'string', enum: ['clovek', 'platforma'], description: 'jen při infra: clovek = nápravu udělá jen člověk (přihlášení, účet, oprávnění, token, limit tarifu); platforma = výpadek platformy, který přejde sám (pauza nasazení, 5xx, incident na status stránce), důkaz citací v duvod' },
   security_commity: arr('hashe samostatných commitů fix(security) z git rev-parse, nikdy dopočítané'),
   commit_zapisu: str('hash samostatného commitu zápisu nasazení kolečka'), report_path: str('absolutní cesta k zápisu nasazení kolečka'),
-  health: str('první řádek „aplikace: <app>@<verze nebo deployment id> nasazeno | <app> nenasazeno (<důvod z diffu>) | …“ za každou aplikaci, které se diff od báze dotkl; pak doklad, že běží: status platformy + behaviorální doklad'), url: str(''), duvod: str('při failed: přesná chyba; při commit-only beze změn: „beze změn“'),
+  health: str('první řádek „aplikace: <app>@<verze nebo deployment id> nasazeno | <app> nenasazeno (<důvod z diffu>) | …“ za každý cíl, kterého se diff od báze dotkl; pak doklad, že běží (status platformy + behaviorální doklad), a doklad prostředí podle runbooku'), url: str(''), duvod: str('při failed: přesná chyba; při commit-only beze změn: „beze změn“'),
+  // Doslovné příkazy nasazení po cílech (1.13.0, spec E5) a výsledek zkoušky kritických cest, kterou pouští nasazovací příkaz projektu
+  // (spec A5): agent ji nepouští, jen opisuje z výstupu příkazu.
+  prikazy: { type: 'array', items: { type: 'object', required: ['cil', 'prikaz'], properties: { cil: str('cíl nasazení podle runbooku'), prikaz: str('příkaz nasazení doslova, jak jsi ho spustil; hodnotu tajemství nahraď jménem proměnné') } }, description: 'jen při nasazení: za každý nasazený cíl jeho příkaz, stejně jako v zápisu nasazení' },
+  kriticke_cesty: { type: 'object', required: ['stav'], properties: { stav: { type: 'string', enum: ['prosly', 'selhaly', 'projekt-nema'] }, detail: str('počet cest a první selhaná, opsáno z výstupu nasazovacího příkazu; u projekt-nema, co ve výstupu chybí') }, description: 'jen při nasazení: výsledek zkoušky kritických cest z výstupu nasazovacího příkazu; zkoušku sám nepouštěj; selhaly jen se stavem failed bez infra' },
   // Dveře a dosah nasazení (§ 2.9), jako ve stavbě.
   dvere: { type: 'string', enum: ['jednosměrné', 'obousměrné'], description: 'jednosměrné, když nasazení nese migraci, zápis podle Povolení, odeslání zprávy, mazání nebo cokoli, co jeden revert nevrátí; jinak obousměrné' },
   dosah: str('jedno slovo: web | admin | data | zóna | platforma'),
@@ -398,7 +500,10 @@ const DEPLOY = { type: 'object', required: ['stav', 'commit'], properties: {
 const SESTAV = { type: 'object', required: ['e2e_path', 'kriterii', 'e2e_sekce'], properties: { e2e_path: str('absolutní cesta k docs/e2e/kolecko.md'), kriterii: { type: 'integer' }, plochy: arr('plochy a toky, které scénáře pokrývají'), poznamka: str('co se nedalo pokrýt a proč'),
   // Sekce scénářů (1.11.0, spec G1): podle nich běží verifikátoři souběžně; kolo 1 v běhu brief-a-provedeni šlo jedním verifikátorem 3 h 04.
   e2e_sekce: { type: 'array', items: { type: 'object', required: ['nazev', 'kriterii'], properties: { nazev: str('nadpis sekce scénářů přesně jako v souboru'), kriterii: { type: 'integer' }, doba_min: { type: 'number', description: 'odhad minut měření sekce včetně čekání' }, cekani_min: { type: 'number', description: 'z toho minuty čekání na běh nebo čas' }, bez_soubehu: { type: 'boolean', description: 'true = sekci nejde měřit souběžně s jinými (zátěž produkce, měření výkonu)' }, oblasti: arr('adresáře nebo moduly, kterých se sekce dotýká') } }, description: 'sekce scénářů v pořadí souboru' },
-  rozhodnuti: arr('kritéria, která jsi nenapsal, protože výroba jejich dat nespadá do účelu a hranic žádného Povolení vize: co by měřila, co by bylo potřeba spustit, odhad hodin čekání na organická data (otázka pro majitele: rozšířit Povolení, nebo čekat)'), predavka: PREDAVKA } }
+  rozhodnuti: arr('kritéria, která jsi nenapsal, protože výroba jejich dat nespadá do účelu a hranic žádného Povolení vize: co by měřila, co by bylo potřeba spustit, odhad hodin čekání na organická data (otázka pro majitele: rozšířit Povolení, nebo čekat)'),
+  // Režim údržby (spec B2): kritérium mimo stálé Povolení se majiteli nevrací jako otázka; schéma mimo údržbu pole nenese.
+  ...(udrzba ? { jen_testem: arr('kritéria, která jsi do scénářů nenapsal, protože jejich živé změření by potřebovalo zápis nebo výrobu dat mimo Povolení dokumentu údržby: kritérium a proč, jednou větou; jejich opravu dokládá jen test') } : {}),
+  predavka: PREDAVKA } }
 // Počty skládá blok ze seznamů kritérií (spec I1, jako ve stavbě): čísla od verifikátora jdou jen do logu rozdílu, proto je pass_kriteria povinné.
 const E2E = { type: 'object', required: ['vysledek', 'celkem', 'pass', 'castecne', 'fail', 'pass_kriteria', 'report_path'], properties: {
   vysledek: { type: 'string', enum: ['pass', 'pass-castecne', 'fail', 'vada-kriteria', 'prostredi'] }, celkem: { type: 'integer' }, pass: { type: 'integer' }, castecne: { type: 'integer' }, fail: { type: 'integer' },
@@ -410,6 +515,9 @@ const E2E = { type: 'object', required: ['vysledek', 'celkem', 'pass', 'castecne
   vadna_kriteria: arr('kritéria (značka s názvem), která nejde poctivě vyhodnotit, s dokladem druhu: nesplnitelné v prostředí E2E (i když potřebuje zápis mimo účel nebo hranice Povolení a zbytek nedokládá žádný test) / koliduje s jiným kritériem nebo Ne-cílem vize / nález je předřezový a mimo rozsah; do fail se nepočítají'),
   citelnost: { type: 'array', items: { type: 'object', required: ['plocha', 'co'], properties: { plocha: str('obrazovka nebo blok'), co: str('co je nesrozumitelné, jednou větou'), proc: str('proč to uživateli brání') } }, description: 'vady čitelnosti a srozumitelnosti, které kritérium neshazují; do fail se nepočítají' },
   zavazne_mimo_ak: arr('bezpečnostní a datové nálezy mimo kritéria'), kosmeticke: arr('kosmetické regresní postřehy'), report_path: str('absolutní cesta k reportu'),
+  // Režim údržby (spec B2): kritérium, které by potřebovalo zápis mimo stálé Povolení, verifikátor nevrací jako vadné (šlo by majiteli
+  // jako otázka), ale ve vlastním poli; schéma mimo údržbu pole nenese.
+  ...(udrzba ? { jen_testem: arr('kritéria, která jsi živě neměřil, protože by potřebovala zápis mimo účel nebo hranice Povolení a zbytek nedokládá žádný test: kritérium a který zápis Povolení nepokrývá, jednou větou; do jiného seznamu je nedávej') } : {}),
   predavka: PREDAVKA,
 } }
 // Verdikty minulého kola pro obnovu s jen_kriteria (spec G2).
@@ -421,6 +529,8 @@ const CLOSE = { type: 'object', required: ['ok', 'review_passed'], properties: {
   vysledek_soubor: str('cesta k docs/.vysledek-kolecko.json, když jsi ho zapsal; jinak prázdné'),
   ok: { type: 'boolean' }, review_passed: { type: 'boolean', description: 'docs/.review-passed existuje' }, poznamka: str('co se nepodařilo zapsat'),
   chybejici_commity: arr('bezpečnostní commity ze zadání, u kterých git cat-file -t nevrátil commit'),
+  // Kontroly projektu nad dokumenty běhu (1.13.0, spec B4): brána je vynechává, proto je pouští závěr po svém zápisu.
+  kontroly_docs: arr('porušení kontrol projektu nad dokumenty běhu, která zůstala a která tvůj zápis nezpůsobil: kontrola, soubor a řádek, co hlásí; jedno porušení na položku; prázdné, když kontroly prošly nebo je projekt nemá'),
   predavka: PREDAVKA,
 } }
 
@@ -428,7 +538,10 @@ const CLOSE = { type: 'object', required: ['ok', 'review_passed'], properties: {
 const st = {
   thermo: null, review: { kolo1: null }, security: { nalezu: 0, blokujicich: 0, commity: [], radkem: [] }, verify: null, deploy: null, e2e: null,
   commity: [], rozhodnuti: [], follow_ups: [], spory: [], odmitnute: [], jinak: [], chybejici: [], reports: [], review_passed: false, vysledekSoubor: '',
-  dluh: { polozek: 0, opraveno: 0, odmitnuto: 0, uz_vyreseno: 0, varek: 0, citelnost: { polozek: 0, opraveno: 0, zbyva: 0 } }, dluhOpravene: [], dluhUzVyresene: [], kandidati: [], prostredi: [],
+  // bez_testu nese návrat i soubor výsledku vždy, i nulu (review B3). citelnost.zbyva je null, dokud sběr čitelnosti nevrátil počet
+  // otevřených položek (várky vypnuté, fáze přeskočená, sběr bez výsledku): nula by tvrdila, že ve follow-ups nic nezbývá (review B4).
+  dluh: { polozek: 0, opraveno: 0, odmitnuto: 0, uz_vyreseno: 0, varek: 0, citelnost: { polozek: 0, opraveno: 0, zbyva: null }, bez_testu: 0 }, dluhOpravene: [], dluhUzVyresene: [], kandidati: [], prostredi: [],
+  prikazy: [], kritickeCesty: null, kontrolyDocs: [], jenTestem: [], reviewVarek: { varek: 0, nalezu: 0, blokujicich: 0 },
 }
 // Odmítnutý nález BLOKUJE nese značku, ať ho journal odliší od pohodlného odmítnutí drobnosti (třída H).
 // Změny od opravy po E2E včetně review a brány: podle nich se v kole 2 přenášejí skupiny sekcí.
@@ -452,6 +565,35 @@ const zasahOpravy = f => {
   if (vse.length && !c.length) return 'nic'
   if (!c.length || c.some(x => /^(apps|packages)\//.test(x))) return 'kod'
   return c.every(x => /^docs\//.test(x)) ? 'docs' : 'mimo'
+}
+// Doklady nasazení (1.13.0): doslovné příkazy po cílech (spec E5) jdou do souboru výsledku, výsledek zkoušky kritických cest (spec A5)
+// i do návratu. Zkouška, která selhala, je nasazení failed bez infra, i když agent vrátil jiný stav: náprava je v kódu, ne u člověka.
+const KRITICKE_STAVY = ['prosly', 'selhaly', 'projekt-nema']
+const kritickeZ = d => {
+  const k = d && d.kriticke_cesty && typeof d.kriticke_cesty === 'object' ? d.kriticke_cesty : null
+  const stav = k ? bezDiakritiky(k.stav) : ''
+  return KRITICKE_STAVY.includes(stav) ? { stav, detail: S(k.detail).trim().slice(0, 300) } : null
+}
+const normDeploy = d => {
+  if (!d) return d
+  for (const p of (Array.isArray(d.prikazy) ? d.prikazy : [])) {
+    const z = p && typeof p === 'object' ? { cil: S(p.cil).trim().slice(0, 200), prikaz: S(p.prikaz).trim().slice(0, 1500) } : null
+    if (z && z.cil && z.prikaz && !st.prikazy.some(x => x.cil === z.cil && x.prikaz === z.prikaz)) st.prikazy.push(z)
+  }
+  const kc = kritickeZ(d)
+  if (kc && kc.stav === 'selhaly' && (d.stav !== 'failed' || d.infra)) {
+    log(`deploy: zkouška kritických cest selhala (${kc.detail.slice(0, 160) || 'bez detailu'}), agent vrátil stav ${S(d.stav)}${d.infra ? ' s infra' : ''}; platí failed bez infra`)
+    const puvodni = S(d.duvod).trim()
+    d.stav = 'failed'
+    d.infra = false
+    delete d.infra_trida
+    d.duvod = `zkouška kritických cest selhala: ${kc.detail || 'bez detailu'}${puvodni ? ` (${puvodni})` : ''}`
+  }
+  // Návrat nese výsledek zkoušky z posledního nasazení: úspěšné nasazení bez dokladu starší výsledek ruší (nic nedokládá), selhané
+  // nebo odložené bez dokladu ho nechává.
+  if (kc || d.stav === 'success') st.kritickeCesty = kc
+  if (kritickeSeznam && d.stav === 'success' && (!kc || kc.stav === 'projekt-nema')) log(`deploy: projekt vede seznam kritických cest (${kritickeSeznam}), nasazení ale výsledek zkoušky nedoložilo (${kc ? kc.stav : 'bez pole kriticke_cesty'})`)
+  return d
 }
 const zapisDeploy = d => ({ stav: d.stav, commit: d.commit, ...(S(d.commit_zapisu).trim() ? { commit_zapisu: S(d.commit_zapisu).trim() } : {}), ...(S(d.dvere).trim() ? { dvere: S(d.dvere).trim(), dosah: S(d.dosah).trim().slice(0, 40) } : {}) })
 // FOLLOW-UP nálezy review (1.6.0, jako ve stavbě): mimo balíčky jdou rovnou do follow-upů; v balíčcích se opravují a do follow-upů jde
@@ -489,7 +631,7 @@ const doLimitu = r => {
   const SEZ = [
     ...['reports', 'odmitnute', 'spory'].map(k => [k, { get: () => Array.isArray(r[k]) ? r[k] : null, set: v => { r[k] = v } }]),
     ['e2e.castecna_kriteria', e2eSez('castecna_kriteria')], ['e2e.citelnost', e2eSez('citelnost')], ['e2e.prenesene_sekce', e2eSez('prenesene_sekce')], ['e2e.vadna_kriteria', e2eSez('vadna_kriteria')],
-    ...['kandidati_minirezu', 'follow_ups', 'rozhodnuti'].map(k => [k, { get: () => Array.isArray(r[k]) ? r[k] : null, set: v => { r[k] = v } }]),
+    ...['kandidati_minirezu', 'follow_ups', 'jen_testem', 'kontroly_docs', 'rozhodnuti'].map(k => [k, { get: () => Array.isArray(r[k]) ? r[k] : null, set: v => { r[k] = v } }]),
   ]
   // Log nese ubrané položky v původním znění, ne zkrácené na 240 znaků (1.12.0, spec K1), po řádcích do ~5 500 znaků.
   const cele = new Map(SEZ.map(([k, x]) => [k, [...(x.get() || [])]]))
@@ -541,6 +683,11 @@ const navrat = (vysledek, faze, detail, x = {}) => agentiDole && faze !== 'agent
   security: { nalezu: st.security.nalezu, blokujicich: st.security.blokujicich, commity: cisty(st.security.commity).filter(h => !st.chybejici.includes(h)) },
   ...(st.security.radkem.length ? { security_radkem: cisty(st.security.radkem) } : {}),
   verify: st.verify, deploy: st.deploy, e2e: st.e2e,
+  ...(st.kritickeCesty ? { kriticke_cesty: st.kritickeCesty } : {}),
+  // Porušení kontrol projektu nad docs, která závěr nezpůsobil (spec B4): jen když nějaká zůstala.
+  ...(st.kontrolyDocs.length && faze !== 'agenti' ? { kontroly_docs: st.kontrolyDocs } : {}),
+  // Kritéria E2E, která údržbový běh neměřil živě, protože by potřebovala zápis mimo stálé Povolení (spec B2): jen když nějaká jsou.
+  ...(st.jenTestem.length && faze !== 'agenti' ? { jen_testem: cisty(st.jenTestem) } : {}),
   commity: cisty([...st.commity, ...st.security.commity]).filter(h => !st.chybejici.includes(h)), chybejici_commity: cisty(st.chybejici),
   rozhodnuti: faze === 'agenti' ? [] : dedupR(st.rozhodnuti), spory: faze === 'agenti' ? [] : cisty(st.spory), review_passed: st.review_passed, predavky: predavekCelkem, dluh: st.dluh,
   prostredi: faze === 'agenti' ? [] : dedupR(st.prostredi),
@@ -555,7 +702,7 @@ const zastaveniAgenti = () => {
   log(`kolečko zastaveno: agenti neběží (${agentiDole.slice(0, 200)}); závěr neběží, kolečko čeká na obnovu přes resumeFromRunId se stejnými args${obnovaIn ? ' včetně obnova' : ''}`)
   return navrat('zastaveno', 'agenti', `agenti neběží: ${agentiDole}`.slice(0, 600), { infra: true, infra_trida: 'ucet' })
 }
-const selhani = (faze, detail) => { if (agentiDole) return zastaveniAgenti(); log(`kolečko selhalo ve fázi ${faze}: ${S(detail).slice(0, 200)}`); return navrat('selhalo', faze, detail) }
+const selhani = (faze, detail, x = {}) => { if (agentiDole) return zastaveniAgenti(); log(`kolečko selhalo ve fázi ${faze}: ${S(detail).slice(0, 200)}`); return navrat('selhalo', faze, detail, x) }
 // Selhání deploye mimo kód (přihlášení CLI, oprávnění, výpadek platformy) zastaví běh jako deploy-infra: oprava kódu nepomůže, čeká se na člověka.
 // Odklad nasazení (1.7.0) není selhání: kolečko zastaví s časem nejdriv a orchestrátor ho na nejdriv obnoví od fáze deploy.
 const selhaniDeploye = (d, k, pred = '') => {
@@ -638,12 +785,17 @@ const secSkill = () => runSePredavkou(`${ramec}
   { label: 'security:kolečko:security-review', phase: 'Bezpečnost', agentType: 'general-purpose', schema: REVIEW, ...M.opusH })
 
 // Každá opravná vlna kolečka je poslední, po ní už review není (třída B): v neověřené poslední várce deník naměřil nejvyšší chybovost oprav.
+// Režim údržby (spec B2): várku dluhu prověří jedno kolo review, její opravy tedy nejsou poslední; poslední jsou až opravy z review
+// várky. Ty nesou test tam, kde mění chování (pravidlo spec B3); kde ho napsat nejde, nález se odmítá „bez testu“.
+const VARKA_S_REVIEW = 'Po várce jde jedno kolo review jejích oprav. Oprav zúžením. Nový mechanismus ani změnu rozhodovací logiky nedělej, nahlas je jako follow-up nebo rozhodnutí. Odložení je plnohodnotný výsledek.'
+const TEST_REVIEW_VARKY = ' Oprava nálezu, která mění chování, jde ven s testem: nejdřív test, který bez opravy padá (červený běh), pak oprava (zelený běh); v testy vrať id nálezu, cestu k testu a řádek červeného běhu. Nález, jehož opravu chování testem doložit nejde, neopravuj a odmítni ho s druhem „bez testu“. Oprava, která chování nemění (text, popisek, rozložení, úklid), test nepotřebuje.'
+const jeReviewVarky = faze => /^dluh.* review$/.test(faze)
 const POSLEDNI_VARKA = 'Poslední várka, po ní už review není. Oprav zúžením. Nový mechanismus ani změnu rozhodovací logiky nedělej, nahlas je jako follow-up nebo rozhodnutí. Odložení je plnohodnotný výsledek.'
 // Zdroje dávky nesou každý nález zvlášť: v zadání se skládají po reportech; zdroj bez identifikátorů zůstává vlastní položkou.
 const zdrojePoReportech = zdroje => { const m = new Map(); for (const z of zdroje.filter(x => x.ids.length)) m.set(z.report, cisty([...(m.get(z.report) || []), ...z.ids])); return [...[...m].map(([report, ids]) => ({ report, ids })), ...zdroje.filter(z => !z.ids.length)] }
 const fixBalicek = (faze, zdroje, b, i, dv = null) => runSePredavkou(`${ramec}
 
-Úkol: oprav nálezy kolečka (${faze}${dv ? `, dávka ${dv.davka} z ${dv.davek} ${dv.soubeh ? 'nad svou částí balíčku souborů' : 'nad týmž balíčkem souborů'}${dv.navazuje ? ': předchozí dávky už své nálezy v těchto souborech opravily a pracovní strom to nese' : ''}; tvoje jsou jen nálezy níže` : ''}). ${(dv ? zdrojePoReportech(zdroje) : zdroje).map(z => `Report ${z.report}: nálezy ${z.ids.join(', ') || 'všechny ve tvých souborech'}`).join(' · ')}. Sahej jen do souborů: ${b.soubory.join(', ')}; jiné soubory mohou souběžně opravovat jiní agenti.${dv && dv.soubeh ? ' Když oprava potřebuje soubor mimo tento seznam, nesahej na něj: nález odmítni s důvodem a přesah nahlas v rozsireny_zasah.' : ''} Root brána může být červená na cizích souborech, ověř svůj balíček. Spouštěj jen dotčené testy a typecheck${rychleText}; plnou suitu nespouštěj, patří bráně a souběžné agenty by vyhladověla. ${b.security ? 'Jde o bezpečnostní balíček: oprav celý hned, i pre-existing. Necommituj; bezpečnostní opravu commitne krok commitu po zelené bráně samostatně.' : 'Necommituj.'} Každý nález je hypotéza: ověř proti kódu; co míří vedle, oprav skutečnou příčinu a rozdíl uveď v jinak_nez_nalez; co neplatí, odmítni s důvodem. Identifikátory nálezů, které jsi opravil, vrať v opravene_ids. Žádné plošné přestavby na konci vize. Nahlas rozšířený zásah, když překročí nálezy. ${POSLEDNI_VARKA}${standardy}`,
+Úkol: oprav nálezy kolečka (${faze}${dv ? `, dávka ${dv.davka} z ${dv.davek} ${dv.soubeh ? 'nad svou částí balíčku souborů' : 'nad týmž balíčkem souborů'}${dv.navazuje ? ': předchozí dávky už své nálezy v těchto souborech opravily a pracovní strom to nese' : ''}; tvoje jsou jen nálezy níže` : ''}). ${(dv ? zdrojePoReportech(zdroje) : zdroje).map(z => `Report ${z.report}: nálezy ${z.ids.join(', ') || 'všechny ve tvých souborech'}`).join(' · ')}. Sahej jen do souborů: ${b.soubory.join(', ')}; jiné soubory mohou souběžně opravovat jiní agenti.${dv && dv.soubeh ? ' Když oprava potřebuje soubor mimo tento seznam, nesahej na něj: nález odmítni s důvodem a přesah nahlas v rozsireny_zasah.' : ''} Root brána může být červená na cizích souborech, ověř svůj balíček. Spouštěj jen dotčené testy a typecheck${rychleText}; plnou suitu nespouštěj, patří bráně a souběžné agenty by vyhladověla. ${b.security ? 'Jde o bezpečnostní balíček: oprav celý hned, i pre-existing. Necommituj; bezpečnostní opravu commitne krok commitu po zelené bráně samostatně.' : 'Necommituj.'} Každý nález je hypotéza: ověř proti kódu; co míří vedle, oprav skutečnou příčinu a rozdíl uveď v jinak_nez_nalez; co neplatí, odmítni s důvodem. Identifikátory nálezů, které jsi opravil, vrať v opravene_ids. Žádné plošné přestavby na konci vize. Nahlas rozšířený zásah, když překročí nálezy.${jeReviewVarky(faze) ? TEST_REVIEW_VARKY : ''} ${POSLEDNI_VARKA}${standardy}`,
   { label: `fix:kolečko:${faze}:${i + 1}${dv ? `:dávka ${dv.davka}` : ''}`, phase: fazeTitul(faze), agentType: 'dev-pipeline:fix', schema: FIX, ...M.opusM })
 // Dávky a vlny jako ve stavbě (1.12.0, spec L3): balíček review nad DAVKA_NALEZU nálezů jde dávkami po nejvýš DAVKA_NALEZU nálezech, dávky
 // se skládají podle příbuznosti souborů a do vlny jdou jen dávky bez společného souboru (nejvýš VLNA_DAVEK). Dosud šel každý balíček
@@ -798,12 +950,14 @@ const ODKLAD = 'Zakázané okno, runbook a pokyny majitele přečti jako první,
 const ZVEDNI = `Build verzi zvedni jen příkazem \`bash ${a.plugin_root ? `${a.plugin_root}/scripts/verify-marker.sh` : 'scripts/verify-marker.sh pluginu dev-pipeline'} --zvedni ${cwd} <soubor> <stará> <nová>\`, nikdy sedem: přenese marker zelené brány.`
 const deploy = (k, pozn, secOpravy, noveKroky = []) => runSePredavkou(`${ramec}
 
-Úkol: nasazení kolečka (běh ${k}).${bezpecnostniOpravy(secOpravy)} Po kontrole okna (níž) commit zbylých změn na vize větvi, když nějaké jsou: „kolecko: ${pozn}“. ${ZVEDNI} ${!runtimeDopad ? 'Projekt nasazuje uživatel: skonči commitem (nebo hashem HEAD při stromu beze změn), stav commit-only.' : `Deploy podle deploy konfigurace projektu${runbook ? ` (runbook: ${runbook})` : ' (sekce Deploy v CLAUDE.md projektu nebo docs/deploy.md)'}: marker docs/.deploy-unlocked vytvoř samostatným příkazem před deployem, počkej na terminální stav platformy (SUCCESS/FAILED/CRASHED) a vrať dva nezávislé doklady, že běží. Co nasadit, urči podle git diff --stat <báze>..HEAD -- apps packages a importů změněných balíčků, nikdy podle diffu jednoho commitu: báze je poslední commit se zprávou „zápis nasazení“ (git log --grep 'zápis nasazení' -1 --format=%H), když žádný není, git merge-base HEAD ${base}; nasaď každou aplikaci, které se diff dotkl (i tu, kterou řez nenasadil), a pole health začni řádkem „aplikace: <app>@<verze nebo deployment id> nasazeno | <app> nenasazeno (<důvod z diffu>) | …“. Zápis nasazení kolečka (čas, commit, co se nasadilo, doklady; další nasazení kolečka připiš pod předchozí) zapiš do ${zapisNasazeni} a commitni ho samostatně zprávou „kolecko: zápis nasazení“ až po commitu kolečka; vrať report_path a commit_zapisu. Do zápisu přidej řádek „Dveře: jednosměrné | obousměrné · Dosah: <web | admin | data | zóna | platforma>“ (jednosměrné, když nasazení nese migraci, zápis podle Povolení, odeslání zprávy, mazání nebo cokoli, co jeden revert nevrátí) a totéž vrať v dvere a dosah.${noveKroky.length ? ` Oprava po E2E vyžaduje nový krok po nasazení s oporou v Povolení: ${noveKroky.map(kr => `${kr.krok} (důvod: ${kr.duvod}; opora: ${kr.opora})`).join(' | ').slice(0, 1200)}; proveď ho po nasazení v účelu a hranicích citované opory a uveď ho v zápisu nasazení.` : ''} ${CERSTVA_ROZHODNUTI} Pole commit je commit kolečka, ne commit zápisu. Selhání mimo kód kolečka vrať jako failed s infra: true a infra_trida: clovek (přihlášení nebo účet CLI, oprávnění, token, limit tarifu) nebo platforma (pauza nasazení, 5xx, incident na status stránce platformy; důkaz citací v duvod). ${deployOkno ? `Zakázané okno nasazení: ${deployOkno}; když do něj spadáš, počkej do jeho konce a ještě 10 minut rezervy, jen když to celé trvá nejvýš ~60 minut; jinak odklad (níže).` : 'Zakázané okno nasazení z runbooku respektuj s rezervou deseti minut.'} ${ODKLAD}${appPristup ? ` Pokyny majitele k prostředí a nasazení jsou závazné a mají přednost před skripty repa (skript, který nasazuje jinam nebo jinak, než pokyny říkají, nepoužij nebo doplň o správné parametry): ${appPristup}.` : ''}`} Formátovací kontrolu pouštěj jen nad soubory, které commituješ. Nikdy si nedomýšlej postup, který projekt nedokumentuje.${obnovaVeta('Deploy a E2E', true)}`,
-  { label: `deploy:kolečko:${k}`, phase: 'Deploy a E2E', agentType: 'dev-pipeline:deploy', schema: DEPLOY, ...M.sonM })
+Úkol: nasazení kolečka (běh ${k}).${bezpecnostniOpravy(secOpravy)} Po kontrole okna (níž) commit zbylých změn na vize větvi, když nějaké jsou: „kolecko: ${pozn}“. ${ZVEDNI} ${!runtimeDopad ? 'Projekt nasazuje uživatel: skonči commitem (nebo hashem HEAD při stromu beze změn), stav commit-only.' : `Deploy podle deploy konfigurace projektu${runbook ? ` (runbook: ${runbook})` : ' (sekce Deploy v CLAUDE.md projektu nebo docs/deploy.md)'}: marker docs/.deploy-unlocked vytvoř samostatným příkazem před deployem, počkej na terminální stav platformy (SUCCESS/FAILED/CRASHED) a vrať dva nezávislé doklady, že běží. Cíle nasazení urči podle mapy cesta → cíl z runbooku nad změnami od báze (git diff --name-only <báze>..HEAD), nikdy podle diffu jednoho commitu: báze je poslední commit se zprávou „zápis nasazení“ (git log --grep 'zápis nasazení' -1 --format=%H), když žádný není, git merge-base HEAD ${base}. Pravidlo git diff --stat <báze>..HEAD -- apps packages s importy změněných balíčků je jen záloha pro runbook bez mapy. Do cílů zahrň i ty, které nasadily stavby tohoto běhu (zápisy nasazení řezů ${cwd}/docs/e2e/rez-*-nasazeni*.md, řádky „příkaz:“): cíl ze zápisu, jehož cest se diff od báze dotkl, nasaď taky. Nasaď každý cíl, kterého se diff dotkl (i ten, který řez nenasadil), příkazem z runbooku i s prostředím a přepínači, které předepisuje, a pole health začni řádkem „aplikace: <app>@<verze nebo deployment id> nasazeno | <app> nenasazeno (<důvod z diffu>) | …“. Po nasazení pořiď u každého cíle doklad prostředí, který předepisuje runbook (cíl běží v prostředí, které runbook jmenuje), a uveď ho v health; doklad, který nesedí, je failed s důvodem. Zkoušku kritických cest pouští nasazovací příkaz projektu sám před přepnutím provozu: sám ji nepouštěj, její výsledek opiš z výstupu příkazu podle runbooku do kriticke_cesty (stav prosly nebo selhaly, v detail počet cest a první selhaná) a do zápisu nasazení řádkem „Kritické cesty: prošly | selhaly | projekt nemá“ s detailem. Když projekt zkoušku nemá nebo ji nasazovací příkaz nepustil, vrať stav projekt-nema a v detail napiš, co ve výstupu chybí. Zkouška, která selhala, je failed bez infra.${kritickeSeznam ? ` Seznam kritických cest projektu: ${kritickeSeznam}.` : ''} Zápis nasazení kolečka (čas, commit, co se nasadilo, u každého cíle řádek „příkaz: <příkaz doslova, jak jsi ho spustil>“ s hodnotou tajemství nahrazenou jménem proměnné, řádek kritických cest, doklady; další nasazení kolečka připiš pod předchozí) zapiš do ${zapisNasazeni} a commitni ho samostatně zprávou „kolecko: zápis nasazení“ až po commitu kolečka; vrať report_path, commit_zapisu a příkazy po cílech v prikazy. Do zápisu přidej řádek „Dveře: jednosměrné | obousměrné · Dosah: <web | admin | data | zóna | platforma>“ (jednosměrné, když nasazení nese migraci, zápis podle Povolení, odeslání zprávy, mazání nebo cokoli, co jeden revert nevrátí) a totéž vrať v dvere a dosah.${noveKroky.length ? ` Oprava po E2E vyžaduje nový krok po nasazení s oporou v Povolení: ${noveKroky.map(kr => `${kr.krok} (důvod: ${kr.duvod}; opora: ${kr.opora})`).join(' | ').slice(0, 1200)}; proveď ho po nasazení v účelu a hranicích citované opory a uveď ho v zápisu nasazení.` : ''} ${CERSTVA_ROZHODNUTI} Pole commit je commit kolečka, ne commit zápisu. Selhání mimo kód kolečka vrať jako failed s infra: true a infra_trida: clovek (přihlášení nebo účet CLI, oprávnění, token, limit tarifu) nebo platforma (pauza nasazení, 5xx, incident na status stránce platformy; důkaz citací v duvod). ${deployOkno ? `Zakázané okno nasazení: ${deployOkno}; když do něj spadáš, počkej do jeho konce a ještě 10 minut rezervy, jen když to celé trvá nejvýš ~60 minut; jinak odklad (níže).` : 'Zakázané okno nasazení z runbooku respektuj s rezervou deseti minut.'} ${ODKLAD}${appPristup ? ` Pokyny majitele k prostředí a nasazení jsou závazné a mají přednost před skripty repa (skript, který nasazuje jinam nebo jinak, než pokyny říkají, nepoužij nebo doplň o správné parametry): ${appPristup}.` : ''}${hypNasazeni ? ` Pokyny orchestrátora k tomuto nasazení, doslova: „${hypNasazeni}“. Proveď je spolu s runbookem; když odporují runbooku nebo pokynům majitele, mezi nimi nevybírej: nic nenasazuj a vrať failed s infra: true, infra_trida: clovek a důvodem, který jmenuje pokyn i místo, se kterým se rozchází.` : ''}`} Formátovací kontrolu pouštěj jen nad soubory, které commituješ. Nikdy si nedomýšlej postup, který projekt nedokumentuje.${obnovaVeta('Deploy a E2E', true)}`,
+  { label: `deploy:kolečko:${k}`, phase: 'Deploy a E2E', agentType: 'dev-pipeline:deploy', schema: DEPLOY, ...M.sonM }).then(normDeploy)
 
 // Živý systém (1.12.0, spec A6, jako ve stavbě): Povolení se dává na účel a hranice, ne na počet zápisů; zápis mimo ně verifikátor neprovede
 // a kritérium vrátí jako PASS-částečně, když zbytek dokládá jmenovaný test, jinak jako vadné (otázka pro majitele). Čerstvá rozhodnutí (spec K2): rámec nese rozhodnutí majitele ze startu bloku, agent,
 // který smí zapsat do živého systému, je čte ze souboru. Stránka pastí projektu (spec K4): zadání ji jmenuje, jinak ji verifikátor nečte.
+const ZIVY_UDRZBA = ' V údržbovém běhu se Povolení nerozšiřuje a otázka pro majitele tu neplatí: takové kritérium nevracej ve vadna_kriteria, vrať ho v jen_testem (kritérium a který zápis Povolení nepokrývá, jednou větou) a do žádného jiného seznamu ho nedávej.'
+const sberJenTestem = r => { if (udrzba && r) st.jenTestem.push(...cisty(r.jen_testem).map(x => x.slice(0, 400))); return r }
 const CERSTVA_ROZHODNUTI = 'Před prvním zápisem do živého systému přečti pole rozhodnuti_majitele v docs/.run-args.json; novější položka platí a má přednost před zadáním i scénářem.'
 const ZIVY_E2E = 'V živém systému zapisuj jen v účelu a hranicích Povolení vize a počet zápisů nehlídej; maž jen to, co běh sám založil, nebo co Povolení jmenuje. Zápis mimo účel nebo hranice neprováděj: kritérium, které ho potřebuje, vrať jako PASS-částečně v castecna_kriteria, když jeho zbytek dokládá jmenovaný test (test jmenuj); jen bez takového testu ho vrať ve vadna_kriteria jako nesplnitelné v prostředí E2E a napiš, který zápis Povolení nepokrývá (otázka pro majitele).'
 const ZIVY_SCENARE = 'Zápis do živého systému piš do scénářů jen v účelu a hranicích Povolení citovaného doslova (systém, účet, účel, hranice); strop počtu zápisů do scénářů nepiš.'
@@ -813,7 +967,7 @@ const PASTI_CTI = `Stránku pastí ověřování ${cwd}/docs/e2e/pasti.md, když
 const CEKANI_NA_CAS = '**Čekání na čas.** Kritérium, krok nebo scénář, který potřebuje data vznikající časem (provoz, plánované úlohy, činnost uživatelů, den, noc), změří běh nad daty, která sám vyrobí podle Povolení vize (ruční spuštění, testovací data, kratší okno), hned po nasazení. Na organický čas běh čeká jen tam, kde to vize výslovně vede jako rozhodnutí majitele s odhadem, o kolik hodin se běh prodlouží. Když Povolení výrobu dat nepokrývá, kritérium není „nesplnitelné v prostředí E2E“: je to otázka pro majitele (rozšířit Povolení, nebo čekat).'
 const sestavE2E = () => runSePredavkou(`${ramec}
 
-Úkol: ${jenKriteria.length ? `obnova přeměřuje jen vybraná kritéria podle značek, scénáře z minulého kola platí: soubor ${e2ePath} nepřepisuj ani nepřečíslovávej, jen z něj vrať kriterii a e2e_sekce. Když soubor chybí, ` : ''}sestav E2E scénáře kolečka do ${e2ePath}. Zdroje: commity kolečka (\`git log ${base}..HEAD --oneline\`, commity se zprávou „kolecko:“ a „fix(security):“ od začátku kolečka) s jejich \`--stat\`, reporty ${cisty(st.reports).slice(-8).join(', ') || 'kolečka'} (jen sekce opravených nálezů) a tail docs/journal.md. Pravidla kritérií podle ${a.plugin_root ? `${a.plugin_root}/agents/prd.md` : 'agenta prd pluginu dev-pipeline'} (sekce Akceptační kritéria a E2E scénáře): každé kritérium na viditelném chování, záporné kritérium jmenuje šev, u čísel dotaz k přepočtu místo holé hodnoty, žádné výčty jmen souborů ani opsaná čísla, žádné kritérium závislé na commitu. Pokryj: každou opravu kolečka s dopadem na uživatele nebo data (regrese) a smoke průchod ploch, kterých se vize dotkla (z journalu), nejvýš 20 kritérií. Když kolečko nezměnilo kód, napiš jen smoke průchod do 5 kritérií. Kritéria čísluj AK1, AK2 … (nikdy K: K jsou části řezu) a každé začni názvem do 6 slov: „**AKn Název.** …“. Rozděl je do sekcí nadpisem ## po plochách a sekce vrať v e2e_sekce s počtem kritérií a odhadem doba_min, u sekce s čekáním i cekani_min, u sekce, kterou nejde měřit souběžně, bez_soubehu, a oblasti. ${CEKANI_NA_CAS} Povolení si přečti ze sekce „Mantinely a Povolení“ vize ${a.vize}. ${ZIVY_SCENARE} Kritérium nad populací, která vzniká časem (běhy plánovaných úloh, provoz, činnost uživatelů), buď vyrobí ve scénáři přípravný krok po nasazení kolečka ručním během podle Povolení (citace Povolení, počet běhů, odhad doby), nebo ho nenapiš a vrať v rozhodnuti s důvodem; za neměřitelné ho nikdy nepiš. Nic jiného needituj.`,
+Úkol: ${jenKriteria.length ? `obnova přeměřuje jen vybraná kritéria podle značek, scénáře z minulého kola platí: soubor ${e2ePath} nepřepisuj ani nepřečíslovávej, jen z něj vrať kriterii a e2e_sekce. Když soubor chybí, ` : ''}sestav E2E scénáře kolečka do ${e2ePath}. Zdroje: commity kolečka (\`git log ${base}..HEAD --oneline\`, commity se zprávou „kolecko:“ a „fix(security):“ od začátku kolečka) s jejich \`--stat\`, reporty ${cisty(st.reports).slice(-8).join(', ') || 'kolečka'} (jen sekce opravených nálezů) a tail docs/journal.md. Pravidla kritérií podle ${a.plugin_root ? `${a.plugin_root}/agents/prd.md` : 'agenta prd pluginu dev-pipeline'} (sekce Akceptační kritéria a E2E scénáře): každé kritérium na viditelném chování, záporné kritérium jmenuje šev, u čísel dotaz k přepočtu místo holé hodnoty, žádné výčty jmen souborů ani opsaná čísla, žádné kritérium závislé na commitu. Pokryj: každou opravu kolečka s dopadem na uživatele nebo data (regrese) a smoke průchod ploch, ${udrzba ? 'kterých se dotkly opravy tohoto běhu (commity kolečka)' : 'kterých se vize dotkla (z journalu)'}, nejvýš 20 kritérií. Když kolečko nezměnilo kód, napiš jen smoke průchod do 5 kritérií. Kritéria čísluj AK1, AK2 … (nikdy K: K jsou části řezu) a každé začni názvem do 6 slov: „**AKn Název.** …“. Rozděl je do sekcí nadpisem ## po plochách a sekce vrať v e2e_sekce s počtem kritérií a odhadem doba_min, u sekce s čekáním i cekani_min, u sekce, kterou nejde měřit souběžně, bez_soubehu, a oblasti. ${CEKANI_NA_CAS} Povolení si přečti ze sekce „Mantinely a Povolení“ vize ${a.vize}. ${ZIVY_SCENARE} Kritérium nad populací, která vzniká časem (běhy plánovaných úloh, provoz, činnost uživatelů), buď vyrobí ve scénáři přípravný krok po nasazení kolečka ručním během podle Povolení (citace Povolení, počet běhů, odhad doby), nebo ho nenapiš a vrať ${udrzba ? 'v jen_testem' : 'v rozhodnuti s důvodem'}; za neměřitelné ho nikdy nepiš.${udrzba ? ' Údržbový běh Povolení nerozšiřuje a majitele se na ně neptá, proto tu otázka pro majitele neplatí: kritérium, jehož živé změření by potřebovalo zápis nebo výrobu dat mimo Povolení dokumentu údržby, do scénářů nepiš, nevracej ho v rozhodnuti a vrať ho v jen_testem (kritérium a proč, jednou větou); jeho opravu dokládá jen test.' : ''} Nic jiného needituj.`,
   { label: 'e2e-scénáře:kolečko', phase: 'Deploy a E2E', agentType: 'general-purpose', schema: SESTAV, ...M.opusM })
 
 // Skupiny sekcí (1.11.0, spec G1, jako ve stavbě): sekce s odhadem doby od nejdelší do skupin s cílem ~20 min a nejvýš 12 kritérii; sekce bez
@@ -956,8 +1110,8 @@ const e2e = async (k, o = {}) => {
 const e2eNic = (x, k) => x && !x.chybi ? '' : x ? x.chybi : nic(`${runtimeDopad ? 'e2e' : 'kriteria'}:kolečko:${k}`, 'verifikátor')
 const e2eProhlizec = (k, o) => runSePredavkou(`${ramec}
 
-Úkol: E2E verifikace kolečka, kolo ${k}${o.sekce ? ` (verifikátor ${o.cast} z ${o.pocet}${o.samostatne ? '' : ' souběžných'})` : ''}: projdi scénáře z ${e2ePath} proti běžící aplikaci${appPristup ? ` (přístup: ${appPristup})` : ' (přístup podle CLAUDE.md projektu)'}${o.sekce ? `, ale VÝHRADNĚ sekce: ${o.sekce.join(' | ')}; ${o.samostatne ? 'ostatní sekce už ověřili ostatní verifikátoři a nad aplikací teď běžíš sám' : 'ostatní verifikátoři souběžně ověřují ostatní sekce nad touž aplikací'}, do jejich dat nesahej` : ''}${o.jen ? `. Obnova: přeměř VÝHRADNĚ tato kritéria: ${o.jen.join(' | ')}; ostatní verdikty se přebírají z minulého kola, jejich plochy neměř a do seznamů kritérií dej jen přeměřená` : ''}${o.fail ? `. Kolo 2 po opravě: přeměř VÝHRADNĚ kritéria, která v kole 1 selhala: ${o.fail.join(' | ')}; u ostatních jen ověř, že se jejich plocha načte bez chyby (smoke), verdikty z kola 1 nepřeměřuj a do seznamů kritérií dej jen přeměřená; smoke selhání vrať ve fail_kriteria s předponou „smoke:“` : ''}, verdikt per kritérium PASS / PASS-částečně / FAIL s důkazy do reportu ${o.report}. ${PASTI_CTI} Neověřuješ kód: nezakládej worktree, nic neinstaluj, nespouštěj testy ani typecheck. Prohlížeč bez okna (bez --headed), na konci agent-browser close. Nasazení není tvoje fáze: nic nenasazuješ a handoff nečteš; když nasazená revize není commit kolečka (shodu uznej i u pozdějšího commitu, který od něj mění jen docs/) nebo přihlášení nefunguje, vrať to v prostredi_nasazeni a kritéria neměř. Čísla přepočítej sám dotazem ze scénáře, nikdy je nepřebírej z journalu ani z reportů. Kritérium, které nejde poctivě vyhodnotit (nesplnitelné v prostředí E2E, koliduje s jiným kritériem nebo Ne-cílem vize, nález je předřezový a mimo rozsah), dej do vadna_kriteria s dokladem druhu; do fail ho nepočítej. Kritérium, jehož měření nejde provést kvůli prostředí (nestálá síť, chyba cizí služby, měřicí stanoviště je tento stroj proti produkci), vrať hned v tomto kole v prostredi s důkazem a návrhem (odkud měřit, nebo přijmout), ne jako FAIL. Vadu čitelnosti, která kritérium neshazuje, vrať v citelnost, ne jako FAIL. Každé změřené kritérium vrať v právě jednom seznamu (pass_kriteria jen značky, částečná, FAIL, vadná, prostředí), počty z nich skládá blok; závažné nálezy mimo kritéria (bezpečnost, data) vrať zvlášť od kosmetických. ${ZIVY_E2E} ${CERSTVA_ROZHODNUTI} Testovací data s prefixem ${o.sekce ? `[E2E-${o.cast}]` : '[E2E]'}, po sobě ukliď.${obnovaVeta('Deploy a E2E')}`,
-  { label: `e2e:kolečko:${k}${o.sekce ? `:${o.cast}` : ''}`, phase: 'Deploy a E2E', agentType: 'dev-pipeline:e2e-verifier', schema: E2E, ...M.opusM })
+Úkol: E2E verifikace kolečka, kolo ${k}${o.sekce ? ` (verifikátor ${o.cast} z ${o.pocet}${o.samostatne ? '' : ' souběžných'})` : ''}: projdi scénáře z ${e2ePath} proti běžící aplikaci${appPristup ? ` (přístup: ${appPristup})` : ' (přístup podle CLAUDE.md projektu)'}${o.sekce ? `, ale VÝHRADNĚ sekce: ${o.sekce.join(' | ')}; ${o.samostatne ? 'ostatní sekce už ověřili ostatní verifikátoři a nad aplikací teď běžíš sám' : 'ostatní verifikátoři souběžně ověřují ostatní sekce nad touž aplikací'}, do jejich dat nesahej` : ''}${o.jen ? `. Obnova: přeměř VÝHRADNĚ tato kritéria: ${o.jen.join(' | ')}; ostatní verdikty se přebírají z minulého kola, jejich plochy neměř a do seznamů kritérií dej jen přeměřená` : ''}${o.fail ? `. Kolo 2 po opravě: přeměř VÝHRADNĚ kritéria, která v kole 1 selhala: ${o.fail.join(' | ')}; u ostatních jen ověř, že se jejich plocha načte bez chyby (smoke), verdikty z kola 1 nepřeměřuj a do seznamů kritérií dej jen přeměřená; smoke selhání vrať ve fail_kriteria s předponou „smoke:“` : ''}, verdikt per kritérium PASS / PASS-částečně / FAIL s důkazy do reportu ${o.report}. ${PASTI_CTI} Neověřuješ kód: nezakládej worktree, nic neinstaluj, nespouštěj testy ani typecheck. Prohlížeč bez okna (bez --headed), na konci agent-browser close. Nasazení není tvoje fáze: nic nenasazuješ a handoff nečteš; když nasazená revize není commit kolečka (shodu uznej i u pozdějšího commitu, který od něj mění jen docs/) nebo přihlášení nefunguje, vrať to v prostredi_nasazeni a kritéria neměř. Čísla přepočítej sám dotazem ze scénáře, nikdy je nepřebírej z journalu ani z reportů. Kritérium, které nejde poctivě vyhodnotit (nesplnitelné v prostředí E2E, koliduje s jiným kritériem nebo Ne-cílem vize, nález je předřezový a mimo rozsah), dej do vadna_kriteria s dokladem druhu; do fail ho nepočítej. Kritérium, jehož měření nejde provést kvůli prostředí (nestálá síť, chyba cizí služby, měřicí stanoviště je tento stroj proti produkci), vrať hned v tomto kole v prostredi s důkazem a návrhem (odkud měřit, nebo přijmout), ne jako FAIL. Vadu čitelnosti, která kritérium neshazuje, vrať v citelnost, ne jako FAIL. Každé změřené kritérium vrať v právě jednom seznamu (pass_kriteria jen značky, částečná, FAIL, vadná, prostředí), počty z nich skládá blok; závažné nálezy mimo kritéria (bezpečnost, data) vrať zvlášť od kosmetických. ${ZIVY_E2E}${udrzba ? ZIVY_UDRZBA : ''} ${CERSTVA_ROZHODNUTI} Testovací data s prefixem ${o.sekce ? `[E2E-${o.cast}]` : '[E2E]'}, po sobě ukliď.${obnovaVeta('Deploy a E2E')}`,
+  { label: `e2e:kolečko:${k}${o.sekce ? `:${o.cast}` : ''}`, phase: 'Deploy a E2E', agentType: 'dev-pipeline:e2e-verifier', schema: E2E, ...M.opusM }).then(sberJenTestem)
 const e2eKriteriaKolecka = k => runSePredavkou(`${ramec}
 
 Úkol: kolečko nemá runtime dopad (projekt nasazuje uživatel). Projdi kritéria z ${e2ePath} bod po bodu a každé dolož konkrétním důkazem (výstup příkazu, existence a obsah souboru, spuštěný test), verdikt per kritérium do ${rep('e2e', k)}. Kritérium, které nejde poctivě vyhodnotit, dej do vadna_kriteria s dokladem druhu, do fail ho nepočítej. Dočasné artefakty po sobě ukliď, pracovní strom nech čistý. Každé kritérium vrať v právě jednom seznamu (pass_kriteria jen značky, částečná, FAIL, vadná), počty z nich skládá blok.${obnovaVeta('Deploy a E2E')}`,
@@ -1025,7 +1179,7 @@ const celySeznam = xs => JSON.stringify((xs || []).map(x => { const t = typeof x
 // Závěr ověří hashe bezpečnostních commitů: v bez-dluhu fix agent hlásil commit, který nevznikl, a blok to nepoznal (řez 23).
 const close = souhrn => runSePredavkou(`${ramec}
 
-Úkol: závěr kolečka.${souhrn.security.length ? ` (0) Ověř bezpečnostní commity kolečka ${souhrn.security.join(', ')}: git cat-file -t <hash> musí vrátit commit; který ho nevrátí, vrať v chybejici_commity a v journalu ho uveď jako chybějící; hash nikdy nedopočítávej.` : ''} (1) Připoj do docs/journal.md heredocem záznam „Review kolečko“: datum, nálezy per kolo (${souhrn.kola}), co zásadního se změnilo (commity ${souhrn.commity.join(', ') || 'žádné'}), kolik přinesla která bezpečnostní metodika (${souhrn.metodiky}), odmítnuté nálezy s důvodem: ${celySeznam(souhrn.odmitnute)}${souhrn.jinak.length ? `, opravy jinak, než nález tvrdil: ${celySeznam(souhrn.jinak)}` : ''}, sporné položky a vadná kritéria k rozhodnutí uživatele: ${celySeznam(souhrn.rozhodnuti)}, E2E ${souhrn.e2e}. (2) Připoj do docs/follow-ups.md pod nadpis „## Kolečko“ tyto položky (jedna odrážka = jedna, s kontextem, bez duplicit proti existujícím; každá začíná značkami „[kolečko · <oblast>] [<osud>]“, které položky už nesou: oblast „obecné“ nebo „review“ nahraď modulem nebo plochou ze slovníku projektu, osud (rozhodnutí | oprava | nápad | obsah) nech, chybí-li, doplň, a text položky s osudem rozhodnutí začni „rozhodne majitel:“ (Cíl, Ne-cíl, Rozhodnutí, Povolení, právní nebo obsahová věc) nebo „rozhodne orchestrátor:“ (ostatní), když ho nenese, obojí podle ${tvar}, sekce Follow-ups): ${celySeznam(souhrn.follow_ups)}. Položku „zlevnit stráž: <test>“ vynech, když ji follow-ups pro tentýž test už otevřenou nesou.${souhrn.dluh.length ? ` (2b) Položky dluhu opravené vlnou kolečka přeškrtni ve follow-ups tvarem ~~…~~ VYŘEŠENO <dnešní datum>: kolečko (hledej je podle textu): ${celySeznam(souhrn.dluh)}.` : ''}${souhrn.dluhUz.length ? ` (2c) Položky dluhu, které vlna ověřila jako už vyřešené nebo bezpředmětné, přeškrtni tvarem ~~…~~ VYŘEŠENO dříve (ověřilo kolečko) (hledej je podle textu): ${celySeznam(souhrn.dluhUz)}.` : ''} (3) Pusť formátovač projektu na dotčené docs/*.md, když ho projekt má. (4) Vytvoř marker \`touch ${cwd}/docs/.review-passed\` a ověř, že existuje. (5) Smaž docs/.deploy-unlocked, když existuje. (6) Zapiš do ${cwd}/docs/.vysledek-kolecko.json (soubor celý přepiš) přesně tento JSON, beze změny a bez zkracování: ${JSON.stringify({ follow_ups: souhrn.follow_ups, odmitnute: souhrn.odmitnute, reports: souhrn.reports, dluh_opraveno: souhrn.dluh, dluh_uz_vyreseno: souhrn.dluhUz, kandidati_minirezu: st.kandidati, prostredi: dedupR(st.prostredi), rozhodnuti: souhrn.rozhodnuti, spory: cisty(st.spory) })}; cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné). Necommituj (commituje další krok), do kódu nesahej.`,
+Úkol: závěr kolečka.${souhrn.security.length ? ` (0) Ověř bezpečnostní commity kolečka ${souhrn.security.join(', ')}: git cat-file -t <hash> musí vrátit commit; který ho nevrátí, vrať v chybejici_commity a v journalu ho uveď jako chybějící; hash nikdy nedopočítávej.` : ''} (1) Připoj do docs/journal.md heredocem záznam „Review kolečko“: datum, nálezy per kolo (${souhrn.kola}), co zásadního se změnilo (commity ${souhrn.commity.join(', ') || 'žádné'}), kolik přinesla která bezpečnostní metodika (${souhrn.metodiky}), odmítnuté nálezy s důvodem: ${celySeznam(souhrn.odmitnute)}${souhrn.jinak.length ? `, opravy jinak, než nález tvrdil: ${celySeznam(souhrn.jinak)}` : ''}, sporné položky a vadná kritéria k rozhodnutí uživatele: ${celySeznam(souhrn.rozhodnuti)}, E2E ${souhrn.e2e}. (2) Připoj do docs/follow-ups.md pod nadpis „## Kolečko“ tyto položky (jedna odrážka = jedna, s kontextem, bez duplicit proti existujícím; každá začíná značkami „[kolečko · <oblast>] [<osud>]“, které položky už nesou: oblast „obecné“ nebo „review“ nahraď modulem nebo plochou ze slovníku projektu, osud (rozhodnutí | oprava | nápad | obsah) nech, chybí-li, doplň, a text položky s osudem rozhodnutí začni „rozhodne majitel:“ (Cíl, Ne-cíl, Rozhodnutí, Povolení, právní nebo obsahová věc) nebo „rozhodne orchestrátor:“ (ostatní), když ho nenese, obojí podle ${tvar}, sekce Follow-ups): ${celySeznam(souhrn.follow_ups)}. Položku „zlevnit stráž: <test>“ vynech, když ji follow-ups pro tentýž test už otevřenou nesou.${souhrn.dluh.length ? ` (2b) Položky dluhu opravené vlnou kolečka přeškrtni ve follow-ups tvarem ~~…~~ VYŘEŠENO <dnešní datum>: kolečko (hledej je podle textu): ${celySeznam(souhrn.dluh)}.` : ''}${souhrn.dluhUz.length ? ` (2c) Položky dluhu, které vlna ověřila jako už vyřešené nebo bezpředmětné, přeškrtni tvarem ~~…~~ VYŘEŠENO <dnešní datum>: už vyřešeno (ověřilo kolečko) (hledej je podle textu): ${celySeznam(souhrn.dluhUz)}.` : ''} (3) Pusť formátovač projektu na dotčené docs/*.md, když ho projekt má. (3b) Pusť kontroly projektu, které míří na dokumenty běhu v docs/ (follow-ups, journal, stráže nad textem; brána je vynechává): které to jsou a jak se pouštějí, přečti z pre-commit hooku projektu a z CLAUDE.md nebo runbooku. Porušení, které způsobil tvůj zápis z kroků (1) až (2c), oprav a formátovač i kontrolu pusť znovu; ostatní porušení neopravuj a vrať je v kontroly_docs, jedno na položku (kontrola, soubor a řádek, co hlásí). Když projekt takové kontroly nemá, vrať kontroly_docs prázdné. (4) Vytvoř marker \`touch ${cwd}/docs/.review-passed\` a ověř, že existuje. (5) Smaž docs/.deploy-unlocked, když existuje. (6) Zapiš do ${cwd}/docs/.vysledek-kolecko.json (soubor celý přepiš) přesně tento JSON, beze změny a bez zkracování: ${JSON.stringify({ follow_ups: souhrn.follow_ups, odmitnute: souhrn.odmitnute, reports: souhrn.reports, dluh_opraveno: souhrn.dluh, dluh_uz_vyreseno: souhrn.dluhUz, kandidati_minirezu: st.kandidati, prostredi: dedupR(st.prostredi), rozhodnuti: souhrn.rozhodnuti, spory: cisty(st.spory), prikazy: st.prikazy, kriticke_cesty: st.kritickeCesty, dluh: st.dluh, jen_testem: cisty(st.jenTestem) })}; cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné). Necommituj (commituje další krok), do kódu nesahej.`,
   { label: 'závěr:kolečko', phase: 'Závěr', agentType: 'general-purpose', schema: CLOSE, ...M.sonM })
 
 // ---------- opravná vlna: opravy → brána → commit ----------
@@ -1044,22 +1198,28 @@ function sluc(balicky) {
   }
   return out
 }
-async function vlna(faze, ph, zprava, balicky, fu = new Map(), fixer = fixBalicek) {
+// poOpravach (1.13.0, spec B3 a B2): kontrola návratů oprav před bránou; smí návrat balíčku přepsat a vrací detail selhání, nebo null.
+// Do navic přidá bezpečnostní opravy z vlastních oprav (jdou kroku commitu) a počet svých fix agentů.
+async function vlna(faze, ph, zprava, balicky, fu = new Map(), fixer = fixBalicek, poOpravach = null) {
   if (!balicky.length) { log(`${faze}: žádný balíček k opravě, brána a commit se vynechávají`); return { ok: true, fixAgentu: 0, vysledky: [] } }
   // Nejdelší balíček první: při stropu souběhu Workflow se dlouhý fix agent nesmí řadit na konec dávky (běh web-podzim).
   balicky = [...balicky].sort((x, y) => y.soubory.length - x.soubory.length)
   zelenaBrana = null
   // Balíček review nad 6 nálezů jde dávkami ve vlnách (fixBalicekDavkami); vlna dluhu má vlastní zadání a jde po balíčcích jako dřív.
   const vysledky = await parallel(balicky.map((b, i) => () => fixer === fixBalicek ? fixBalicekDavkami(faze, b, i) : fixer(faze, b.zdroje, b, i)))
+  const navic = { sec: [], fixAgentu: 0 }
+  const vadaOprav = poOpravach ? await poOpravach(balicky, vysledky, navic) : null
   followZOprav(balicky.map((b, i) => ({ f: vysledky[i], b })), fu)
   const opravy = vysledky.filter(Boolean)
-  const fixAgentu = opravy.reduce((s, f) => s + (Number(f.davek) || 1), 0)
+  const fixAgentu = opravy.reduce((s, f) => s + (Number(f.davek) || 1), 0) + navic.fixAgentu
   opravy.forEach(sber)
+  if (vadaOprav) return { ok: false, fixAgentu, detail: vadaOprav, neprovereno: true }
   const zmenil = opravy.some(zmenilo)
   if (opravy.some(f => f.rozsireny_zasah)) log(`${faze}: rozšířený zásah nahlášen (${opravy.filter(f => f.rozsireny_zasah).map(f => S(f.rozsireny_popis).slice(0, 80)).join(' | ')}); zkontroluje ho další kolo`)
   if (!zmenil) { log(`${faze}: opravy nic nezměnily, brána a commit se vynechávají`); return { ok: true, fixAgentu,vysledky } }
+  stromZmenen = true
   // Bezpečnostní balíčky, které něco změnily: jejich soubory a popis dostane krok commitu až po zelené bráně (bod 19).
-  const secOpravy = balicky.map((b, i) => (b.security || (vysledky[i] && vysledky[i].security)) && zmenilo(vysledky[i]) ? { soubory: b.soubory, popis: `${cisty(b.zdroje.flatMap(z => z.ids)).join(', ') || 'bezpečnostní nálezy'}: ${cisty(vysledky[i].zmenena_mista).slice(0, 6).join('; ')}` } : null).filter(Boolean)
+  const secOpravy = [...navic.sec, ...balicky.map((b, i) => (b.security || (vysledky[i] && vysledky[i].security)) && zmenilo(vysledky[i]) ? { soubory: b.soubory, popis: `${cisty(b.zdroje.flatMap(z => z.ids)).join(', ') || 'bezpečnostní nálezy'}: ${cisty(vysledky[i].zmenena_mista).slice(0, 6).join('; ')}` } : null).filter(Boolean)]
   const b = await brana(faze, ph)
   if (!b.ok) return { ok: false, fixAgentu,detail: b.detail }
   const c = await commit(faze, zprava, ph, secOpravy)
@@ -1074,6 +1234,8 @@ const zapisVerify = v => ({ typecheck: v.typecheck, proslo: v.proslo, selhalo: v
 const pomaleVidene = new Set()
 // Fáze poslední zelené brány, po které žádný fix agent nesahal do stromu (brána před nasazením se pak nepouští).
 let zelenaBrana = null
+// Některá oprava kolečka změnila strom (1.13.0, spec A4): kolečko s args.faze bez takové opravy nenasazuje a neměří E2E.
+let stromZmenen = false
 async function brana(faze, ph) {
   zelenaBrana = null
   let v = await verify(faze, 1, ph)
@@ -1095,87 +1257,107 @@ async function brana(faze, ph) {
 }
 
 // ---------- 1. thermo ----------
-vstup('Thermo')
-log(`kolečko vize ${S(a.vize)} nad ${base}...HEAD`)
+if (bezi('thermo')) vstup('Thermo')
+log(`${udrzba ? 'údržbový běh, kolečko nad dokumentem' : 'kolečko vize'} ${S(a.vize)} nad ${base}...HEAD`)
+if (udrzba) log(`režim údržby: po každé várce dluhu jedno kolo review, várek čitelnosti nejvýš ${varekCitelnosti}, obecného dluhu nejvýš ${varekDluhu}; kritérium E2E mimo stálé Povolení jde do jen_testem`)
+else if (varekCitelnosti < MAX_VAREK_CITELNOSTI || varekDluhu < MAX_VAREK_DLUHU) log(`stropy várek snížené args: čitelnost nejvýš ${varekCitelnosti}, obecný dluh nejvýš ${varekDluhu}`)
+if (fazeJen) log(`args.faze: běží ${fazeJen.join(', ')}, přeskočí se ${FAZE_VOLITELNE.filter(f => !fazeJen.includes(f)).join(', ') || 'nic'}; nasazení a E2E jen po opravě, která změnila strom`)
+else if (Array.isArray(a.faze)) log('args.faze je prázdné pole: běží všechny fáze jako bez pole')
+if (dluhBeh) log(`dluh: rozsah běhu, sběry berou jen položky follow-ups zapsané od commitu ${odCommitu}`)
 if (a.obnova && typeof a.obnova === 'object' && !obnovaIn) log('obnova bez od_faze ignorována: kolečko běží jako nové, bez značky obnovy')
 if (obnova) {
   if (odFazeIn === 'kolo 2') log('obnova: fáze kolo 2 už neexistuje (kolo pěti čoček zrušeno), obnova jde od bezpečnosti')
+  if (odFazeIn === 'e2e') log('obnova: E2E patří do fáze nasazení, obnova jde od deploy')
   if (obnovaOd < 0) log(`obnova: neznámá fáze „${S(a.obnova.od_faze)}“ (platí ${FAZE.map(([, k]) => k).join(', ')}), přeměří se všechno od thermo`)
   if (obnova.znacka === 'bez značky') log('obnova: chybí značka; další obnova bez nové značky vrátí brány této obnovy z cache')
   log(`obnova od fáze ${FAZE[obnova.od][1]} (značka ${obnova.znacka}): brána, commit, deploy a E2E od ní se přeměří, review se vrátí z cache`)
   if (obnovaIn.bez_cache === true) log('obnova: bez_cache kolečko ignoruje (nemá pokusy ani obnova-stav; fáze od od_faze se přeměří jako při každé obnově)')
   if (obnovaAppPristup || obnovaRozhodnuti) log(`obnova: nové ${[obnovaAppPristup ? 'pokyny k prostředí' : '', obnovaRozhodnuti ? 'rozhodnutí majitele' : ''].filter(Boolean).join(' a ')} platí od fáze ${FAZE[obnova.od][1]}`)
 }
-const th = await thermo()
-if (!th) return selhani('thermo', nic('thermo:kolečko', 'thermo agent'))
-st.reports.push(th.report_path)
-st.thermo = { nalezu: th.nalezu, blokeru: th.blokeru, opraveno: 0 }
-log(`thermo: ${th.nalezu} nálezů, ${th.blokeru} blokujících, soubory BLOCKER/HIGH a jejich náprav: ${thermoSoubory(th).length}`)
-if (thermoSoubory(th).length) {
-  zelenaBrana = null
-  const f = await fixThermo(th); sber(f)
-  if (f) {
-    st.thermo.opraveno = f.opraveno
-    if (zmenilo(f)) {
-      const b = await brana('thermo', 'Thermo'); if (!b.ok) return selhani('thermo', b.detail)
-      const c = await commit('thermo', 'kolecko: thermo', 'Thermo')
-      if (!c || c.stav === 'failed') { sberSecurity(c); return selhani('thermo', c ? `commit selhal: ${S(c.duvod)}` : nic('commit:kolečko:thermo', 'deploy agent (commit)')) }
-      sberCommit(c)
-    }
-  } else log('thermo: fix agent nevrátil výsledek, nálezy zůstávají jako follow-up')
+if (!bezi('thermo')) log('thermo: fáze není v args.faze, přeskočena')
+else {
+  const th = await thermo()
+  if (!th) return selhani('thermo', nic('thermo:kolečko', 'thermo agent'))
+  st.reports.push(th.report_path)
+  st.thermo = { nalezu: th.nalezu, blokeru: th.blokeru, opraveno: 0 }
+  log(`thermo: ${th.nalezu} nálezů, ${th.blokeru} blokujících, soubory BLOCKER/HIGH a jejich náprav: ${thermoSoubory(th).length}`)
+  if (thermoSoubory(th).length) {
+    zelenaBrana = null
+    const f = await fixThermo(th); sber(f)
+    if (f) {
+      st.thermo.opraveno = f.opraveno
+      if (zmenilo(f)) {
+        stromZmenen = true
+        const b = await brana('thermo', 'Thermo'); if (!b.ok) return selhani('thermo', b.detail)
+        const c = await commit('thermo', 'kolecko: thermo', 'Thermo')
+        if (!c || c.stav === 'failed') { sberSecurity(c); return selhani('thermo', c ? `commit selhal: ${S(c.duvod)}` : nic('commit:kolečko:thermo', 'deploy agent (commit)')) }
+        sberCommit(c)
+      }
+    } else log('thermo: fix agent nevrátil výsledek, nálezy zůstávají jako follow-up')
+  }
 }
 
 // ---------- 2. code-review kolo 1 ----------
-vstup('Code-review 1')
-const ob = await oblastiReview()
-const vracene = (ob && Array.isArray(ob.oblasti) ? ob.oblasti : [])
-  .map(o => ({ nazev: S(o && o.nazev).trim().slice(0, 80) || 'oblast', cesty: cisty((o && o.cesty || []).map(norm)) }))
-  .filter(o => o.cesty.length)
-// Oblasti nad strop se slučují po sousedech do MAX_OBLASTI skupin, žádná se nezahodí (review 1.10.0 N16: kód mimo vrácené oblasti
-// by kolo 1 nikdo neprověřil a nikdo by to nevěděl).
-const oblasti = vracene.length > MAX_OBLASTI
-  ? Array.from({ length: MAX_OBLASTI }, (_, g) => vracene.filter((_, i) => Math.floor(i * MAX_OBLASTI / vracene.length) === g))
-    .map(sk => ({ nazev: sk.map(o => o.nazev).join(' + '), cesty: cisty(sk.flatMap(o => o.cesty)) }))
-  : vracene
-// Pokrytí (ověření review 1.10.0, N16): adresář změn větve, který žádná oblast nepokrývá (cesta oblasti je tentýž adresář nebo jeho
-// předek), by kolo 1 nikdo neprověřil. Nepokryté jdou do nové oblasti, když je jich méně než MAX_OBLASTI, jinak do poslední.
-// Jedna oblast znamená review celé větve jedním reviewerem, tam se pokrytí neměří.
-const bezLomitka = x => S(x).trim().replace(/^\.\//, '').replace(/\/+$/, '')
-const adresare = ob ? cisty((ob.vsechny_adresare || []).map(x => bezLomitka(norm(x)))).filter(x => x && !/^docs(\/|$)/.test(x)) : []
-if (ob && oblasti.length > 1) {
-  if (!adresare.length) log('review 1: rozdělení nevrátilo vsechny_adresare, pokrytí oblastí nejde ověřit')
-  const kryje = d => oblasti.some(o => o.cesty.some(c => { const p = bezLomitka(c); return p === d || d.startsWith(`${p}/`) }))
-  const nepokryte = adresare.filter(d => !kryje(d))
-  if (nepokryte.length) {
-    if (oblasti.length < MAX_OBLASTI) oblasti.push({ nazev: 'nezařazené', cesty: nepokryte })
-    else { const o = oblasti[oblasti.length - 1]; o.cesty = cisty([...o.cesty, ...nepokryte]) }
-    log(`review 1: ${nepokryte.length} adresářů změn větve mimo oblasti přidáno ${oblasti[oblasti.length - 1].nazev === 'nezařazené' ? 'do nové oblasti „nezařazené“' : `do poslední oblasti „${oblasti[oblasti.length - 1].nazev}“`}: ${nepokryte.join(', ').slice(0, 2000)}`)
+if (!bezi('kolo 1')) {
+  log('code-review kolo 1: fáze není v args.faze, přeskočena')
+  // Commity bez review ze staveb by bez kola 1 zůstaly bez review beze stopy: jdou do follow-ups.
+  if (bezReview.length) {
+    log(`code-review kolo 1 přeskočeno: ${bezReview.length} commitů bez review ze staveb zůstává bez review, jdou do follow-ups`)
+    for (const x of bezReview) st.follow_ups.push(sOsudem(`commit ${x.commit}${x.popis ? ` (${x.popis})` : ''} šel ve stavbě bez review a kolo 1 kolečka neběželo`, { oblast: 'review', osud: 'oprava' }))
   }
+} else {
+  vstup('Code-review 1')
+  const ob = await oblastiReview()
+  const vracene = (ob && Array.isArray(ob.oblasti) ? ob.oblasti : [])
+    .map(o => ({ nazev: S(o && o.nazev).trim().slice(0, 80) || 'oblast', cesty: cisty((o && o.cesty || []).map(norm)) }))
+    .filter(o => o.cesty.length)
+  // Oblasti nad strop se slučují po sousedech do MAX_OBLASTI skupin, žádná se nezahodí (review 1.10.0 N16: kód mimo vrácené oblasti
+  // by kolo 1 nikdo neprověřil a nikdo by to nevěděl).
+  const oblasti = vracene.length > MAX_OBLASTI
+    ? Array.from({ length: MAX_OBLASTI }, (_, g) => vracene.filter((_, i) => Math.floor(i * MAX_OBLASTI / vracene.length) === g))
+      .map(sk => ({ nazev: sk.map(o => o.nazev).join(' + '), cesty: cisty(sk.flatMap(o => o.cesty)) }))
+    : vracene
+  // Pokrytí (ověření review 1.10.0, N16): adresář změn větve, který žádná oblast nepokrývá (cesta oblasti je tentýž adresář nebo jeho
+  // předek), by kolo 1 nikdo neprověřil. Nepokryté jdou do nové oblasti, když je jich méně než MAX_OBLASTI, jinak do poslední.
+  // Jedna oblast znamená review celé větve jedním reviewerem, tam se pokrytí neměří.
+  const bezLomitka = x => S(x).trim().replace(/^\.\//, '').replace(/\/+$/, '')
+  const adresare = ob ? cisty((ob.vsechny_adresare || []).map(x => bezLomitka(norm(x)))).filter(x => x && !/^docs(\/|$)/.test(x)) : []
+  if (ob && oblasti.length > 1) {
+    if (!adresare.length) log('review 1: rozdělení nevrátilo vsechny_adresare, pokrytí oblastí nejde ověřit')
+    const kryje = d => oblasti.some(o => o.cesty.some(c => { const p = bezLomitka(c); return p === d || d.startsWith(`${p}/`) }))
+    const nepokryte = adresare.filter(d => !kryje(d))
+    if (nepokryte.length) {
+      if (oblasti.length < MAX_OBLASTI) oblasti.push({ nazev: 'nezařazené', cesty: nepokryte })
+      else { const o = oblasti[oblasti.length - 1]; o.cesty = cisty([...o.cesty, ...nepokryte]) }
+      log(`review 1: ${nepokryte.length} adresářů změn větve mimo oblasti přidáno ${oblasti[oblasti.length - 1].nazev === 'nezařazené' ? 'do nové oblasti „nezařazené“' : `do poslední oblasti „${oblasti[oblasti.length - 1].nazev}“`}: ${nepokryte.join(', ').slice(0, 2000)}`)
+    }
+  }
+  if (!ob) log('review 1: rozdělení do oblastí nevrátilo výsledek, celá větev jde jednomu reviewerovi')
+  else log(`review 1: ${oblasti.length > 1 ? `${oblasti.length} oblastí (${oblasti.map(o => o.nazev).join(', ')})` : 'jedna oblast, celá větev jednomu reviewerovi'}${S(ob.vynechano).trim() ? `; vynecháno: ${S(ob.vynechano).slice(0, 160)}` : ''}`)
+  if (vracene.length > MAX_OBLASTI) log(`review 1: rozdělení vrátilo ${vracene.length} oblastí, sloučeno do ${MAX_OBLASTI} skupin: ${oblasti.map(o => o.nazev).join(' | ')}`)
+  for (const o of oblasti.filter(o => o.cesty.length > MAX_CEST)) log(`review 1: oblast „${o.nazev}“ má ${o.cesty.length} cest, zadání nese ${MAX_CEST} a zbytek počtem; všechny: ${o.cesty.join(', ').slice(0, 3000)}`)
+  if (bezReview.length) log(`review 1: ${bezReview.length} commitů bez review ze staveb jde ${davkyBezReview.length} ${davkyBezReview.length === 1 ? 'vlastnímu reviewerovi' : `reviewerům po nejvýš ${BEZ_REVIEW_NA_AGENTA}`}`)
+  const labelyReview = [...(oblasti.length > 1 ? oblasti.map((o, i) => `review:kolečko:1:${i + 1}`) : ['review:kolečko:1']), ...davkyBezReview.map((d, j) => labelBezReview(j))]
+  const ulohyReview = [...(oblasti.length > 1 ? oblasti.map((o, i) => () => review1(o, i, oblasti.length)) : [() => review1(null, 0, 1)]), ...davkyBezReview.map((d, j) => () => reviewBezReview(j))]
+  const rs1 = await parallel(ulohyReview)
+  const chybiReview = rs1.map((r, i) => r ? '' : labelyReview[i]).filter(Boolean)
+  if (chybiReview.length) return selhani('code-review kolo 1', chybiReview.map(l => nic(l, 'code-review agent')).join('; '))
+  for (const r of rs1) if (r.report_path) st.reports.push(r.report_path)
+  const b1 = sluc(rs1.flatMap(r => balickyZ(r)))
+  const nalezu1 = rs1.reduce((n, r) => n + (Number(r.nalezu) || 0), 0), blok1 = rs1.reduce((n, r) => n + (Number(r.blokujicich) || 0), 0)
+  log(`review 1: ${nalezu1} nálezů, ${blok1} blokujících, ${b1.length} balíčků${rs1.length > 1 ? ` (${rs1.length} reviewerů)` : ''}`)
+  followMimoBalicky(rs1)
+  const v1 = await vlna('kolo 1', 'Code-review 1', 'kolecko: code-review kolo 1', b1, fuMapa(rs1))
+  st.review.kolo1 = { nalezu: nalezu1, blokujicich: blok1, fix_agentu: v1.fixAgentu, ...(rs1.length > 1 ? { revieweru: rs1.length } : {}), ...(bezReview.length ? { bez_review: bezReview.length } : {}) }
+  if (!v1.ok) return selhani('code-review kolo 1', v1.detail)
 }
-if (!ob) log('review 1: rozdělení do oblastí nevrátilo výsledek, celá větev jde jednomu reviewerovi')
-else log(`review 1: ${oblasti.length > 1 ? `${oblasti.length} oblastí (${oblasti.map(o => o.nazev).join(', ')})` : 'jedna oblast, celá větev jednomu reviewerovi'}${S(ob.vynechano).trim() ? `; vynecháno: ${S(ob.vynechano).slice(0, 160)}` : ''}`)
-if (vracene.length > MAX_OBLASTI) log(`review 1: rozdělení vrátilo ${vracene.length} oblastí, sloučeno do ${MAX_OBLASTI} skupin: ${oblasti.map(o => o.nazev).join(' | ')}`)
-for (const o of oblasti.filter(o => o.cesty.length > MAX_CEST)) log(`review 1: oblast „${o.nazev}“ má ${o.cesty.length} cest, zadání nese ${MAX_CEST} a zbytek počtem; všechny: ${o.cesty.join(', ').slice(0, 3000)}`)
-if (bezReview.length) log(`review 1: ${bezReview.length} commitů bez review ze staveb jde ${davkyBezReview.length} ${davkyBezReview.length === 1 ? 'vlastnímu reviewerovi' : `reviewerům po nejvýš ${BEZ_REVIEW_NA_AGENTA}`}`)
-const labelyReview = [...(oblasti.length > 1 ? oblasti.map((o, i) => `review:kolečko:1:${i + 1}`) : ['review:kolečko:1']), ...davkyBezReview.map((d, j) => labelBezReview(j))]
-const ulohyReview = [...(oblasti.length > 1 ? oblasti.map((o, i) => () => review1(o, i, oblasti.length)) : [() => review1(null, 0, 1)]), ...davkyBezReview.map((d, j) => () => reviewBezReview(j))]
-const rs1 = await parallel(ulohyReview)
-const chybiReview = rs1.map((r, i) => r ? '' : labelyReview[i]).filter(Boolean)
-if (chybiReview.length) return selhani('code-review kolo 1', chybiReview.map(l => nic(l, 'code-review agent')).join('; '))
-for (const r of rs1) if (r.report_path) st.reports.push(r.report_path)
-const b1 = sluc(rs1.flatMap(r => balickyZ(r)))
-const nalezu1 = rs1.reduce((n, r) => n + (Number(r.nalezu) || 0), 0), blok1 = rs1.reduce((n, r) => n + (Number(r.blokujicich) || 0), 0)
-log(`review 1: ${nalezu1} nálezů, ${blok1} blokujících, ${b1.length} balíčků${rs1.length > 1 ? ` (${rs1.length} reviewerů)` : ''}`)
-followMimoBalicky(rs1)
-const v1 = await vlna('kolo 1', 'Code-review 1', 'kolecko: code-review kolo 1', b1, fuMapa(rs1))
-st.review.kolo1 = { nalezu: nalezu1, blokujicich: blok1, fix_agentu: v1.fixAgentu, ...(rs1.length > 1 ? { revieweru: rs1.length } : {}), ...(bezReview.length ? { bez_review: bezReview.length } : {}) }
-if (!v1.ok) return selhani('code-review kolo 1', v1.detail)
 
 // ---------- 2b. dluh z follow-ups ----------
 // Vlna dluhu (§ 2.6): agent sběru vybere skriptem follow-ups.py otevřené položky [oprava] napříč všemi řezy (bez položek s neexistující
 // cestou, podle závažnosti před čerstvostí), nejvýš 40 na várku, a rozdělí je do disjunktních balíčků po souborech; fix agenti je opraví,
 // brána, commit. Várky jdou až tři, dokud každá něco vyřídí (běh zaklad-dat: vlna vzala 40 z 593 položek jen ze tří posledních řezů
-// a skončila za 24 minut). Závěr opravené přeškrtne, ověřené jako už vyřešené přeškrtne „VYŘEŠENO dříve“; odmítnuté „mimo soubory
+// a skončila za 24 minut). Závěr opravené přeškrtne, ověřené jako už vyřešené přeškrtne „VYŘEŠENO <datum>: už vyřešeno“ (1.13.0, spec B4:
+// tvar bez data shazoval měřidlo projektu nad follow-ups); odmítnuté „mimo soubory
 // balíčku“ a „nový mechanismus“ jdou orchestrátorovi jako kandidáti mini-řezu.
 // Várky čitelnosti (1.12.0, spec N2): stavba vady čitelnosti z E2E neopravuje, zapisuje je do follow-ups s textem „čitelnost: <plocha>: <co>“.
 // Projekt s tisíci otevřených [oprava] by je v obecných várkách (nejvýš 3 × 40 podle závažnosti) nikdy nedostal na řadu, proto fáze začíná
@@ -1183,10 +1365,8 @@ if (!v1.ok) return selhani('code-review kolo 1', v1.detail)
 // položku bez nalezeného místa vynechá (bez_mista) a další várka ji podle řádku přeskočí. Řádky vzaté várkami čitelnosti obecný sběr vynechá
 // stejně jako řádky svých dřívějších várek (vynech, vzateTexty) a závěr je přeškrtne jako ostatní dluh. Počty čitelnosti nese návrat zvlášť
 // (dluh.citelnost), počty obecného dluhu je nezahrnují.
-vstup('Dluh')
-const DLUH_VARKA = 40
-const MAX_VAREK_DLUHU = 3
-const MAX_VAREK_CITELNOSTI = 5
+// Stropy várek (DLUH_VARKA, varekCitelnosti, varekDluhu) jsou v sekci rozsah kolečka.
+if (bezi('dluh')) vstup('Dluh')
 const DLUH = { type: 'object', required: ['balicky'], properties: {
   chyba: str('jen když skript follow-ups.py chybí nebo selhal: důvod; jinak nevyplňuj'),
   celkem: { type: 'integer', description: 'otevřené položky [oprava] ve follow-ups celkem' },
@@ -1204,19 +1384,145 @@ const CITELNOST = { type: 'object', required: ['balicky'], properties: {
 } }
 const sberDluhu = (varka, vynech, od) => runSePredavkou(`${ramec}
 
-Úkol: sběr dluhu z follow-ups${varka > 1 ? `, várka ${varka}` : ''} (nic neopravuješ, nic neškrtáš). Spusť \`python3 ${a.plugin_root}/scripts/follow-ups.py ${cwd} --osud oprava --json\` a vezmi otevřené položky [oprava] napříč všemi řezy a sekcemi${vynech.length ? ` kromě položek na řádcích ${vynech.join(', ')} (vzala je dřívější várka)` : ''}; položky, jejichž text (pole text výstupu) začíná „čitelnost:“, nevybírej, patří várkám čitelnosti. Vyřaď položky, jejichž cesta v repu neexistuje (\`test -e\`), a jejich počet vrať v bez_cesty. Zbylé seřaď podle závažnosti: nejdřív BLOKUJE, bezpečnost a data, pak „rozhodne orchestrátor“, pak ostatní; při stejné závažnosti novější řez dřív. Vyber prvních nejvýš ${DLUH_VARKA}, dej jim id D${od + 1}, D${od + 2}, … a rozděl je do nejvýš 8 balíčků po disjunktních množinách souborů (podle cesty v položce; položku bez cesty zařaď podle oblasti k balíčku, jehož souborů se týká, jinak ji vynech). Vrať balíčky s texty položek doslova a číslem řádku (radek z výstupu skriptu) a celkový počet otevřených položek [oprava]. Když skript chybí nebo selže, vrať prázdné balíčky a chyba s důvodem.`,
+Úkol: sběr dluhu z follow-ups${varka > 1 ? `, várka ${varka}` : ''} (nic neopravuješ, nic neškrtáš). Spusť \`python3 ${a.plugin_root}/scripts/follow-ups.py ${cwd} --osud oprava${odVolba} --json\` a vezmi otevřené položky [oprava] ${dluhBeh ? 'z jeho výstupu (volba --od-commitu vrací jen položky zapsané do follow-ups od začátku tohoto běhu; starší položky nesbírej ani jinou cestou)' : 'napříč všemi řezy a sekcemi'}${vynech.length ? ` kromě položek na řádcích ${vynech.join(', ')} (vzala je dřívější várka)` : ''}; položky, jejichž text (pole text výstupu) začíná „čitelnost:“, nevybírej, patří várkám čitelnosti. Vyřaď položky, jejichž cesta v repu neexistuje (\`test -e\`), a jejich počet vrať v bez_cesty. Zbylé seřaď podle závažnosti: nejdřív BLOKUJE, bezpečnost a data, pak „rozhodne orchestrátor“, pak ostatní; při stejné závažnosti novější řez dřív. Vyber prvních nejvýš ${DLUH_VARKA}, dej jim id D${od + 1}, D${od + 2}, … a rozděl je do nejvýš 8 balíčků po disjunktních množinách souborů (podle cesty v položce; položku bez cesty zařaď podle oblasti k balíčku, jehož souborů se týká, jinak ji vynech). Vrať balíčky s texty položek doslova a číslem řádku (radek z výstupu skriptu) a celkový počet otevřených položek [oprava]. Když skript chybí nebo selže, vrať prázdné balíčky a chyba s důvodem.`,
   { label: varka > 1 ? `dluh:kolečko:${varka}` : 'dluh:kolečko', phase: 'Dluh', agentType: 'general-purpose', schema: DLUH, ...M.sonM })
 const sberCitelnosti = (varka, vynech, od, bezMista) => runSePredavkou(`${ramec}
 
-Úkol: sběr čitelnosti z follow-ups${varka > 1 ? `, várka ${varka}` : ''} (nic neopravuješ, nic neškrtáš). Spusť \`python3 ${a.plugin_root}/scripts/follow-ups.py ${cwd} --osud oprava --text 'čitelnost:' --json\` a vezmi jen otevřené položky, jejichž text (pole text výstupu) začíná „čitelnost:“: vady čitelnosti z E2E všech řezů i kolečka; položku, která to slovo nese až uvnitř textu, vynech${vynech.length ? `. Vynech i položky na řádcích ${vynech.join(', ')} (vzala je dřívější várka)` : ''}${bezMista.length ? `${vynech.length ? ' a' : '. Vynech i položky'} na řádcích ${bezMista.join(', ')} (dřívější várka u nich místo nenašla)` : ''}. Jdi od novějšího řezu ke staršímu. Položky nenesou cestu: u každé dohledej místo v kódu podle plochy a textu položky (rg viditelného textu, komponenta nebo stránka plochy). Položku, jejíž místo nenajdeš, vynech, spočítej v bez_mista a její řádek vrať v bez_mista_radky. Vezmi prvních nejvýš ${DLUH_VARKA} položek s nalezeným místem, dej jim id D${od + 1}, D${od + 2}, … a rozděl je do nejvýš 8 balíčků po disjunktních množinách souborů, ve kterých se vady opravují. Vrať balíčky s texty položek doslova i se značkami („[řez NN · <oblast>] [oprava] čitelnost: …“), číslem řádku (radek z výstupu skriptu) a nalezeným místem (misto), a v celkem počet všech otevřených položek, jejichž text začíná „čitelnost:“. Když skript chybí nebo selže, vrať prázdné balíčky a chyba s důvodem.`,
+Úkol: sběr čitelnosti z follow-ups${varka > 1 ? `, várka ${varka}` : ''} (nic neopravuješ, nic neškrtáš). Spusť \`python3 ${a.plugin_root}/scripts/follow-ups.py ${cwd} --osud oprava --text 'čitelnost:'${odVolba} --json\` a vezmi jen otevřené položky, jejichž text (pole text výstupu) začíná „čitelnost:“: vady čitelnosti z E2E ${dluhBeh ? 'řezů tohoto běhu i kolečka (volba --od-commitu vrací jen položky zapsané do follow-ups od začátku tohoto běhu; starší položky nesbírej ani jinou cestou)' : 'všech řezů i kolečka'}; položku, která to slovo nese až uvnitř textu, vynech${vynech.length ? `. Vynech i položky na řádcích ${vynech.join(', ')} (vzala je dřívější várka)` : ''}${bezMista.length ? `${vynech.length ? ' a' : '. Vynech i položky'} na řádcích ${bezMista.join(', ')} (dřívější várka u nich místo nenašla)` : ''}. Jdi od novějšího řezu ke staršímu. Položky nenesou cestu: u každé dohledej místo v kódu podle plochy a textu položky (rg viditelného textu, komponenta nebo stránka plochy). Položku, jejíž místo nenajdeš, vynech, spočítej v bez_mista a její řádek vrať v bez_mista_radky. Vezmi prvních nejvýš ${DLUH_VARKA} položek s nalezeným místem, dej jim id D${od + 1}, D${od + 2}, … a rozděl je do nejvýš 8 balíčků po disjunktních množinách souborů, ve kterých se vady opravují. Vrať balíčky s texty položek doslova i se značkami („[řez NN · <oblast>] [oprava] čitelnost: …“), číslem řádku (radek z výstupu skriptu) a nalezeným místem (misto), a v celkem počet všech otevřených položek, jejichž text začíná „čitelnost:“. Když skript chybí nebo selže, vrať prázdné balíčky a chyba s důvodem.`,
   { label: varka > 1 ? `dluh:kolečko:čitelnost:${varka}` : 'dluh:kolečko:čitelnost', phase: 'Dluh', agentType: 'general-purpose', schema: CITELNOST, ...M.sonM })
-const ZUZENI_CITELNOSTI = ' Položky jsou vady čitelnosti z E2E: oprav je zúžením (text, popisek, formát hodnoty, jednotka, rozložení); novou funkci ani změnu rozhodovací logiky nedělej.'
+// Zastavená várka (1.13.0, review B1). Várka, kterou zastavila kontrola testů (spec B3) nebo review várky (spec B2), nesmí do commitu.
+// Kdyby její opravy zůstaly necommitnuté ve stromu, vzal by je první živý commit obnovy (commit dřívější várky téže fáze, commit
+// bezpečnosti, nasazení i závěru berou „zbylé změny“), dřív než by se kontrola opakovala. Blok je proto hned při zastavení odkládá
+// stranou: agent pustí scripts/zbytek-rezu.sh, který necommitnuté změny mimo docs/ uloží do patche a strom vrátí na poslední commit;
+// návrat patch jmenuje (zastavena_varka). Strom po zastavení tedy nenese nic neprověřeného, ať obnova přijde jakkoli.
+// Obnova od fáze dluh: zadání sběru, oprav, doplnění testu, review i odložení první průchod nemění, takže se zastavená várka vrátí
+// z cache až po odložení (stejný verdikt, stejný patch). Blok ji pak jednou zopakuje živě: zadání oprav nese větu o opakování,
+// cestu k patchi a značku obnovy, kontroly běží znovu. Opakuje se jen první zastavená várka průchodu a jen při obnově od fáze dluh.
+const ODLOZENI = { type: 'object', required: ['ok'], properties: {
+  ok: { type: 'boolean', description: 'true jen tehdy, když příkaz skončil kódem 0 a mimo docs/ nezůstala žádná necommitnutá změna' },
+  patch: str('cesta k patchi z výstupu příkazu; prázdné, když nebylo co uložit'), soubory: arr('uložené soubory z výstupu příkazu'),
+  ponechano: arr('soubory, které příkaz nechal ve stromu a do patche nedal'), duvod: str('při neúspěchu výstup příkazu'), predavka: PREDAVKA,
+} }
+let opakovaniVarky = null
+const opakujeSe = faze => !!opakovaniVarky && opakovaniVarky.faze === faze
+const opakovanaVeta = () => ` Várka se po zastavení opakuje: její dřívější opravy neprošly kontrolou a pracovní strom je nenese${opakovaniVarky.patch ? `; leží v patchi ${opakovaniVarky.patch} a opravu své položky z něj smíš převzít (git apply --include=<soubor> <patch>)` : ''}. Každou opravu ověř znovu proti položce.`
+const odlozVarku = (fazeVarky, proc, znovu) => runSePredavkou(`${ramec}
+
+Úkol: odložení zastavené várky kolečka (${fazeVarky}). Várka neprošla kontrolou a její opravy nesmí do commitu: ${proc.slice(0, 400)}. Opravy leží necommitnuté v pracovním stromě. Spusť \`bash ${a.plugin_root}/scripts/zbytek-rezu.sh ${cwd} 0\`: příkaz uloží necommitnuté změny mimo docs/ do patche v docs/e2e/ a strom vrátí na poslední commit. Odložení dělá jen tento příkaz; git stash, checkout ani restore sám nepouštěj. Vrať ok (true jen tehdy, když příkaz skončil kódem 0 a \`git status --porcelain -- . ':(exclude)docs'\` nic nevypíše), patch (cesta z výstupu příkazu; prázdné, když nebylo co uložit), soubory (uložené soubory z výstupu), ponechano (co příkaz nechal ve stromu) a při neúspěchu duvod (výstup příkazu). Nic neopravuj a necommituj; dokumenty v docs/ nech být.${znovu ? obnovaVeta('Dluh') : ''}`,
+  { label: `odložení:kolečko:${fazeVarky}`, phase: 'Dluh', agentType: 'dev-pipeline:deploy', schema: ODLOZENI, ...M.sonM })
+const obnovaOdDluhu = !!obnova && FAZE[obnova.od][1] === 'dluh'
+const zastavVarku = async (fazeVarky, detail, hned = false) => {
+  let z = await odlozVarku(fazeVarky, detail, hned || opakujeSe(fazeVarky))
+  // Neúspěšné odložení z přerušeného běhu se při obnově zkusí znovu živě (strom mezitím mohl uklidit orchestrátor).
+  if (!(z && z.ok === true) && obnovaOdDluhu && !hned && !opakujeSe(fazeVarky) && !agentiDole) z = await odlozVarku(fazeVarky, detail, true)
+  const odlozeno = !!(z && z.ok === true)
+  const patch = z ? norm(S(z.patch).trim()) : ''
+  const konec = odlozeno
+    ? (patch ? `várka není commitnutá, její opravy jsou odložené v ${patch} a strom je vrácen na poslední commit` : 'várka není commitnutá a strom nenese žádnou její změnu')
+    : `várka není commitnutá a její opravy se nepodařilo odložit (${z ? S(z.duvod).trim().slice(0, 200) || 'bez důvodu' : nic(`odložení:kolečko:${fazeVarky}`, 'agent odložení')}): zůstávají v pracovním stromě; obnov s od_faze „dluh:odlozit“ (blok je odloží jako první krok), nebo je předem odlož příkazem bash ${a.plugin_root}/scripts/zbytek-rezu.sh ${cwd} 0`
+  log(`${fazeVarky}: zastavená várka ${odlozeno ? `odložena${patch ? ` do ${patch}` : ' (nebylo co uložit)'}` : 'NEODLOŽENA, její opravy zůstávají v pracovním stromě'}`)
+  const zastavena_varka = { varka: fazeVarky, patch, ve_stromu: !odlozeno, soubory: cisty(z && z.soubory).map(norm).slice(0, 12), ...(cisty(z && z.ponechano).length ? { ponechano: cisty(z.ponechano).slice(0, 6) } : {}) }
+  // Neodložené zbytky: obnova_od nese doplněk, se kterým obnova začne fázi Dluh odložením; jinak by je vzal první živý commit.
+  return { odlozeno, patch, selhani: { detail: `${detail}; ${konec}`, navic: { zastavena_varka, ...(odlozeno ? {} : { obnova_od: 'dluh:odlozit' }) } } }
+}
+const ZUZENI_CITELNOSTI = ' Položky jsou vady čitelnosti z E2E: oprav je zúžením (text, popisek, formát hodnoty, jednotka, rozložení); novou funkci ani změnu rozhodovací logiky nedělej. Nový test se u těchto oprav nevyžaduje a pole testy nevyplňuj: ověří je E2E kolečka čtením plochy.'
+// Každá oprava dluhu s testem (1.13.0, spec B3): opravy dluhu šly do produkce bez testu a nic je živě neověřilo. Test napřed (červený),
+// pak oprava (zelený); položku bez možného testu agent neopravuje a odmítne s druhem „bez testu“ (zůstává otevřená). Várky čitelnosti
+// test nenesou: jejich zadání opravu omezuje na text a rozložení a ověří je E2E kolečka.
+const TEST_DLUHU = ' Každá oprava jde ven s testem: nejdřív napiš test, který bez opravy padá, a spusť ho (červený běh), pak oprav a spusť ho znovu (zelený běh). V testy vrať za každou opravenou položku její id, cestu k testu a jeden řádek výstupu červeného běhu. Položku, ke které takový test napsat nejde, neopravuj a odmítni ji s druhem „bez testu“. Soubor testu smíš založit nebo doplnit i mimo seznam souborů balíčku, když patří k opravovanému souboru; test cizího souboru neměň.'
 const fixDluh = (faze, zdroje, b, i, citelnost = false) => runSePredavkou(`${ramec}
 
-Úkol: oprav dluh z docs/follow-ups.md (vlna dluhu kolečka). Report ${cwd}/docs/follow-ups.md, tvoje nálezy: ${(b.polozky || []).map(x => x.id).join(', ')}. Položky: ${(b.polozky || []).map(x => `${x.id}: ${x.text}${x.misto ? ` [místo: ${x.misto}]` : ''}`).join(' · ').slice(0, 4000)}. Sahej jen do souborů: ${b.soubory.join(', ')}; jiné soubory mohou souběžně opravovat jiní agenti. Spouštěj jen dotčené testy a typecheck${rychleText}; plnou suitu nespouštěj, patří bráně. Každá položka je hypotéza: ověř proti kódu. Co už je vyřešené nebo bezpředmětné (kód věc řeší, soubor nebo mechanismus už neexistuje), neopravuj a vrať v uz_vyreseno_ids. Co míří vedle, odmítni s důvodem; nový mechanismus ani změnu kontraktu nebo rozhodovací logiky nedělej, takovou položku odmítni s druhem „nový mechanismus“, položku, jejíž oprava potřebuje soubory mimo tvůj balíček, s druhem „mimo soubory balíčku“, ostatní odmítnuté s druhem „jiné“. Ve follow-ups nic neškrtej (přeškrtne závěr). Identifikátory opravených položek vrať v opravene_ids. Necommituj.${citelnost ? ZUZENI_CITELNOSTI : ''} ${POSLEDNI_VARKA}${standardy}`,
+Úkol: oprav dluh z docs/follow-ups.md (vlna dluhu kolečka). Report ${cwd}/docs/follow-ups.md, tvoje nálezy: ${(b.polozky || []).map(x => x.id).join(', ')}. Položky: ${(b.polozky || []).map(x => `${x.id}: ${x.text}${x.misto ? ` [místo: ${x.misto}]` : ''}`).join(' · ').slice(0, 4000)}. Sahej jen do souborů: ${b.soubory.join(', ')}; jiné soubory mohou souběžně opravovat jiní agenti. Spouštěj jen dotčené testy a typecheck${rychleText}; plnou suitu nespouštěj, patří bráně. Každá položka je hypotéza: ověř proti kódu. Co už je vyřešené nebo bezpředmětné (kód věc řeší, soubor nebo mechanismus už neexistuje), neopravuj a vrať v uz_vyreseno_ids. Co míří vedle, odmítni s důvodem; nový mechanismus ani změnu kontraktu nebo rozhodovací logiky nedělej, takovou položku odmítni s druhem „nový mechanismus“, položku, jejíž oprava potřebuje soubory mimo tvůj balíček, s druhem „mimo soubory balíčku“, ostatní odmítnuté s druhem „jiné“. Ve follow-ups nic neškrtej (přeškrtne závěr). Identifikátory opravených položek vrať v opravene_ids. Necommituj.${citelnost ? ZUZENI_CITELNOSTI : TEST_DLUHU}${opakujeSe(faze) ? opakovanaVeta() : ''} ${udrzba ? VARKA_S_REVIEW : POSLEDNI_VARKA}${standardy}${opakujeSe(faze) ? obnovaVeta('Dluh') : ''}`,
   { label: `fix:kolečko:${faze}:${i + 1}`, phase: 'Dluh', agentType: 'dev-pipeline:fix', schema: FIX, ...M.opusM })
 const fixDluhCitelnost = (faze, zdroje, b, i) => fixDluh(faze, zdroje, b, i, true)
-if (!a.plugin_root) log('dluh: bez plugin_root se vlna dluhu nekoná (skript follow-ups.py)')
+// Doplnění testu (spec B3): jedno volání na balíček nad položkami, které první oprava vrátila v opravene_ids bez záznamu v testy. Agent
+// test doplní, nebo opravu položky ze stromu odstraní a odmítne ji „bez testu“. Značku obnovy nese jen v opakování várky (níž).
+const fixDluhTest = (faze, b, i, bez) => runSePredavkou(`${ramec}
+
+Úkol: doplň testy k opravám dluhu z docs/follow-ups.md (vlna dluhu kolečka), které v tomto balíčku souborů vznikly bez testu. Report ${cwd}/docs/follow-ups.md, tvoje nálezy: ${bez.map(x => x.id).join(', ')}. Položky: ${bez.map(x => `${x.id}: ${x.text}`).join(' · ').slice(0, 4000)}. Pracovní strom jejich opravy nese (git diff). Ke každé položce napiš test, který bez opravy padá: opravu dočasně odstav, spusť test a opiš jeden řádek červeného výstupu, opravu vrať a spusť test zelený. V testy vrať id položky, cestu k testu a řádek červeného běhu a id nech v opravene_ids. Položku, ke které takový test napsat nejde, nenech opravenou: její opravu ze stromu odstraň ručně (jen změny této položky) a odmítni ji s druhem „bez testu“. Sahej jen do souborů: ${b.soubory.join(', ')} a do souborů testů, které k nim patří; jiné soubory mohou souběžně měnit jiní agenti. Spouštěj jen dotčené testy a typecheck${rychleText}; plnou suitu nespouštěj, patří bráně. Ve follow-ups nic neškrtej. Necommituj.${standardy}${opakujeSe(faze) ? obnovaVeta('Dluh') : ''}`,
+  { label: `fix:kolečko:${faze}:${i + 1}:test`, phase: 'Dluh', agentType: 'dev-pipeline:fix', schema: FIX, ...M.opusM })
+// Kontrola testů po opravách várky dluhu (spec B3): položka v opravene_ids bez úplného záznamu v testy (id, test, červený běh) jde do
+// jednoho doplňovacího volání svého balíčku. Návrat balíčku se pak složí z obou volání: položka, kterou doplnění odmítlo, už není
+// opravená a nese druh „bez testu“ (zůstává otevřená, závěr ji nepřeškrtne). Položka bez testu i bez odmítnutí várku zastaví před bránou.
+const maTest = (f, id) => (f && Array.isArray(f.testy) ? f.testy : []).some(t => t && S(t.id).trim() === id && S(t.test).trim() && S(t.cervena).trim())
+const doplnTesty = faze => async (balicky, vysledky) => {
+  const kDoplneni = balicky.map((b, i) => ({ b, i, bez: vysledky[i] ? (b.polozky || []).filter(x => cisty(vysledky[i].opravene_ids).includes(x.id) && !maTest(vysledky[i], x.id)) : [] })).filter(x => x.bez.length)
+  if (!kDoplneni.length) return null
+  log(`${faze}: ${kDoplneni.reduce((n, x) => n + x.bez.length, 0)} oprav bez testu v ${kDoplneni.length} balíčcích (${kDoplneni.flatMap(x => x.bez.map(p => p.id)).join(', ')}), každý balíček dostane jedno doplňovací volání`)
+  const doplneni = await parallel(kDoplneni.map(x => () => fixDluhTest(faze, x.b, x.i, x.bez)))
+  const zbyva = []
+  kDoplneni.forEach((x, j) => {
+    const f = vysledky[x.i], d = doplneni[j]
+    const odm = new Map(((d && d.odmitnuto) || []).filter(o => o && S(o.id).trim()).map(o => [S(o.id).trim(), o]))
+    const vracene = x.bez.filter(p => odm.has(p.id))
+    const bezOboji = x.bez.filter(p => !odm.has(p.id) && !maTest(d, p.id))
+    const jeVracena = id => vracene.some(p => p.id === id)
+    const spoj = k => cisty([...(f[k] || []), ...((d && d[k]) || [])])
+    vysledky[x.i] = {
+      ...f,
+      opravene_ids: cisty(f.opravene_ids).filter(id => !jeVracena(id)),
+      opraveno: Math.max(0, (Number(f.opraveno) || 0) - vracene.length),
+      testy: [...(Array.isArray(f.testy) ? f.testy : []), ...(d && Array.isArray(d.testy) ? d.testy : [])],
+      odmitnuto: [...(f.odmitnuto || []).filter(o => !jeVracena(S(o && o.id).trim())), ...vracene.map(p => ({ id: p.id, duvod: S(odm.get(p.id).duvod).trim() || 'k opravě nejde napsat test, který bez ní padá', druh: 'bez testu' }))],
+      zmenena_mista: spoj('zmenena_mista'), follow_ups: spoj('follow_ups'), spory: spoj('spory'), jinak_nez_nalez: spoj('jinak_nez_nalez'),
+      ...(d ? { typecheck: f.typecheck === true && d.typecheck === true, testy_zelene: f.testy_zelene === true && d.testy_zelene === true, rozsireny_zasah: f.rozsireny_zasah === true || d.rozsireny_zasah === true, rozsireny_popis: cisty([f.rozsireny_popis, d.rozsireny_popis]).join(' | ') } : {}),
+      davek: 2,
+    }
+    if (vracene.length) log(`${faze}: balíček ${x.i + 1}: oprava ${vracene.map(p => p.id).join(', ')} vrácena a položka odmítnuta bez testu, zůstává otevřená`)
+    if (bezOboji.length) zbyva.push(`${bezOboji.map(p => `${p.id} „${p.text.slice(0, 120)}“`).join(', ')} (balíček ${x.i + 1}: ${x.b.soubory.slice(0, 3).join(', ')}${d ? '' : `; ${nic(`fix:kolečko:${faze}:${x.i + 1}:test`, 'agent doplnění testu')}`})`)
+  })
+  return zbyva.length ? `oprava dluhu bez testu ani po doplňovacím volání: ${zbyva.join('; ')}` : null
+}
+// Review várky (režim údržby, spec B2): po opravách várky, která změnila strom, jedno kolo code-review nad jejím diffem (rozsah opravná
+// várka). Blokující nálezy opraví jedna vlna oprav po balíčcích review; druhé kolo review není. Blokující nález, který oprava
+// neodstranila (není v opravene_ids: neopravený, odmítnutý, oprava bez výsledku, nález bez balíčku), várku zastaví před bránou, stejně
+// jako review bez výsledku: údržbový běh nasazuje sám a neprověřená várka do commitu nejde. Značku obnovy nese review jen v opakování
+// várky (níž).
+const reviewVarky = (fazeVarky, mista) => runSePredavkou(`${ramec}
+
+Úkol: code-review várky oprav kolečka (${fazeVarky}). Rozsah: VÝHRADNĚ opravná várka: ${mista.join(' | ') || 'viz pracovní strom'} (necommitnuté změny, git diff proti poslednímu commitu); nový soubor posuď celý, co prošlo dřívějším review, znovu nekontroluj. U každé opravy posuď, jestli míří na kořen a jestli nemění chování mimo položku, kterou opravuje. Report do ${rep('code-review', 'varka', fazeVarky.replace(/\s+/g, '-'))}. ${ZADANI_REVIEW}${standardy}${opakujeSe(fazeVarky) ? obnovaVeta('Dluh') : ''}`,
+  { label: `review:kolečko:${fazeVarky}`, phase: 'Dluh', agentType: 'dev-pipeline:code-review', schema: REVIEW, ...M.opusH })
+const revizeVarky = async (fazeVarky, vysledky, navic) => {
+  const opravy = vysledky.filter(Boolean)
+  if (!opravy.some(zmenilo)) return null
+  const re = await reviewVarky(fazeVarky, cisty(opravy.flatMap(f => f.zmenena_mista || [])))
+  if (!re) return `review várky nevrátilo výsledek (${nic(`review:kolečko:${fazeVarky}`, 'code-review agent')})`
+  if (re.report_path) st.reports.push(re.report_path)
+  st.reviewVarek.varek++; st.reviewVarek.nalezu += Number(re.nalezu) || 0; st.reviewVarek.blokujicich += Number(re.blokujicich) || 0
+  log(`${fazeVarky}: review várky: ${re.nalezu} nálezů, ${re.blokujicich} blokujících`)
+  if (!(re.blokujicich > 0)) {
+    for (const id of cisty(re.follow_up_ids)) st.follow_ups.push(sOsudem(`${id} (FOLLOW-UP z ${S(re.report_path)})`, { oblast: 'review', osud: 'oprava' }))
+    return null
+  }
+  const bal = balickyZ(re)
+  const followIds = new Set(cisty(re.follow_up_ids))
+  const blokujici = cisty(bal.flatMap(b => b.zdroje.flatMap(z => z.ids))).filter(id => !followIds.has(id))
+  if (!blokujici.length) return `review várky hlásí ${re.blokujicich} blokujících nálezů, které nejsou v žádném balíčku k opravě (${S(re.report_path)})`
+  if (blokujici.length < re.blokujicich) log(`${fazeVarky}: review várky hlásí ${re.blokujicich} blokujících, balíčky jich jmenují ${blokujici.length}; opravují se jmenované`)
+  followMimoBalicky([re])
+  const faze = `${fazeVarky} review`
+  const vys = await parallel(bal.map((b, i) => () => fixBalicekDavkami(faze, b, i)))
+  followZOprav(bal.map((b, i) => ({ f: vys[i], b })), fuMapa([re]))
+  vys.filter(Boolean).forEach(sber)
+  navic.fixAgentu += vys.filter(Boolean).reduce((s, f) => s + (Number(f.davek) || 1), 0)
+  bal.forEach((b, i) => { if ((b.security || (vys[i] && vys[i].security)) && zmenilo(vys[i])) navic.sec.push({ soubory: b.soubory, popis: `${cisty(b.zdroje.flatMap(z => z.ids)).join(', ') || 'bezpečnostní nálezy'}: ${cisty(vys[i].zmenena_mista).slice(0, 6).join('; ')}` }) })
+  const zbyla = bal.flatMap((b, i) => {
+    const f = vys[i], opravene = new Set(cisty(f && f.opravene_ids))
+    return cisty(b.zdroje.flatMap(z => z.ids)).filter(id => !followIds.has(id) && !opravene.has(id)).map(id => {
+      const odm = ((f && f.odmitnuto) || []).find(o => o && S(o.id).trim() === id)
+      return `${id} (${!f ? nic(`fix:kolečko:${faze}:${i + 1}`, 'fix agent') : odm ? `odmítnuto${S(odm.druh).trim() === 'bez testu' ? ' bez testu' : ''}: ${S(odm.duvod).trim().slice(0, 200)}` : 'oprava ho nevrátila mezi opravenými'})`
+    })
+  })
+  return zbyla.length ? `review várky: blokující nález zůstal neopravený: ${zbyla.join('; ')} (${S(re.report_path)})` : null
+}
+// Kontrola po opravách várky: nejdřív testy (obecný dluh, spec B3), v režimu údržby pak review várky.
+const poVarce = (fazeVarky, testy) => async (balicky, vysledky, navic) => {
+  const vadaTestu = testy ? await doplnTesty(fazeVarky)(balicky, vysledky) : null
+  if (vadaTestu || !udrzba) return vadaTestu
+  return revizeVarky(fazeVarky, vysledky, navic)
+}
+if (!bezi('dluh')) log('dluh: fáze není v args.faze, přeskočena')
+else if (!a.plugin_root) log('dluh: bez plugin_root se vlna dluhu nekoná (skript follow-ups.py)')
 else {
   // Položka vzatá v dřívější várce se do další nevrátí: vylučuje se podle řádku a, když řádek chybí, podle normalizovaného textu
   // (follow-ups se mezi várkami nemění, škrtá až závěr); nic se tak nepřeškrtne dvakrát (review 1.10.0 N15). Seznamy jsou společné
@@ -1226,7 +1532,9 @@ else {
   let vzato = 0
   // Text za značkami řezu a osudu začíná „čitelnost:“ (tvar, který zapisuje stavba i kolečko z E2E).
   const jeCitelnost = t => /^(?:\[[^\]]*\]\s*)*čitelnost:/i.test(S(t).trim())
-  // Várky jednoho druhu. Vrací detail selhání brány nebo commitu (kolečko končí fází dluh), jinak null.
+  // Várky jednoho druhu. Vrací detail selhání brány nebo commitu (kolečko končí fází dluh), u várky zastavené kontrolou objekt
+  // {detail, navic} s polem zastavena_varka pro návrat, jinak null.
+  const selhaniVarky = x => typeof x === 'string' ? selhani('dluh', x) : selhani('dluh', x.detail, x.navic)
   const varky = async d => {
     for (let varka = 1; varka <= d.max; varka++) {
       const kde = varka > 1 ? `${d.jmeno} (várka ${varka})` : d.jmeno
@@ -1249,7 +1557,20 @@ else {
       d.poSberu(sd)
       if (!balicky.length) { log(varka > 1 ? `${kde}: ${d.zadnaDalsi}` : `${d.jmeno}: ${d.zadna}`); break }
       log(`${kde}: ${polozkyVarky.length} položek v ${balicky.length} balíčcích (${d.souhrnSberu(sd)})`)
-      const vd = await vlna(varka > 1 ? `${d.jmeno} ${varka}` : d.jmeno, 'Dluh', `${d.zprava}${varka > 1 ? ` (várka ${varka})` : ''}`, sluc(balicky), new Map(), d.fixer)
+      const fazeVarky = varka > 1 ? `${d.jmeno} ${varka}` : d.jmeno
+      const pustVarku = () => vlna(fazeVarky, 'Dluh', `${d.zprava}${varka > 1 ? ` (várka ${varka})` : ''}`, sluc(balicky), new Map(), d.fixer, d.testy || udrzba ? poVarce(fazeVarky, d.testy) : null)
+      // Várka, kterou zastavila kontrola testů nebo review, se odloží stranou (review B1). Při obnově od fáze dluh se první taková
+      // várka jednou zopakuje živě; sběry z oprav prvního průchodu (follow-ups, odmítnuté, reporty) se před opakováním vrátí.
+      const snimek = { follow_ups: [...st.follow_ups], spory: [...st.spory], odmitnute: [...st.odmitnute], jinak: [...st.jinak], reports: [...st.reports], reviewVarek: { ...st.reviewVarek } }
+      let vd = await pustVarku()
+      let zastaveni = !vd.ok && vd.neprovereno ? await zastavVarku(fazeVarky, S(vd.detail)) : null
+      if (zastaveni && zastaveni.odlozeno && obnovaOdDluhu && !opakovaniVarky && !agentiDole) {
+        opakovaniVarky = { faze: fazeVarky, patch: zastaveni.patch }
+        log(`${kde}: várka zastavená na kontrole se při obnově od fáze dluh jednou opakuje${zastaveni.patch ? `, opravy přerušeného průchodu jsou v ${zastaveni.patch}` : ''}`)
+        Object.assign(st, snimek)
+        vd = await pustVarku()
+        zastaveni = !vd.ok && vd.neprovereno ? await zastavVarku(fazeVarky, S(vd.detail)) : null
+      }
       const fixy = (vd.vysledky || []).filter(Boolean)
       const opravene = new Set(fixy.flatMap(f => cisty(f.opravene_ids)))
       const uzVyresene = new Set(fixy.flatMap(f => cisty(f.uz_vyreseno_ids)).filter(id => !opravene.has(id)))
@@ -1261,13 +1582,16 @@ else {
         if (t && (o.druh === 'mimo soubory balíčku' || o.druh === 'nový mechanismus') && !st.kandidati.some(k => k.polozka === t)) st.kandidati.push({ polozka: t, duvod: o.druh })
       }
       const opravenoVarky = polozkyVarky.filter(x => opravene.has(x.id)).length, uzVarky = polozkyVarky.filter(x => uzVyresene.has(x.id)).length
+      // Odmítnuté „bez testu“ (spec B3) zůstávají otevřené a závěr je nepřeškrtne; návrat nese jejich počet.
+      const bezTestuVarky = d.testy ? polozkyVarky.filter(x => !opravene.has(x.id) && fixy.some(f => (f.odmitnuto || []).some(o => o && S(o.id).trim() === x.id && o.druh === 'bez testu'))).length : 0
       vzato += polozkyVarky.length
       vynech.push(...polozkyVarky.map(x => x.radek).filter(Boolean))
       for (const x of polozkyVarky) vzateTexty.add(normText(x.text))
       d.pocty.polozek += polozkyVarky.length; d.pocty.opraveno += opravenoVarky; d.pocty.uz_vyreseno += uzVarky; d.pocty.varek = varka
+      d.pocty.bez_testu = (d.pocty.bez_testu || 0) + bezTestuVarky
       d.zapis()
-      log(`${kde}: opraveno ${opravenoVarky}, už vyřešeno ${uzVarky}, odmítnuto nebo neopraveno ${polozkyVarky.length - opravenoVarky - uzVarky}`)
-      if (!vd.ok) return S(vd.detail)
+      log(`${kde}: opraveno ${opravenoVarky}, už vyřešeno ${uzVarky}, odmítnuto nebo neopraveno ${polozkyVarky.length - opravenoVarky - uzVarky}${bezTestuVarky ? `, z toho bez testu ${bezTestuVarky}` : ''}`)
+      if (!vd.ok) return zastaveni ? zastaveni.selhani : S(vd.detail)
       if (!opravenoVarky && !uzVarky) { log(`${kde}: várka nic nevyřídila, další várka se nekoná`); break }
     }
     return null
@@ -1276,13 +1600,21 @@ else {
   // (odmítnuté a neopravené, bez nalezeného místa a ty nad strop várek).
   const cit = { polozek: 0, opraveno: 0, uz_vyreseno: 0, varek: 0 }
   const bezMistaRadky = []
-  let citCelkem = 0, bezMista = 0
-  const zapisCitelnost = () => { st.dluh = { ...st.dluh, citelnost: { polozek: cit.polozek, opraveno: cit.opraveno, zbyva: Math.max(0, Math.max(citCelkem, cit.polozek) - cit.opraveno - cit.uz_vyreseno) } } }
+  let citCelkem = 0, bezMista = 0, citZjisteno = false
+  const zapisCitelnost = () => { st.dluh = { ...st.dluh, citelnost: { polozek: cit.polozek, opraveno: cit.opraveno, zbyva: citZjisteno ? Math.max(0, Math.max(citCelkem, cit.polozek) - cit.opraveno - cit.uz_vyreseno) : null } } }
+  // Obnova po várce, kterou nešlo odložit (od_faze „dluh:odlozit“): zbytky jdou stranou jako první krok fáze, živě a se značkou
+  // obnovy. Cache fáze tím končí, várky běží znovu od sběru nad čistým stromem. Když odložení neprojde ani teď, fáze nepokračuje.
+  if (obnovaOdlozit) {
+    const z = await zastavVarku('zbytky', 'obnova po zastavené várce, jejíž neprověřené opravy zůstaly v pracovním stromě', true)
+    if (!z.odlozeno) return selhaniVarky(z.selhani)
+  }
+  if (!varekCitelnosti) log('dluh čitelnost: várky se nepouští (varky_citelnosti 0)')
   const selhaniCit = await varky({
-    jmeno: 'dluh čitelnost', max: MAX_VAREK_CITELNOSTI, zprava: 'kolecko: čitelnost z follow-ups', fixer: fixDluhCitelnost, jen: jeCitelnost, pocty: cit, zapis: zapisCitelnost,
+    jmeno: 'dluh čitelnost', max: varekCitelnosti, zprava: 'kolecko: čitelnost z follow-ups', fixer: fixDluhCitelnost, jen: jeCitelnost, pocty: cit, zapis: zapisCitelnost,
     cizi: ', jejichž text nezačíná „čitelnost:“, vyřazeno (zůstávají obecnému dluhu)',
     sber: varka => sberCitelnosti(varka, vynech, vzato, bezMistaRadky),
     poSberu: sd => {
+      if (sd.celkem != null && sd.celkem !== '' && Number.isFinite(Number(sd.celkem))) citZjisteno = true
       citCelkem = Math.max(citCelkem, Number(sd.celkem) || 0)
       for (const r of (Array.isArray(sd.bez_mista_radky) ? sd.bez_mista_radky : []).map(Number).filter(r => r > 0 && !bezMistaRadky.includes(r))) bezMistaRadky.push(Math.round(r))
       bezMista = Math.max(bezMista, bezMistaRadky.length, Number(sd.bez_mista) || 0)
@@ -1291,40 +1623,56 @@ else {
     nekona: 'várky čitelnosti se nekonají', zadna: 'žádná položka čitelnosti k opravě', zadnaDalsi: 'žádná další položka čitelnosti',
   })
   zapisCitelnost()
-  if (cit.polozek || citCelkem) log(`dluh čitelnost: ${cit.polozek} položek ve ${cit.varek} várkách, opraveno ${cit.opraveno}, už vyřešeno ${cit.uz_vyreseno}${bezMista ? `, bez nalezeného místa ${bezMista}` : ''}; ve follow-ups zůstává ${st.dluh.citelnost.zbyva} otevřených položek čitelnosti${cit.varek >= MAX_VAREK_CITELNOSTI && st.dluh.citelnost.zbyva > 0 ? ` (strop ${MAX_VAREK_CITELNOSTI} várek)` : ''}`)
-  if (selhaniCit != null) return selhani('dluh', selhaniCit)
+  if (cit.polozek || citCelkem) log(`dluh čitelnost: ${cit.polozek} položek ve ${cit.varek} várkách, opraveno ${cit.opraveno}, už vyřešeno ${cit.uz_vyreseno}${bezMista ? `, bez nalezeného místa ${bezMista}` : ''}; ve follow-ups zůstává ${st.dluh.citelnost.zbyva} otevřených položek čitelnosti${cit.varek >= varekCitelnosti && st.dluh.citelnost.zbyva > 0 ? ` (strop ${varekCitelnosti} várek)` : ''}`)
+  if (selhaniCit != null) return selhaniVarky(selhaniCit)
   const obecny = { polozek: 0, opraveno: 0, uz_vyreseno: 0, varek: 0 }
   // Obecný dluh položky čitelnosti nebere nikdy (review N1): ani ty, které várky čitelnosti nevzaly (bez nalezeného místa, nad strop várek,
   // zbylé po várce, která nic nevyřídila). Ty zůstávají ve follow-ups (spec N2) a dluh.citelnost.zbyva je tak pravdivé; obecný fix by je
   // opravil bez zúžení čitelnosti a závěr přeškrtl, ačkoli je návrat dál počítá jako otevřené.
+  if (!varekDluhu) log('dluh: várky obecného dluhu se nepouští (varky_dluhu 0)')
   const selhaniDluhu = await varky({
-    jmeno: 'dluh', max: MAX_VAREK_DLUHU, zprava: 'kolecko: dluh z follow-ups', fixer: fixDluh, pocty: obecny,
+    jmeno: 'dluh', max: varekDluhu, zprava: 'kolecko: dluh z follow-ups', fixer: fixDluh, pocty: obecny, testy: true,
     jen: x => !jeCitelnost(x), cizi: ' čitelnosti vyřazeno (zůstávají ve follow-ups, obecný dluh je nebere)',
-    zapis: () => { st.dluh = { ...st.dluh, polozek: obecny.polozek, opraveno: obecny.opraveno, odmitnuto: obecny.polozek - obecny.opraveno - obecny.uz_vyreseno, uz_vyreseno: obecny.uz_vyreseno, varek: obecny.varek } },
+    zapis: () => { st.dluh = { ...st.dluh, polozek: obecny.polozek, opraveno: obecny.opraveno, odmitnuto: obecny.polozek - obecny.opraveno - obecny.uz_vyreseno, uz_vyreseno: obecny.uz_vyreseno, varek: obecny.varek, bez_testu: obecny.bez_testu || 0 } },
     sber: varka => sberDluhu(varka, vynech, vzato),
     poSberu: () => {},
     souhrnSberu: sd => `otevřených [oprava] celkem ${Number(sd.celkem) || '?'}${Number(sd.bez_cesty) > 0 ? `, s neexistující cestou vyřazeno ${Number(sd.bez_cesty)}` : ''}`,
     nekona: 'vlna se nekoná', zadna: 'žádná položka [oprava] k opravě', zadnaDalsi: 'žádná další položka [oprava]',
   })
-  if (selhaniDluhu != null) return selhani('dluh', selhaniDluhu)
+  if (selhaniDluhu != null) return selhaniVarky(selhaniDluhu)
   if (st.kandidati.length) log(`dluh: ${st.kandidati.length} kandidátů mini-řezu (mimo soubory balíčku, nový mechanismus) jde orchestrátorovi`)
 }
 
 // ---------- 3. bezpečnost ----------
-vstup('Bezpečnost')
-const [sc, ss] = await parallel([() => secCocka(), () => secSkill()])
-for (const r of [sc, ss]) if (r && r.report_path) st.reports.push(r.report_path)
-if (!sc && !ss) return selhani('bezpečnost', `ani jedna bezpečnostní metodika nevrátila výsledek (${nic('security:kolečko:čočka', 'čočka')}; ${nic('security:kolečko:security-review', 'security-review')})`)
-st.security.nalezu = (sc ? sc.nalezu : 0) + (ss ? ss.nalezu : 0)
-st.security.blokujicich = (sc ? sc.blokujicich : 0) + (ss ? ss.blokujicich : 0)
-const metodiky = `čočka ${sc ? `${sc.nalezu} nálezů` : 'bez výsledku'}; ${ss ? `${S(ss.metodika) || 'security-review'} ${ss.nalezu} nálezů` : 'security-review bez výsledku'}`
-log(`bezpečnost: ${metodiky}`)
-const bs = sluc([...balickyZ(sc), ...balickyZ(ss)]).map(b => ({ ...b, security: true }))
-followMimoBalicky([sc, ss])
-const vs = await vlna('bezpečnost', 'Bezpečnost', 'kolecko: bezpečnost', bs, fuMapa([sc, ss]))
-if (!vs.ok) return selhani('bezpečnost', vs.detail)
+let metodiky = 'bezpečnost přeskočena'
+if (!bezi('bezpecnost')) log('bezpečnost: fáze není v args.faze, přeskočena')
+else {
+  vstup('Bezpečnost')
+  const [sc, ss] = await parallel([() => secCocka(), () => secSkill()])
+  for (const r of [sc, ss]) if (r && r.report_path) st.reports.push(r.report_path)
+  if (!sc && !ss) return selhani('bezpečnost', `ani jedna bezpečnostní metodika nevrátila výsledek (${nic('security:kolečko:čočka', 'čočka')}; ${nic('security:kolečko:security-review', 'security-review')})`)
+  st.security.nalezu = (sc ? sc.nalezu : 0) + (ss ? ss.nalezu : 0)
+  st.security.blokujicich = (sc ? sc.blokujicich : 0) + (ss ? ss.blokujicich : 0)
+  metodiky = `čočka ${sc ? `${sc.nalezu} nálezů` : 'bez výsledku'}; ${ss ? `${S(ss.metodika) || 'security-review'} ${ss.nalezu} nálezů` : 'security-review bez výsledku'}`
+  log(`bezpečnost: ${metodiky}`)
+  const bs = sluc([...balickyZ(sc), ...balickyZ(ss)]).map(b => ({ ...b, security: true }))
+  followMimoBalicky([sc, ss])
+  const vs = await vlna('bezpečnost', 'Bezpečnost', 'kolecko: bezpečnost', bs, fuMapa([sc, ss]))
+  if (!vs.ok) return selhani('bezpečnost', vs.detail)
+}
 
 // ---------- 4. deploy a E2E ----------
+// Kolečko s args.faze (1.13.0, spec A4) nasazuje a měří E2E jen tehdy, když některá oprava změnila strom: bez změny není co nasadit
+// ani přeměřit a návrat nese deploy i E2E se stavem „nevztahuje-se“. Bez pole faze se nasazuje a měří vždy.
+// Při obnově se nepřeskakuje nikdy (review B2): „žádná oprava strom nezměnila“ platí jen pro průchod bez obnovy, který fáze oprav
+// proběhl sám. Obnova, která cache mine, opravy přerušeného běhu znovu nenajde (jsou commitnuté nebo leží ve stromu), a přeskočení
+// by je nechalo nenasazené nebo je smetlo do commitu závěru bez brány.
+if (fazeJen && !stromZmenen && !obnova) {
+  log('deploy a E2E: žádná oprava kolečka nezměnila strom, nasazení a E2E se nevztahují; závěr proběhne')
+  st.deploy = { stav: 'nevztahuje-se' }
+  st.e2e = { vysledek: 'nevztahuje-se' }
+  return zaver()
+}
 vstup('Deploy a E2E')
 // Brána před nasazením jen nad změněným stromem (1.7.0): v běhu sonnet-5-5 běžela minutu po zelené bráně bezpečnosti nad týmž stromem
 // (4,7 min). Zelená brána platí, když po ní žádný fix agent nesahal do stromu a při obnově byla přeměřená v tomto běhu (fáze
@@ -1349,7 +1697,11 @@ if (e2eSekce.length) {
   log(`E2E sekce kolečka: ${e2eSekce.length} sekcí, odhad ${soucetSekci('doba')} min, s čekáním ${e2eSekce.filter(s => Number(s.cekani) > 0).length}${e2eSkupiny.length >= 2 ? `, ${e2eSkupiny.length} skupin verifikátorů` : ', jeden verifikátor'}`)
 }
 // Kritérium, které nejde změřit bez rozšíření Povolení, jde majiteli jako otázka (1.7.0), ne jako vadné kritérium po E2E.
-for (const x of cisty(se.rozhodnuti)) st.rozhodnuti.push(`[E2E kolečka · Povolení] ${x} · otázka: rozšířit Povolení, nebo čekat`)
+// V režimu údržby (spec B2) se Povolení nerozšiřuje: takové kritérium jde do jen_testem, ne majiteli; i když ho agent vrátil v rozhodnuti.
+if (udrzba) {
+  st.jenTestem = cisty([...cisty(se.jen_testem), ...cisty(se.rozhodnuti)]).map(x => x.slice(0, 400))
+  if (st.jenTestem.length) log(`E2E scénáře kolečka: ${st.jenTestem.length} kritérií mimo stálé Povolení vynecháno, opravu dokládá jen test (jen_testem)${cisty(se.rozhodnuti).length ? `; ${cisty(se.rozhodnuti).length} z nich agent vrátil v rozhodnuti` : ''}`)
+} else for (const x of cisty(se.rozhodnuti)) st.rozhodnuti.push(`[E2E kolečka · Povolení] ${x} · otázka: rozšířit Povolení, nebo čekat`)
 // Normalizace E2E (1.8.0, § 2.2, jako ve stavbě): fail_kriteria jako objekty {kriterium, selhani} (starší návrat: řetězce) jdou dál jako
 // řetězce; prostredi jen s důkazem (bez důkazu FAIL); vada nasazení v prostredi_nasazeni (starší návrat: text v prostredi).
 const vadaNasazeni = x => S(typeof (x && x.prostredi) === 'string' ? x.prostredi : x && x.prostredi_nasazeni).trim()
@@ -1542,17 +1894,29 @@ if ((e.zavazne_mimo_ak || []).length) {
 }
 
 // ---------- 5. závěr ----------
-vstup('Závěr')
-const kola = `thermo ${st.thermo.nalezu}/${st.thermo.blokeru} (opraveno ${st.thermo.opraveno}); kolo 1 ${st.review.kolo1.nalezu} nálezů, ${st.review.kolo1.blokujicich} blokujících, ${st.review.kolo1.fix_agentu} fix agentů; dluh ${st.dluh.polozek} položek ve ${st.dluh.varek} várkách, opraveno ${st.dluh.opraveno}, už vyřešeno ${st.dluh.uz_vyreseno}${st.dluh.citelnost.polozek || st.dluh.citelnost.zbyva ? `, čitelnost z follow-ups ${st.dluh.citelnost.polozek} položek, opraveno ${st.dluh.citelnost.opraveno}, zbývá ${st.dluh.citelnost.zbyva}` : ''}; bezpečnost ${st.security.nalezu} nálezů, ${st.security.blokujicich} blokujících, commity ${cisty(st.security.commity).length}`
-const c = await close({ kola, commity: cisty([...st.commity, ...st.security.commity]), security: cisty(st.security.commity), metodiky, odmitnute: cisty(st.odmitnute), jinak: cisty(st.jinak), rozhodnuti: dedupR(st.rozhodnuti), follow_ups: osudy(st.follow_ups), reports: cisty(st.reports), dluh: cisty(st.dluhOpravene), dluhUz: cisty(st.dluhUzVyresene), e2e: `${st.e2e.vysledek} ${st.e2e.pass}/${st.e2e.celkem}${st.e2e.castecne ? ` (částečně ${st.e2e.castecne})` : ''}` })
-st.review_passed = !!(c && c.ok && c.review_passed)
-st.vysledekSoubor = c && c.ok ? S(c.vysledek_soubor).trim() : ''
-if (!st.vysledekSoubor) log('závěr: plné seznamy do docs/.vysledek-kolecko.json nezapsal, návrat je nese celé')
-if (!st.review_passed) log(`závěr: marker docs/.review-passed nevznikl${c && c.poznamka ? ` (${S(c.poznamka).slice(0, 120)})` : ''}`)
-st.chybejici.push(...cisty(c && c.chybejici_commity))
-if (st.chybejici.length) log(`závěr: bezpečnostní commity neexistují: ${st.chybejici.join(', ')} (hlášené, ale git cat-file je neuznal)`)
-const cz = await commit('závěr', 'kolecko: závěr', 'Závěr')
-if (cz && cz.stav !== 'failed') sberCommit(cz)
-else log(`závěr: commit docs selhal (${cz ? S(cz.duvod).slice(0, 120) : 'bez výsledku'}), dokumenty zůstávají v pracovním stromě`)
-log(`kolečko hotové: ${cisty([...st.commity, ...st.security.commity]).filter(h => !st.chybejici.includes(h)).length} commitů, ${dedupR(st.rozhodnuti).length} rozhodnutí, dluh opraveno ${st.dluh.opraveno}${st.dluh.citelnost.polozek ? `, čitelnost opraveno ${st.dluh.citelnost.opraveno} z ${st.dluh.citelnost.polozek}` : ''}, review_passed ${st.review_passed}`)
-return navrat('hotovo', '', '')
+// Funkce (1.13.0, spec A4): závěr volá i kolečko, které nasazení a E2E přeskočilo. Přeskočená fáze jde do journalu slovem, ne nulami.
+async function zaver() {
+  vstup('Závěr')
+  const kola = [
+    st.thermo ? `thermo ${st.thermo.nalezu}/${st.thermo.blokeru} (opraveno ${st.thermo.opraveno})` : 'thermo přeskočeno',
+    st.review.kolo1 ? `kolo 1 ${st.review.kolo1.nalezu} nálezů, ${st.review.kolo1.blokujicich} blokujících, ${st.review.kolo1.fix_agentu} fix agentů` : 'kolo 1 přeskočeno',
+    bezi('dluh') ? `dluh ${st.dluh.polozek} položek ve ${st.dluh.varek} várkách, opraveno ${st.dluh.opraveno}, už vyřešeno ${st.dluh.uz_vyreseno}${st.dluh.bez_testu ? `, bez testu odmítnuto ${st.dluh.bez_testu}` : ''}${udrzba ? `, review várek ${st.reviewVarek.varek}: ${st.reviewVarek.nalezu} nálezů, ${st.reviewVarek.blokujicich} blokujících` : ''}${st.dluh.citelnost.polozek || st.dluh.citelnost.zbyva ? `, čitelnost z follow-ups ${st.dluh.citelnost.polozek} položek, opraveno ${st.dluh.citelnost.opraveno}, zbývá ${st.dluh.citelnost.zbyva}` : ''}` : 'dluh přeskočen',
+    bezi('bezpecnost') ? `bezpečnost ${st.security.nalezu} nálezů, ${st.security.blokujicich} blokujících, commity ${cisty(st.security.commity).length}` : 'bezpečnost přeskočena',
+  ].join('; ')
+  const c = await close({ kola, commity: cisty([...st.commity, ...st.security.commity]), security: cisty(st.security.commity), metodiky, odmitnute: cisty(st.odmitnute), jinak: cisty(st.jinak), rozhodnuti: dedupR(st.rozhodnuti), follow_ups: osudy(st.follow_ups), reports: cisty(st.reports), dluh: cisty(st.dluhOpravene), dluhUz: cisty(st.dluhUzVyresene), e2e: st.e2e.vysledek === 'nevztahuje-se' ? 'nevztahuje-se (žádná oprava nezměnila strom, nasazení a E2E neběžely)' : `${st.e2e.vysledek} ${st.e2e.pass}/${st.e2e.celkem}${st.e2e.castecne ? ` (částečně ${st.e2e.castecne})` : ''}` })
+  st.review_passed = !!(c && c.ok && c.review_passed)
+  st.vysledekSoubor = c && c.ok ? S(c.vysledek_soubor).trim() : ''
+  if (!st.vysledekSoubor) log('závěr: plné seznamy do docs/.vysledek-kolecko.json nezapsal, návrat je nese celé')
+  if (!st.review_passed) log(`závěr: marker docs/.review-passed nevznikl${c && c.poznamka ? ` (${S(c.poznamka).slice(0, 120)})` : ''}`)
+  st.chybejici.push(...cisty(c && c.chybejici_commity))
+  // Porušení kontrol projektu nad docs/, která závěr nezpůsobil (spec B4): návrat je nese, kolečko kvůli nim neselže.
+  st.kontrolyDocs = cisty(c && c.kontroly_docs).map(x => x.slice(0, 400))
+  if (st.kontrolyDocs.length) log(`závěr: ${st.kontrolyDocs.length} porušení kontrol projektu nad docs/ zůstává (závěr je nezpůsobil), návrat je nese v kontroly_docs`)
+  if (st.chybejici.length) log(`závěr: bezpečnostní commity neexistují: ${st.chybejici.join(', ')} (hlášené, ale git cat-file je neuznal)`)
+  const cz = await commit('závěr', 'kolecko: závěr', 'Závěr')
+  if (cz && cz.stav !== 'failed') sberCommit(cz)
+  else log(`závěr: commit docs selhal (${cz ? S(cz.duvod).slice(0, 120) : 'bez výsledku'}), dokumenty zůstávají v pracovním stromě`)
+  log(`kolečko hotové: ${cisty([...st.commity, ...st.security.commity]).filter(h => !st.chybejici.includes(h)).length} commitů, ${dedupR(st.rozhodnuti).length} rozhodnutí, dluh opraveno ${st.dluh.opraveno}${st.dluh.citelnost.polozek ? `, čitelnost opraveno ${st.dluh.citelnost.opraveno} z ${st.dluh.citelnost.polozek}` : ''}, review_passed ${st.review_passed}`)
+  return navrat('hotovo', '', '')
+}
+return zaver()

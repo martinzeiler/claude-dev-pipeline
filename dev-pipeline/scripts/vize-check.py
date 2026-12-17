@@ -3,6 +3,7 @@
 
 Použití:
   vize-check.py <vize.md>
+  vize-check.py --udrzba <docs/udrzba.md>
 
 Co kontroluje (tvary popisuje skills/vize/SKILL.md, sekce Tvar řádků):
   sekce      povinné nadpisy úrovně 2 (Proč, Cíle, Ne-cíle, Uživatelské scénáře, Funkční požadavky, Technické mantinely,
@@ -15,14 +16,29 @@ Co kontroluje (tvary popisuje skills/vize/SKILL.md, sekce Tvar řádků):
   plán       tabulka se sloupci # · Název · Body vize · Odhad řádků · Definice hotového · Závislosti · Poznámka;
              odhad čitelný a do ~5 k (nad 8 k / 1,5 ho blok PRD rozdělí vždy), odkazy na C, F, R, P existují,
              závislosti míří na řádky plánu, každý Cíl má řez
-  provoz     Provozní poznámky nesou řádky Čekání na čas a Merge do main po běhu
+  provoz     Provozní poznámky nesou řádky Cesta běhu, Čekání na čas a Merge do main po běhu
+  cesta      řádek `**Cesta běhu:** lehká | plná (<důvody>)` (pravidla skills/vize/CESTA.md): první slovo za dvojtečkou je
+             lehká nebo plná; lehká s více než jedním řádkem plánu nebo s odhadem nad prahem lehké cesty (konstanta
+             PRAH_VIZE_RADKU v scripts/cesta-behu.py) je chyba; lehká s Čekáním na čas jiným než „žádné“ jen upozorní
   Povolení   odrážka Povolení (pod podnadpisem Povolení, nebo se značkou PV1, P1 či slovem Povolení na začátku) s počtem
              zápisů („nejvýš N za běh“, „N zápisů za den“, „nejvýš N reseedů za běh“, „N×“) jen upozorní: Povolení se píše účelem
              a hranicemi; částka s měnou a procenta se nehlásí, ochranné mechanismy (M1 …) se neprohledávají
   zpráva     scripts/zprava.py (funkce cile) přečte z vize tutéž množinu Cílů C; jinak by závěrečná zpráva Cíle nevypsala
 
-Výstup: `<řádek>: chyba: <problém>` a `<řádek>: upozornění: <problém>`, na konci souhrn se součtem odhadů a odhadem
-délky běhu (~1 h na 1 000 řádků odhadu). Exit 0 bez chyb (upozornění smí být), 1 s chybami, 2 když soubor nejde číst.
+Výstup: `<řádek>: chyba: <problém>` a `<řádek>: upozornění: <problém>`, na konci jeden řádek souhrnu se součtem odhadů
+a odhadem délky běhu: `odhad délky běhu: řezy ~X h + finální fáze ~Y h (cesta <c>) = ~Z h; do prvního nasazení ~W h; bez
+čekání na čas a stání na limitu`. Řezy: za každý řádek plánu 1,5 h pevné části a 1 h na 1 000 řádků odhadu. Finální fáze:
+lehká cesta 0,5 h (bezpečnostní čtení, které ji prodlouží na ~1 h, vize nepozná), plná 2 h a 1,5 h na jeden mini-řez; vize
+bez řádku Cesta běhu se počítá jako plná. Do prvního nasazení: první řádek plánu.
+Exit 0 bez chyb (upozornění smí být), 1 s chybami, 2 když soubor nejde číst.
+
+--udrzba: stálý dokument údržbového běhu (docs/udrzba.md) má tvar vize bez plánu. Povinné sekce Cíle (značky C jako ve
+vizi), Ne-cíle, Mantinely a Povolení a Provozní poznámky; v Provozních poznámkách povinně řádek Merge do main po běhu
+a volitelně `**Velikost běhu:** čitelnost <N> várek, opravy <M> várek` (N 0 až 5, M 0 až 3; 0 = ten druh várek se nepouští;
+bez řádku platí 5 a 3). Řádek Velikost běhu v jiném tvaru nebo mimo rozsah je chyba. Plán řezů, Funkční požadavky, řádky
+Cesta běhu a Čekání na čas se nekontrolují a odhad délky se nevypisuje; Cíle, Ne-cíle, Povolení a křížová kontrola se
+zprava.py platí jako u vize. Souhrn: `vize-check: chyb N, upozornění M; údržba: várek čitelnosti nejvýš N, várek oprav
+nejvýš M (…)`. Řádek Velikost běhu čte funkce velikost_behu; stejnou volá scripts/args-bloku.py při skládání args kolečka.
 """
 import importlib.util
 import os
@@ -32,7 +48,19 @@ import unicodedata
 
 MEZ_RADKU = 5000                  # řádek plánu do ~5 k odhadu (skill vize, bod 11)
 DELI_BLOK = 8000 / 1.5            # blok PRD dělí řez, když 1,5 × odhad přesáhne ~8 k
-HODIN_NA_TISIC = 1.0              # délka běhu: ~1 h na 1 000 řádků odhadu včetně pevné části řezů
+# Odhad délky běhu v desetinách hodiny (spec 1.13.0, C). Řez: pevná část (skill vize, bod 11) a hodina na 1 000 řádků
+# odhadu (bod 14); běh whatsapp-v-nastaveni: odhad 2,3 h, naměřeno 2 h 46 min. Finální fáze plné cesty: review nad diffem,
+# bezpečnost s nasazením a E2E, validátor, sklizeň a zpráva (tamtéž naměřeno 2 h 06 min) a jeden mini-řez.
+PEVNA_CAST_REZU = 15              # 1,5 h na každý řádek plánu
+RADKU_NA_DESETINU = 100           # 1 h na 1 000 řádků odhadu
+FINALE_LEHKA = 5                  # 0,5 h; s bezpečnostním čtením ~1 h, to se z vize nepozná
+FINALE_PLNA = 20                  # 2 h
+MINI_REZ = 15                     # 1,5 h, plná cesta počítá jeden
+CESTY = ("lehká", "plná")
+# Údržbový běh: stropy várek kolečka (až 5 várek čitelnosti a 3 várky oprav po 40 položkách); řádek Velikost běhu je smí snížit.
+VARKY_CITELNOSTI_MAX = 5
+VARKY_DLUHU_MAX = 3
+POVINNE_UDRZBA = ("cile", "ne-cile", "mantinely a povoleni", "provozni poznamky")
 
 POVINNE = [
     ("proc", "Proč"), ("cile", "Cíle"), ("ne-cile", "Ne-cíle"), ("uzivatelske scenare", "Uživatelské scénáře"),
@@ -98,6 +126,80 @@ def odhad_radku(text):
     return None
 
 
+CESTA_RADEK = re.compile(r"\*\*Cesta běhu:\*\*\s*(.*)$", re.I)
+
+
+def cesty_behu(radky):
+    """[(číslo řádku, cesta, první slovo)] pro každý řádek s `**Cesta běhu:**` mimo bloky kódu; cesta je „lehká“, „plná“,
+    nebo None, když první slovo za dvojtečkou není ani jedno (velikost písmen nerozhoduje). Stejně řádek čte setup."""
+    out, kod = [], False
+    for i, r in enumerate(radky, 1):
+        if r.lstrip().startswith("```"):
+            kod = not kod
+            continue
+        m = None if kod else CESTA_RADEK.search(r)
+        if m:
+            slovo = re.match(r"[^\W\d_]+", m.group(1).strip())
+            slovo = slovo.group(0) if slovo else ""
+            out.append((i, slovo.lower() if slovo.lower() in CESTY else None, slovo))
+    return out
+
+
+VELIKOST_RADEK = re.compile(r"\*\*Velikost běhu:\*\*\s*(.*)$", re.I)
+VELIKOST_TVAR = re.compile(r"čitelnost\s+(\d+)\s+vár\w*\s*,\s*opravy\s+(\d+)\s+vár\w*", re.I)
+
+
+def velikost_behu(radky):
+    """Řádek `**Velikost běhu:** čitelnost <N> várek, opravy <M> várek` dokumentu údržby (první mimo bloky kódu) jako
+    (číslo řádku, N, M, chyba). Bez řádku (None, None, None, None): platí stropy VARKY_CITELNOSTI_MAX a VARKY_DLUHU_MAX.
+    Řádek v jiném tvaru nebo mimo rozsah 0 až strop vrací (číslo řádku, None, None, text chyby)."""
+    kod = False
+    for i, r in enumerate(radky, 1):
+        if r.lstrip().startswith("```"):
+            kod = not kod
+            continue
+        m = None if kod else VELIKOST_RADEK.search(r)
+        if not m:
+            continue
+        t = VELIKOST_TVAR.match(m.group(1).strip())
+        if not t:
+            return i, None, None, "řádek Velikost běhu mimo tvar „**Velikost běhu:** čitelnost <N> várek, opravy <M> várek“"
+        n, o = int(t.group(1)), int(t.group(2))
+        if n > VARKY_CITELNOSTI_MAX:
+            return i, None, None, f"řádek Velikost běhu: čitelnost {n} várek je mimo rozsah 0 až {VARKY_CITELNOSTI_MAX}"
+        if o > VARKY_DLUHU_MAX:
+            return i, None, None, f"řádek Velikost běhu: opravy {o} várek jsou mimo rozsah 0 až {VARKY_DLUHU_MAX}"
+        return i, n, o, None
+    return None, None, None, None
+
+
+def prah_lehke_cesty():
+    """Práh odhadu řádku plánu pro lehkou cestu z scripts/cesta-behu.py (jediné místo s prahy); None, když nejde načíst."""
+    cesta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cesta-behu.py")
+    try:
+        spec = importlib.util.spec_from_file_location("cesta_behu_pro_vize_check", cesta)
+        modul = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modul)
+        return int(modul.PRAH_VIZE_RADKU)
+    except Exception:
+        return None
+
+
+def hodiny(desetiny):
+    return f"{desetiny // 10},{desetiny % 10}"
+
+
+def odhad_delky(odhady, cesta):
+    """Řetězec odhadu délky běhu z odhadů řádků plánu a cesty; počítá v desetinách hodiny, půlky zaokrouhluje nahoru."""
+    cisla = [o or 0 for o in odhady]
+    rezy = (PEVNA_CAST_REZU * RADKU_NA_DESETINU * len(cisla) + sum(cisla) + RADKU_NA_DESETINU // 2) // RADKU_NA_DESETINU
+    finale = FINALE_LEHKA if cesta == "lehká" else FINALE_PLNA + MINI_REZ
+    prvni = (f"~{hodiny((PEVNA_CAST_REZU * RADKU_NA_DESETINU + cisla[0] + RADKU_NA_DESETINU // 2) // RADKU_NA_DESETINU)} h"
+             if cisla else "nezjištěno (plán nemá řádek)")
+    return (f"odhad délky běhu: řezy ~{hodiny(rezy)} h + finální fáze ~{hodiny(finale)} h (cesta {cesta}) = ~{hodiny(rezy + finale)} h; "
+            f"do prvního nasazení {prvni}; bez čekání na čas a stání na limitu")
+
+
 def cile_zpravy(text):
     """Množina Cílů C, kterou přečte scripts/zprava.py (funkce cile); None, když zprava.py nejde načíst."""
     cesta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zprava.py")
@@ -110,7 +212,8 @@ def cile_zpravy(text):
         return None
 
 
-def zkontroluj(radky):
+def zkontroluj(radky, udrzba=False):
+    """(chyby, upozornění, souhrn) vize; udrzba=True kontroluje stálý dokument údržbového běhu (bez plánu, F a cesty)."""
     chyby, upoz = [], []
     ch = lambda i, t: chyby.append((i, t))
     up = lambda i, t: upoz.append((i, t))
@@ -130,6 +233,8 @@ def zkontroluj(radky):
                 return i, konec
         return None
     for klic, nazev in POVINNE:
+        if udrzba and klic not in POVINNE_UDRZBA:
+            continue
         if not rozsah(klic):
             ch(1, f"chybí sekce „{nazev}“")
     oo = rozsah("otevrene otazky")
@@ -173,7 +278,7 @@ def zkontroluj(radky):
 
     # Funkční požadavky
     oblasti, pozadavky, bez_oblasti = {}, {}, set()
-    seznam = radky_sekce("funkcni pozadavky")
+    seznam = [] if udrzba else radky_sekce("funkcni pozadavky")
     vnitrni = {f"F{m.group(1)}" for _, r in seznam for m in F_VNITRNI.finditer(r)}
     for j, (k, r) in enumerate(seznam):
         m = F_OBLAST.match(r)
@@ -237,10 +342,18 @@ def zkontroluj(radky):
     provoz = " ".join(r for _, r in radky_sekce("provozni poznamky")).lower()
     pr = rozsah("provozni poznamky")
     if pr:
-        if "čekání na čas" not in provoz:
+        if "čekání na čas" not in provoz and not udrzba:
             ch(pr[0], "Provozní poznámky bez řádku „**Čekání na čas:** …“")
         if "merge do main" not in provoz:
             ch(pr[0], "Provozní poznámky bez řádku „**Merge do main po běhu:** ano | ne“")
+    # Údržbový dokument: volitelný řádek Velikost běhu snižuje stropy várek kolečka
+    velikost = None
+    if udrzba:
+        k, n, o, vada = velikost_behu(radky)
+        if vada:
+            ch(k, vada)
+        else:
+            velikost = {"radek": k, "citelnost": VARKY_CITELNOSTI_MAX if k is None else n, "opravy": VARKY_DLUHU_MAX if k is None else o}
 
     # Povolení: počet zápisů jen upozorní (odrážky Povolení v sekci Mantinely a Povolení, včetně pokračovacích řádků)
     def pocty_zapisu(blok):
@@ -274,8 +387,8 @@ def zkontroluj(radky):
             blok = []
     pocty_zapisu(blok)
 
-    # Plán řezů
-    plan = radky_sekce("plan rezu")
+    # Plán řezů (údržbový dokument plán nemá a nekontroluje se)
+    plan = [] if udrzba else radky_sekce("plan rezu")
     tab = []
     for k, r in plan:
         if r.lstrip().startswith("|"):
@@ -284,7 +397,7 @@ def zkontroluj(radky):
             if bunky(tab[0][1])[:1] == ["#"]:
                 break
             tab = []
-    soucet = 0
+    soucet, odhady = 0, []
     if plan and not (tab and bunky(tab[0][1])[:1] == ["#"]):
         ch(rozsah("plan rezu")[0], "Plán řezů nemá tabulku se sloupcem „#“")
     elif tab:
@@ -322,6 +435,7 @@ def zkontroluj(radky):
                     pokryte.add(int(c))
             if idx.get("definice") is not None and not bunka("definice").strip():
                 ch(k, f"řez {cislo}: prázdná Definice hotového")
+            o = None
             if idx.get("odhad") is not None:
                 o = odhad_radku(bunka("odhad"))
                 if o is None:
@@ -332,6 +446,7 @@ def zkontroluj(radky):
                         ch(k, f"řez {cislo}: odhad {o} ř. je nad ~5 k; blok PRD by ho rozdělil (1,5 × odhad nad ~8 k), rozděl ho v plánu")
                     elif o > MEZ_RADKU:
                         up(k, f"řez {cislo}: odhad {o} ř. je na hraně ~5 k")
+            odhady.append((cislo, o))
             zav.append((k, cislo, bunka("zavislost")))
         for k, cislo, z in zav:
             for d in re.findall(r"(?<![\w.])(\d+[a-z]?)(?![\w.])", z):
@@ -342,6 +457,40 @@ def zkontroluj(radky):
         for c, k in sorted(cile.items()):
             if c not in pokryte:
                 ch(k, f"Cíl C{c} nemá v plánu žádný řez")
+    # Cesta běhu (spec 1.13.0, A1): řádek v Provozních poznámkách, první slovo lehká nebo plná; lehká jen pro jeden řez pod
+    # prahem a bez čekání. Setup čte první řádek s `**Cesta běhu:**` v celé vizi, proto se hlídá i rozpor mezi výskyty.
+    vsechny = [] if udrzba else cesty_behu(radky)
+    v_provozu = [c for c in vsechny if pr and pr[0] <= c[0] <= pr[1]]
+    cesta = None
+    if udrzba:
+        pass
+    elif pr and not v_provozu:
+        ch(pr[0], "Provozní poznámky bez řádku „**Cesta běhu:** lehká | plná (<důvody>)“")
+    elif v_provozu:
+        k, cesta, slovo = v_provozu[0]
+        if cesta is None:
+            ch(k, f"řádek Cesta běhu: první slovo za dvojtečkou musí být „lehká“ nebo „plná“ (je „{slovo}“)")
+        ruzne = sorted({c[1] for c in vsechny if c[1]})
+        if len(ruzne) > 1:
+            ch(k, f"řádek Cesta běhu je ve vizi vícekrát s různou hodnotou (ř. {', '.join(str(c[0]) for c in vsechny)}); "
+                  "setup čte první, nech jediný")
+        elif cesta and vsechny[0][1] != cesta:
+            ch(k, f"před řádkem Cesta běhu v Provozních poznámkách stojí jiný nečitelný řádek Cesta běhu (ř. {vsechny[0][0]}); setup čte první")
+    if cesta == "lehká":
+        k = v_provozu[0][0]
+        if len(odhady) > 1:
+            ch(k, f"cesta lehká, ale plán má víc řezů ({len(odhady)}): lehká cesta je jen pro běh o jednom řezu, napiš plná")
+        prah = prah_lehke_cesty()
+        if prah is None:
+            up(k, "scripts/cesta-behu.py nejde načíst, práh odhadu lehké cesty se nekontroloval")
+        else:
+            for cislo, o in odhady:
+                if o is not None and o > prah:
+                    ch(k, f"cesta lehká, ale odhad řezu {cislo} je {o} ř., práh lehké cesty je {prah} ř.: napiš plná")
+        cekani = next((r for _, r in radky_sekce("provozni poznamky") if "čekání na čas" in r.lower()), "")
+        hodnota = norm(re.sub(r"[*`_]", "", cekani.split(":", 1)[1] if ":" in cekani else "").strip(" .;"))
+        if cekani and not (hodnota.startswith("zadn") or hodnota in ("", "-", "–", "—", "ne", "nic")):
+            up(k, "cesta lehká a Čekání na čas není „žádné“: lehká cesta nemá čekání ani krok na pozadí, zvaž plnou")
     # Křížová kontrola se zprava.py: zpráva vypisuje Cíle svými vzory, rozdíl znamená, že by je nepřečetla
     zpravou = cile_zpravy("\n".join(radky))
     if zpravou is None:
@@ -352,24 +501,36 @@ def zkontroluj(radky):
         for c in sorted(zpravou - set(cile)):
             k = next((i for i, r in enumerate(radky, 1) if re.search(rf"\*\*C{c}\b|^#{{2,5}}\s*C{c}\b", r)), 1)
             ch(k, f"zpráva by Cíle nepřečetla: čte navíc C{c} mimo odrážky sekce Cíle")
-    return chyby, upoz, soucet
+    # cesta pro odhad délky: první čitelný řádek ve vizi (ten čte setup); bez něj None = plná
+    return chyby, upoz, {"soucet": soucet, "odhady": odhady, "cesta": vsechny[0][1] if vsechny else None, "velikost": velikost}
 
 
 def main(argv):
-    if len(argv) != 2 or argv[1] in ("-h", "--help"):
+    args = argv[1:]
+    udrzba = "--udrzba" in args
+    args = [a for a in args if a != "--udrzba"]
+    if len(args) != 1 or args[0] in ("-h", "--help") or args[0].startswith("--"):
         print(__doc__.strip())
-        return 0 if len(argv) == 2 else 2
+        return 0 if args[:1] in (["-h"], ["--help"]) else 2
     try:
-        with open(argv[1], encoding="utf-8") as f:
+        with open(args[0], encoding="utf-8") as f:
             radky = f.read().splitlines()
     except OSError as e:
         print(f"vize-check: soubor nejde číst: {e}", file=sys.stderr)
         return 2
-    chyby, upoz, soucet = zkontroluj(radky)
+    chyby, upoz, plan = zkontroluj(radky, udrzba=udrzba)
     for i, t in sorted([(i, f"chyba: {t}") for i, t in chyby] + [(i, f"upozornění: {t}") for i, t in upoz]):
         print(f"{i}: {t}")
-    hodiny = round(soucet / 1000 * HODIN_NA_TISIC)
-    print(f"vize-check: chyb {len(chyby)}, upozornění {len(upoz)}; součet odhadů {soucet} ř., odhad délky běhu ~{hodiny} h")
+    if udrzba:
+        v = plan["velikost"]
+        velikost = ("velikost běhu nejde přečíst" if v is None else
+                    f"várek čitelnosti nejvýš {v['citelnost']}, várek oprav nejvýš {v['opravy']} "
+                    + ("(výchozí, řádek Velikost běhu chybí)" if v["radek"] is None else "(řádek Velikost běhu)"))
+        print(f"vize-check: chyb {len(chyby)}, upozornění {len(upoz)}; údržba: {velikost}")
+        return 1 if chyby else 0
+    # Vize bez čitelného řádku Cesta běhu je plná (stejně ji bere setup).
+    delka = odhad_delky([o for _, o in plan["odhady"]], plan["cesta"] or "plná")
+    print(f"vize-check: chyb {len(chyby)}, upozornění {len(upoz)}; součet odhadů {plan['soucet']} ř.; {delka}")
     return 1 if chyby else 0
 
 

@@ -14,9 +14,16 @@
 #                              čekání na usage limit); bez markeru nebo adresáře session []
 #   co-dela.sh --zprava        čísla běhu pro závěrečnou zprávu jako JSON (scripts/zprava.py je vkládá do kostry): cena a
 #                              tokeny z transkriptů orchestrátora i agentů (usage z posledního záznamu každé zprávy, ceník
-#                              podle rodiny modelu), od–do a délka, počet agentů, restarty, compacty orchestrátora i agentů,
+#                              podle rodiny modelu; po převzetích běhu i z transkriptů orchestrátora a agentů všech
+#                              předchozích session z historie markeru, každé pod její složkou účtu;
+#                              zpráva zkopírovaná do nové session se počítá jednou), od–do a délka, počet agentů,
+#                              restarty, compacty orchestrátora i agentů,
 #                              předávky, dialogy zamítnuté hookem dialog-v-behu.sh, hotové a selhané bloky, výsledek
 #                              a pokusy per řez, výsledek kolečka
+#   co-dela.sh --kontext-rezu NN     jeden řádek o kontextu agentů řezu NN z docs/.kontext.jsonl v aktuálním cwd (kořen
+#                              projektu): nejvyšší kontext podle typu agenta, compacty, předávky řezu ve všech blocích,
+#                              medián čtení na agenta a zamítnutí stráže; uzavření řezu ho vrací v poli kontext beze změny.
+#                              Session ani marker nepotřebuje.
 #   co-dela.sh --session <dir>       ruční použití: adresář session ~/.claude/projects/<slug>/<session_id>
 #   co-dela.sh --transcript <p.jsonl> ruční použití: transkript session (adresář = cesta bez .jsonl)
 #   co-dela.sh --ted <ISO 8601>      „teď“ pro testy nad zmrazenou kopií session (výchozí skutečný čas)
@@ -33,8 +40,15 @@
 #     sjednocených intervalů (dva agenti restartovaní po témže výpadku stojí čas jen jednou).
 #     Obnova přes resumeFromRunId píše do téhož journalu a stavový soubor přerušeného běhu přepíše až při doběhnutí:
 #     journal o víc než 5 s novější než stavový soubor = obnovený běh, který běží.
+#     Po převzetí běhu jinou session (marker nese historie_session, u staršího markeru jen predchozi_session) se běhy
+#     Workflow hledají v adresáři aktuální i každé předchozí session: po změně ID v běžícím procesu píše runtime journal běžícího bloku dál do staré session a nové
+#     transkripty agentů do nové. Journal, stavový soubor i transkript agenta se berou z té session, kde je soubor novější.
 #   Labely agentů (části, kontrakt a jeho poloviny :a/:b po stropu předávek, integrace, oprava, nástupce po předávce :nN;
-#     fix:řez NN:kolo K:balíček B:dávka D a fix:kolečko:<fáze>:<i>:dávka D; sonda:<label> po třech voláních bez odpovědi, e2e-stav:kolečko, dluh:kolečko[:čitelnost], obnova-stav:řez NN
+#     fix:řez NN:kolo K:balíček B:dávka D a fix:kolečko:<fáze>:<i>:dávka D; fix:kolečko:<fáze>:<i>:test (doplnění testu
+#     k opravě dluhu); v údržbovém běhu review várky review:kolečko:dluh[ čitelnost][ N] a jeho opravy
+#     fix:kolečko:<várka> review:<i>[:dávka D] (jméno várky nese mezery, například „dluh čitelnost 2 review“);
+#     odložení:kolečko:<várka> a odložení:kolečko:zbytky (agent deploy odkládá opravy zastavené várky do patche);
+#     sonda:<label> po třech voláních bez odpovědi, e2e-stav:kolečko, dluh:kolečko[:čitelnost], obnova-stav:řez NN
 #     (v obnově až uprostřed běhu, po voláních z cache), thermo:báze, krok na pozadí) se vypisují čitelně (implement řez 05 · část K2 (název části) · pokus 1 ·
 #     nástupce 2); název části z docs/.stavba-NN.json.
 #   Předávky jen z docs/.kontext.jsonl (záznamy udalost predavka, hook hlídač kontextu): za běh a za řez přes všechny
@@ -48,6 +62,7 @@
 #   Fronta těžkých příkazů: scripts/tezky.py stav (co drží, co čeká); status line čte stavový soubor fronty napřímo
 #     (bez podprocesu a zámku) a počítá jen čekající se živým PID.
 #   Kontext běhu (název řezu, hotové řezy) z docs/handoff.md v cwd; fáze bloku ze skriptu workflows/scripts/<blok>-<wf>.js.
+#     Údržbový běh (záhlaví „# Údržbový běh <slug>“ nebo řádek „cesta: údržba“) řezy nemá: hlavička je „Údržbový běh <slug>“.
 #   Samostatný agent: <session>/subagents/agent-<id>.jsonl (+ .meta.json); hotový končí záznamem assistant
 #     se stop_reason end_turn; bez konce a s tichem přes 3 h se počítá za opuštěný (TaskStop, pád), ne za živý.
 #   Čas od posledního zápisu = mtime transkriptu agenta. Čte se jen konec souborů (tail), ne celé transkripty.
@@ -60,12 +75,15 @@ set -uo pipefail
 mode=full
 sess=""
 ted=""
+rez_arg=""
+prev=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --kratce) mode=kratce ;;
     --status) mode=status ;;
     --zprava) mode=zprava ;;
     --bezici) mode=bezici ;;
+    --kontext-rezu) shift; mode=kontext_rezu; rez_arg="${1:-}" ;;
     --session) shift; sess="${1:-}" ;;
     --transcript) shift; sess="${1%.jsonl}" ;;
     --ted) shift; ted="${1:-}" ;;
@@ -77,18 +95,42 @@ done
 
 cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
+# Předchozí session běhu z markeru (historie_session po převzetích, u markeru starší verze jen predchozi_session), jen když
+# marker patří session $2. Každá session se hledá pod složkou účtu, pod kterou běžela (config_dir z historie), a vedle
+# aktuální session; platí adresář session i samotný přepis orchestrátora (session bez agentů adresář nemá).
+predchozi_z_markeru() { # marker, session_id → adresáře předchozích session po řádcích, nejnovější první
+  local msid id c k k1 k2 pd=${sess%/*}
+  [ -f "$1" ] || return 0
+  {
+    IFS= read -r msid || true
+    [ -n "${msid:-}" ] && [ "$msid" = "$2" ] || return 0
+    while IFS=$'\037' read -r id c; do
+      [ -n "$id" ] && [ "$id" != "$msid" ] || continue
+      if [ -n "$c" ]; then k1="$c/projects/${pd##*/}"; k2=$pd; else k1=$pd; k2="$HOME/.claude/projects/${pd##*/}"; fi
+      for k in "$k1" "$k2"; do
+        if [ -d "$k/$id" ] || [ -f "$k/$id.jsonl" ]; then printf '%s\n' "$k/$id"; break; fi
+      done
+    done
+  } <<EOF
+$(jq -r '(.session_id // ""), ((.historie_session // (if (.predchozi_session // "") != "" then [{id: .predchozi_session, config_dir: ""}] else [] end)) | reverse | .[] | [(.id // ""), (.config_dir // "")] | join("\u001f"))' "$1" 2>/dev/null)
+EOF
+  return 0
+}
+
 if [ "$mode" = status ]; then
   input=$(cat 2>/dev/null || true)
-  tp=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
-  if [ -n "$tp" ]; then
+  IFS=$'\037' read -r tp sid cwd <<EOF
+$(printf '%s' "$input" | jq -r '[.transcript_path, .session_id, .cwd] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)
+EOF
+  if [ -n "${tp:-}" ]; then
     sess="${tp%.jsonl}"
   else
-    sid=$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null)
-    cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
-    [ -n "$sid" ] && [ -n "$cwd" ] && sess="$cfg/projects/$(printf '%s' "$cwd" | sed 's/[^a-zA-Z0-9]/-/g')/$sid"
+    [ -n "${sid:-}" ] && [ -n "${cwd:-}" ] && sess="$cfg/projects/$(printf '%s' "$cwd" | sed 's/[^a-zA-Z0-9]/-/g')/$sid"
   fi
   [ -n "$sess" ] || exit 0
+  prev=$(predchozi_z_markeru "${cwd:-.}/docs/.orchestrator-run" "${sess##*/}")
 fi
+[ "$mode" = kontext_rezu ] && sess="-"
 
 if [ -z "$sess" ]; then
   marker="docs/.orchestrator-run"
@@ -100,9 +142,10 @@ if [ -z "$sess" ]; then
   sid=$(jq -r '.session_id // empty' "$marker" 2>/dev/null)
   if [ -z "$sid" ]; then echo "co-dela: docs/.orchestrator-run nemá session_id"; exit 0; fi
   sess="$cfg/projects/$(pwd | sed 's/[^a-zA-Z0-9]/-/g')/$sid"
+  prev=$(predchozi_z_markeru "$marker" "$sid")
 fi
 
-if [ ! -d "$sess" ]; then
+if [ ! -d "$sess" ] && [ -z "$prev" ] && [ "$mode" != kontext_rezu ]; then
   [ "$mode" = bezici ] && { echo '[]'; exit 0; }
   [ "$mode" = status ] || echo "co-dela: adresář session $sess neexistuje (session zatím nespustila žádného agenta)"
   exit 0
@@ -111,11 +154,17 @@ fi
 # adresář skriptů pluginu (tezky.py vedle) bez podprocesu: status line to volá každých 30 s
 case "$0" in */*) skripty="${0%/*}" ;; *) skripty=. ;; esac
 
-CO_DELA_SESSION="$sess" CO_DELA_MODE="$mode" CO_DELA_SKRIPTY="$skripty" CO_DELA_TED="$ted" python3 - <<'PY' 2>/dev/null || true
+CO_DELA_SESSION="$sess" CO_DELA_PREV="$prev" CO_DELA_MODE="$mode" CO_DELA_SKRIPTY="$skripty" CO_DELA_TED="$ted" CO_DELA_REZ="$rez_arg" python3 - <<'PY' 2>/dev/null || true
 import glob, json, os, re, sys, time
 from datetime import datetime, timezone
 
 sess = os.environ["CO_DELA_SESSION"]
+# Adresáře session běhu: aktuální a po převzetích všechny předchozí (marker historie_session), nejnovější první za
+# aktuální. Předchozí session bez agentů adresář nemá, platí i její přepis orchestrátora (<adresář>.jsonl).
+koreny = [sess]
+for _p in (os.environ.get("CO_DELA_PREV") or "").split("\n"):
+    if _p and (os.path.isdir(_p) or os.path.exists(_p + ".jsonl")) and os.path.realpath(_p) not in [os.path.realpath(k) for k in koreny]:
+        koreny.append(_p)
 mode = os.environ["CO_DELA_MODE"]
 skripty = os.environ.get("CO_DELA_SKRIPTY") or "."
 now = time.time()
@@ -188,6 +237,34 @@ def mtime(path):
         return os.stat(path).st_mtime
     except OSError:
         return None
+
+def novejsi(cesty):
+    """Z cest téhož souboru v adresářích session (aktuální první) ta, kde soubor je a je novější; bez souboru první."""
+    jsou = [(mtime(c) or 0, -i, c) for i, c in enumerate(cesty) if os.path.exists(c)]
+    return max(jsou)[2] if jsou else cesty[0]
+
+def wf_soubor(wf, jmeno):
+    """Soubor běhu Workflow (journal, transkript a metadata agenta) z adresáře aktuální nebo předchozí session."""
+    return novejsi([os.path.join(k, "subagents", "workflows", wf, jmeno) for k in koreny])
+
+def jedinecne(cesty):
+    """Cesty bez opakování téhož souboru (běhy předchozí session bývají do aktuální propojené odkazem)."""
+    videne, out = set(), []
+    for c in cesty:
+        r = os.path.realpath(c)
+        if r not in videne:
+            videne.add(r)
+            out.append(c)
+    return out
+
+def transkripty_agentu(samostatni=True, workflow=True):
+    out = []
+    for k in koreny:
+        if samostatni:
+            out += glob.glob(os.path.join(k, "subagents", "agent-*.jsonl"))
+        if workflow:
+            out += glob.glob(os.path.join(k, "subagents", "workflows", "wf_*", "agent-*.jsonl"))
+    return jedinecne(out)
 
 def birth(path):
     try:
@@ -401,6 +478,8 @@ def citelny(label):
             dal.append(f"{co} {k}" if co else k)
         elif typ == "fix" and re.fullmatch(r"\d+\.\d+", k):
             dal.append("kolo {} · balíček {}".format(*k.split(".")))
+        elif typ == "fix" and k == "test" and i == len(kusy) - 1:
+            dal.append("doplnění testu")
         elif typ == "e2e" and re.fullmatch(r"[a-z]", k):
             dal.append(f"skupina {k}")
         elif typ == "implement" and "kontrakt" in kusy and re.fullmatch(r"[ab]", k):
@@ -438,15 +517,15 @@ def sjednoceni(intervaly):
             konec = b
     return soucet
 
-def restarty_bezici(d, poradi):
+def restarty_bezici(wf, poradi):
     pokusy = {}
     for e in poradi:
         pokusy.setdefault(e.get("key") or e.get("agentId"), []).append(e)
     r = {"stall": 0, "limit": 0, "ztrata": 0.0, "intervaly": [], "posledni": None}
     for xs in pokusy.values():
         for a, b in zip(xs, xs[1:]):
-            pa = os.path.join(d, f"agent-{a.get('agentId')}.jsonl")
-            ta, tb = birth(pa), birth(os.path.join(d, f"agent-{b.get('agentId')}.jsonl"))
+            pa = wf_soubor(wf, f"agent-{a.get('agentId')}.jsonl")
+            ta, tb = birth(pa), birth(wf_soubor(wf, f"agent-{b.get('agentId')}.jsonl"))
             rec = last_record(pa)
             limit = bool(rec) and (rec.get("message") or {}).get("model") == "<synthetic>"
             if limit:
@@ -461,9 +540,8 @@ def restarty_bezici(d, poradi):
     return r
 
 def restarty_hotove(wf, st):
-    d = os.path.join(sess, "subagents", "workflows", wf)
-    poradi = [e for e in jsonl(tail_lines(os.path.join(d, "journal.jsonl"), 4 * 1024 * 1024)) if e.get("type") == "started" and e.get("agentId")]
-    r = restarty_bezici(d, poradi)
+    poradi = [e for e in jsonl(tail_lines(wf_soubor(wf, "journal.jsonl"), 4 * 1024 * 1024)) if e.get("type") == "started" and e.get("agentId")]
+    r = restarty_bezici(wf, poradi)
     prog = st.get("workflowProgress") if isinstance(st.get("workflowProgress"), list) else []
     r["limit"] = max(r["limit"], sum(1 for x in prog if isinstance(x, dict) and x.get("lastAttemptReason") == "throttled"))
     return r
@@ -484,11 +562,16 @@ def handoff_info():
     txt = read_text(os.path.join(os.getcwd(), "docs", "handoff.md"))
     if not txt:
         return None
-    slug, rows, header = None, [], None
+    slug, rows, header, udrzba, hlava = None, [], None, False, True
     for l in txt.splitlines():
-        m = re.match(r"^#\s*Běh vize\s+(.+)$", l)
+        m = re.match(r"^#\s*(Běh vize|Údržbový běh)\s+(.+)$", l)
         if m:
-            slug = m.group(1).strip()
+            slug = m.group(2).strip()
+            udrzba = udrzba or m.group(1) == "Údržbový běh"
+        if l.startswith("## "):
+            hlava = False
+        elif hlava and re.match(r"^cesta:\s*údržba(?![\w-])", l):
+            udrzba = True
         if l.startswith("|"):
             cells = [c.strip() for c in l.strip().strip("|").split("|")]
             if header is None and cells and cells[0] in ("#", "č.", "řez"):
@@ -505,7 +588,7 @@ def handoff_info():
     def hotovy(r):
         cell = r[i_stav] if i_stav is not None and i_stav < len(r) else " ".join(r)
         return bool(re.search(r"hotov|done|✓", cell, re.I))
-    return {"slug": slug, "rows": rows, "hotovo": sum(1 for r in rows if hotovy(r)), "celkem": len(rows),
+    return {"slug": slug, "rows": rows, "udrzba": udrzba, "hotovo": sum(1 for r in rows if hotovy(r)), "celkem": len(rows),
             "nazev": {rez_klic(r[0]): (r[i_nazev] if i_nazev < len(r) else "") for r in rows}}
 
 def phases_of(script_path):
@@ -522,9 +605,7 @@ def blok_jmeno(name, rez):
 def kontext_agentu():
     """(poslední záznam podle aid, nejvyšší kontext podle typu, compactů) za agenty této session; soubor bývá sdílený
     s dřívějšími běhy v projektu, proto jen aid, které mají transkript v adresáři session."""
-    ids = {os.path.basename(p)[len("agent-"):-len(".jsonl")]
-           for p in glob.glob(os.path.join(sess, "subagents", "agent-*.jsonl"))
-           + glob.glob(os.path.join(sess, "subagents", "workflows", "wf_*", "agent-*.jsonl"))}
+    ids = {os.path.basename(p)[len("agent-"):-len(".jsonl")] for p in transkripty_agentu()}
     posledni, podle_typu, compactu = {}, {}, {}
     for e in jsonl(tail_lines(os.path.join(os.getcwd(), "docs", ".kontext.jsonl"), 2 * 1024 * 1024)):
         aid = e.get("aid") if isinstance(e, dict) else None
@@ -623,15 +704,58 @@ def od_ts(x):
     except ValueError:
         return None
 
+# ---------- --kontext-rezu NN: jeden řádek o kontextu agentů řezu z docs/.kontext.jsonl (pole kontext návratu stavby) ----------
+# Záznamy řezu přes všechny jeho bloky (PRD, stavba, obnova); soubor patří běžící vizi. Z posledního záznamu každého agenta
+# medián čtení (cteni_bajtu stráže čtení) a součet zamítnutí; dialogy ke schválení kontext neměří.
+if mode == "kontext_rezu":
+    klic = rez_klic(os.environ.get("CO_DELA_REZ"))
+    cesta = os.path.join(os.getcwd(), "docs", ".kontext.jsonl")
+    if klic is None:
+        print("co-dela: --kontext-rezu čeká číslo řezu (NN, například 05 nebo 19a)")
+        sys.exit(0)
+    if not os.path.exists(cesta):
+        print(f"kontext řezu {klic}: bez záznamů (docs/.kontext.jsonl v {os.getcwd()} není)")
+        sys.exit(0)
+    posledni, podle_typu, compactu, predavek, zaznamu = {}, {}, {}, 0, 0
+    for e in jsonl(tail_lines(cesta, 8 * 1024 * 1024)):
+        if not isinstance(e, dict):
+            continue
+        zaznamu += 1
+        if rez_klic(e.get("rez")) != klic or e.get("udalost") == "dialog":
+            continue
+        if e.get("udalost") == "predavka":
+            predavek += 1
+        aid = str(e.get("aid") or "?")
+        posledni[aid] = e
+        typ = str(e.get("typ") or "?")
+        podle_typu[typ] = max(podle_typu.get(typ, 0), cislo(e.get("max")), cislo(e.get("kontext")))
+        compactu[aid] = max(compactu.get(aid, 0), cislo(e.get("compactu")))
+    if not posledni:
+        print(f"kontext řezu {klic}: bez záznamů řezu (docs/.kontext.jsonl má {zaznamu} záznamů jiných řezů)")
+        sys.exit(0)
+    cteni = sorted(cislo(e.get("cteni_bajtu")) for e in posledni.values() if "cteni_bajtu" in e)
+    kusy = ["nejvýš " + ", ".join(f"{t} {tisice(v)}" for t, v in sorted(podle_typu.items(), key=lambda x: (-x[1], x[0]))),
+            f"compactů {sum(compactu.values())}", f"předávek řezu {predavek}"]
+    if cteni:
+        n = len(cteni)
+        med = cteni[n // 2] if n % 2 else (cteni[n // 2 - 1] + cteni[n // 2]) / 2
+        kusy.append(f"čtení na agenta medián {round(med / 1024)} kB")
+    else:
+        kusy.append("čtení neměřeno")
+    kusy.append(f"zamítnutí stráže {sum(cislo(e.get('zamitnuto')) for e in posledni.values())}")
+    print(f"kontext řezu {klic} (agentů {len(posledni)}): " + " · ".join(kusy))
+    sys.exit(0)
+
 # ---------- Workflow ----------
 running, finished = [], []
 # Workflow s journalem (subagents/workflows/wf_*) i Workflow známé jen stavovým souborem (workflows/wf_*.json).
-_wfs = {os.path.basename(d) for d in glob.glob(os.path.join(sess, "subagents", "workflows", "wf_*"))}
-_wfs |= {os.path.basename(p)[:-5] for p in glob.glob(os.path.join(sess, "workflows", "wf_*.json"))}
+_wfs = set()
+for _k in koreny:
+    _wfs |= {os.path.basename(d) for d in glob.glob(os.path.join(_k, "subagents", "workflows", "wf_*"))}
+    _wfs |= {os.path.basename(p)[:-5] for p in glob.glob(os.path.join(_k, "workflows", "wf_*.json"))}
 for wf in sorted(_wfs):
-    d = os.path.join(sess, "subagents", "workflows", wf)
-    state_path = os.path.join(sess, "workflows", wf + ".json")
-    journal = os.path.join(d, "journal.jsonl")
+    state_path = novejsi([os.path.join(k, "workflows", wf + ".json") for k in koreny])
+    journal = wf_soubor(wf, "journal.jsonl")
     state_mt, journal_mt = mtime(state_path), mtime(journal)
     state = load_json(state_path) if state_mt is not None else None
     ukonceny = bool(state) and state.get("status", "completed") in TERMINAL
@@ -660,7 +784,7 @@ for wf in sorted(_wfs):
                 done.update(starts_by_key.get(e["key"], []))
             if t == "failed" and aid:
                 failed_ids.add(aid)
-    scripts = glob.glob(os.path.join(sess, "workflows", "scripts", f"*-{wf}.js"))
+    scripts = [p for k in koreny for p in glob.glob(os.path.join(k, "workflows", "scripts", f"*-{wf}.js"))]
     name = os.path.basename(scripts[0])[: -len(f"-{wf}.js")] if scripts else "workflow"
     faze = phases_of(scripts[0]) if scripts else []
     live = []
@@ -668,8 +792,8 @@ for wf in sorted(_wfs):
         aid = e.get("agentId")
         if aid in done:
             continue
-        tp = os.path.join(d, f"agent-{aid}.jsonl")
-        meta_path = os.path.join(d, f"agent-{aid}.meta.json")
+        tp = wf_soubor(wf, f"agent-{aid}.jsonl")
+        meta_path = wf_soubor(wf, f"agent-{aid}.meta.json")
         tp_mt = mtime(tp)
         zapis = tp_mt or mtime(meta_path)
         if obnoveny and zapis is not None and zapis <= state_mt:
@@ -702,16 +826,16 @@ for wf in sorted(_wfs):
     obnova = None
     if obnoveny:
         # začátek obnovy = první agent, který vznikl po stavovém souboru přerušeného běhu (journal časy nenese)
-        po = [t for t in (birth(os.path.join(d, f"agent-{e.get('agentId')}.jsonl")) for e in poradi) if t and t > state_mt]
+        po = [t for t in (birth(wf_soubor(wf, f"agent-{e.get('agentId')}.jsonl")) for e in poradi) if t and t > state_mt]
         start = min(po) if po else state_mt
         obnova = {"od": start, "po": {"failed": "selhání", "killed": "zastavení", "cancelled": "zrušení",
                                        "completed": "doběhnutí"}.get(state.get("status"), state.get("status") or "?")}
-    starty = [birth(os.path.join(d, f"agent-{e.get('agentId')}.jsonl")) for e in poradi if (e.get("phase") or "") == cur]
+    starty = [birth(wf_soubor(wf, f"agent-{e.get('agentId')}.jsonl")) for e in poradi if (e.get("phase") or "") == cur]
     faze_start = max(min([t for t in starty if t] or [start]), start)   # obnovený běh: fáze nejdřív od obnovy
     kola = len({l for l in labels if re.match(r"review:řez\s*[0-9a-z]+:2", l)})
     hotove = [f"{p} 2 kola" if p == "Review" and kola else p for p in done_phases]
     pokusy = [int(m.group(1)) for m in (POKUS.match(l) for l in labels) if m]
-    restarty = restarty_bezici(d, poradi)
+    restarty = restarty_bezici(wf, poradi)
     running.append({
         "wf": wf, "name": name, "rez": rez, "start": start, "hotovo": len(done), "live": live,
         "faze": faze, "cur": cur, "faze_start": faze_start, "hotove_faze": hotove, "pokus": max(pokusy) if pokusy else None,
@@ -733,7 +857,7 @@ if mode == "bezici":
 
 # ---------- samostatní agenti ----------
 standalone, opustene = [], 0
-for tp in glob.glob(os.path.join(sess, "subagents", "agent-*.jsonl")):
+for tp in transkripty_agentu(workflow=False):
     if agent_finished(last_record(tp)):
         continue
     last = mtime(tp) or now
@@ -761,32 +885,35 @@ def cenik_modelu(model):
             return c
     return CENIK[1][1]
 
-def usage_transkriptu(path):
+def usage_transkriptu(cesty):
     """{model: [vstup, zápis cache, čtení cache, výstup, zápis cache 1 h]}; usage z POSLEDNÍHO záznamu každé zprávy
-    (message.id: agenti zapisují nejdřív blok thinking s průběžným usage), syntetické odpovědi (limit) se nepočítají."""
+    (message.id: agenti zapisují nejdřív blok thinking s průběžným usage), syntetické odpovědi (limit) se nepočítají.
+    Víc souborů (transkript orchestrátora předchozí a aktuální session) se sčítá po zprávách: po změně ID nese nový
+    transkript zprávy starého zkopírované se stejným message.id, taková zpráva se počítá jednou."""
     zpravy, poradi = {}, []
-    try:
-        fh = open(path, encoding="utf-8", errors="replace")
-    except OSError:
-        return {}
-    with fh:
-        for line in fh:
-            if '"usage"' not in line or '"assistant"' not in line:
-                continue
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            if d.get("type") != "assistant":
-                continue
-            m = d.get("message") or {}
-            u = m.get("usage") or {}
-            if not isinstance(u, dict) or not u:
-                continue
-            mid = m.get("id") or f"_{len(poradi)}"
-            if mid not in zpravy:
-                poradi.append(mid)
-            zpravy[mid] = (m.get("model"), u)
+    for i, path in enumerate([cesty] if isinstance(cesty, str) else cesty):
+        try:
+            fh = open(path, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                if '"usage"' not in line or '"assistant"' not in line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if d.get("type") != "assistant":
+                    continue
+                m = d.get("message") or {}
+                u = m.get("usage") or {}
+                if not isinstance(u, dict) or not u:
+                    continue
+                mid = m.get("id") or f"_{i}_{len(poradi)}"
+                if mid not in zpravy:
+                    poradi.append(mid)
+                zpravy[mid] = (m.get("model"), u)
     out = {}
     for mid in poradi:
         model, u = zpravy[mid]
@@ -806,10 +933,11 @@ def cena_usd(pm, model):
 
 if mode == "zprava":
     orch_t = sess + ".jsonl"
-    agenti_t = sorted(glob.glob(os.path.join(sess, "subagents", "agent-*.jsonl"))
-                      + glob.glob(os.path.join(sess, "subagents", "workflows", "wf_*", "agent-*.jsonl")))
+    # transkripty orchestrátora: předchozí session (po převzetí běhu) a aktuální, sčítané jako jeden rozhovor
+    orch_vse = [p for p in (k + ".jsonl" for k in reversed(koreny)) if os.path.exists(p)]
+    agenti_t = sorted(transkripty_agentu())
     modely = {}
-    for t in ([orch_t] if os.path.exists(orch_t) else []) + agenti_t:
+    for t in ([orch_vse] if orch_vse else []) + agenti_t:
         for model, pm in usage_transkriptu(t).items():
             m = modely.setdefault(model, [0, 0, 0, 0, 0])
             for k in range(5):
@@ -817,11 +945,11 @@ if mode == "zprava":
     cena_modelu = {m: round(cena_usd(pm, m), 2) for m, pm in modely.items()}
     marker = load_json(os.path.join(os.getcwd(), "docs", ".orchestrator-run")) or {}
     od = od_ts(marker.get("started")) if isinstance(marker, dict) else None
-    casy = [t for t in (birth(p) for p in ([orch_t] if os.path.exists(orch_t) else []) + agenti_t) if t]
+    casy = [t for t in (birth(p) for p in orch_vse + agenti_t) if t]
     if od is None and casy:
         od = min(casy)
-    konce = [t for t in (mtime(p) for p in ([orch_t] if os.path.exists(orch_t) else []) + agenti_t
-             + glob.glob(os.path.join(sess, "subagents", "workflows", "wf_*", "journal.jsonl"))) if t]
+    konce = [t for t in (mtime(p) for p in orch_vse + agenti_t
+             + [p for k in koreny for p in glob.glob(os.path.join(k, "subagents", "workflows", "wf_*", "journal.jsonl"))]) if t]
     do = max(konce) if konce else None
     restarty = {"stall": 0, "limit": 0, "intervaly": []}
     for r in [w["restarty"] for w in running] + [restarty_hotove(wf, st) for _, wf, st in finished]:
@@ -927,7 +1055,13 @@ def agent_line(a, indent):
     return [hlava] + [f"{indent}  {t}  {n}  {arg}".rstrip() for t, n, arg in tool_calls(a["transcript"], 5)]
 
 if ctx and (ctx["slug"] or ctx["celkem"]):
-    hl = f"Běh {ctx['slug'] or '?'} · hotovo {ctx['hotovo']} z {ctx['celkem']} řezů"
+    # údržbový běh řezy nemá; handoff vize bez řádků plánu počty taky nevypisuje („hotovo 0 z 0“ nic neříká)
+    if ctx["udrzba"]:
+        hl = f"Údržbový běh {ctx['slug'] or '?'}"
+    elif ctx["celkem"]:
+        hl = f"Běh {ctx['slug'] or '?'} · hotovo {ctx['hotovo']} z {ctx['celkem']} řezů"
+    else:
+        hl = f"Běh {ctx['slug'] or '?'} · handoff bez tabulky plánu"
     out.append(hl)
 
 for w in running:
@@ -971,7 +1105,7 @@ if not live_all and not running:
         veta += f" · poslední Workflow: {vysledek_bloku(wf, st)}, skončil před {ago(now - end)}"
     if opustene:
         veta += f" · opuštěných transkriptů agentů bez konce (ticho > 3 h): {opustene}"
-    out.insert(1 if out and out[0].startswith("Běh ") else 0, veta)
+    out.insert(1 if out and out[0].startswith(("Běh ", "Údržbový běh ")) else 0, veta)
 else:
     mlci = [a for a in live_all if a["ticho"] > TICHO_VAROVANI]
     if mlci:

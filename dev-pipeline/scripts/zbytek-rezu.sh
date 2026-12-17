@@ -16,6 +16,9 @@
 #   uložený, souhrn vypíše, co zůstalo).
 # Proč: po selhaném mini-řezu zůstávají ve stromu změněné konfigurační a datové soubory; guard zakazuje stash
 # a majitel to dřív řešil ručně před mergem. Spouští ho orchestrátor, když žádný blok neběží (skill orchestrate).
+# Blok kolečka jím s číslem 0 odkládá zastavenou várku dluhu (oprava bez testu, nebo blokující nález po review várky):
+# agent deploy pustí zbytek-rezu.sh <cwd> 0, opravy várky jdou do docs/e2e/rez-00-zbytek.patch a strom se vrátí na
+# poslední commit.
 # Seznamy souborů jdou přes -z a core.quotePath=false a operace nad nimi přes --literal-pathspecs: bez toho git cesty
 # s diakritikou uzavře do uvozovek s oktalovými escapy, git restore pak selže na celé dávce a rm nic nesmaže (review 1.6.0 N7).
 set -uo pipefail

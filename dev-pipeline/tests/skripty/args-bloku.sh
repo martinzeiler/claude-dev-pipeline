@@ -2,7 +2,9 @@
 # Funkční testy scripts/args-bloku.py nad dočasnými soubory: pokračování bloku PRD přes skript (základ z minulého volání),
 # odmítnutí neschváleného výsledku PRD, profil do stavby, záložní cesta přes soubor .output z notifikace, odmítnutí obnova
 # v --doplnit (s návodem na pokus), vynechání prázdných hodnot, _pole, podpříkaz rozhodnuti, odmítnutí args pro řez, jehož blok
-# běží (kód 6, --i-kdyz-bezi), stálá pole .run-args.json v souboru bloku a bez_review kolečka z výsledků stavby. Spusť: dev-pipeline/tests/skripty/args-bloku.sh
+# běží (kód 6, --i-kdyz-bezi), stálá pole .run-args.json v souboru bloku a bez_review kolečka z výsledků stavby. 1.13.0: dluh
+# a od_commitu kolečka z markeru, faze, hypotezy.nasazeni, kriticke_cesty_seznam, bezpecnostni_dosah, zúžené puvodni,
+# podpříkaz prepocet, varování na zpětné lomítko a args kolečka údržbového běhu. Spusť: dev-pipeline/tests/skripty/args-bloku.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/args-bloku-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -29,13 +31,14 @@ o=$(ab prd "$proj" 5 --doplnit "{\"plan_row\":$ROW,\"hypotezy\":[\"h1\"],\"profi
 
 # 2. pokračování od autorů podle šablony skillu (jen od_faze + --puvodni-run): plan_row a ostatní pole volání ze základu (N2)
 o=$(ab prd "$proj" 5 --puvodni-run wf_arch-1 --doplnit '{"od_faze":"autori"}'); rc=$?
-k=$(j '[.plan_row.nazev, .hypotezy, .profil, .prd_lehke, .follow_ups, .od_faze, .puvodni.faze, .puvodni.stavba.casti[1].id]' "$proj/docs/.prd-05.json")
-[ $rc -eq 0 ] && [ "$k" = '["Řez pět",["h1"],"lehky",true,"/p/f.md","autori","architekt","K2"]' ] && printf '%s' "$o" | grep -q 'z minulého volání' && ok || ko "prd-od-faze-zaklad: rc=$rc $o $k"
+# puvodni nese jen pole, která blok čte (1.13.0, E1): části a cesty ve stavba ano, faze a rozdelit_navrh ne
+k=$(j '[.plan_row.nazev, .hypotezy, .profil, .prd_lehke, .follow_ups, .od_faze, (.puvodni | has("faze")), .puvodni.stavba.casti[1].id, .puvodni.stavba.prd_path]' "$proj/docs/.prd-05.json")
+[ $rc -eq 0 ] && [ "$k" = '["Řez pět",["h1"],"lehky",true,"/p/f.md","autori",false,"K2","/p/docs/prd/rez-05.md"]' ] && printf '%s' "$o" | grep -q 'z minulého volání' && ok || ko "prd-od-faze-zaklad: rc=$rc $o $k"
 
 # 3. zapracování podle šablony skillu: plan_row zůstává, od_faze z minula do základu nejde
 o=$(ab prd "$proj" 5 --puvodni-run wf_full-2 --doplnit '{"rezim":"zapracovani","prd_path":"/p/docs/prd/rez-05.md","e2e_path":"/p/docs/e2e/rez-05.md","nalezy":["chybí pokrytí F1"]}'); rc=$?
-k=$(j '[.plan_row.nazev, .rezim, .nalezy, has("od_faze"), .puvodni.profil]' "$proj/docs/.prd-05.json")
-[ $rc -eq 0 ] && [ "$k" = '["Řez pět","zapracovani",["chybí pokrytí F1"],false,"lehky"]' ] && ok || ko "prd-zapracovani-zaklad: rc=$rc $o $k"
+k=$(j '[.plan_row.nazev, .rezim, .nalezy, has("od_faze"), .profil, (.puvodni | has("profil")), .puvodni.stavba.e2e_sekce[0].nazev]' "$proj/docs/.prd-05.json")
+[ $rc -eq 0 ] && [ "$k" = '["Řez pět","zapracovani",["chybí pokrytí F1"],false,"lehky",false,"A"]' ] && ok || ko "prd-zapracovani-zaklad: rc=$rc $o $k"
 
 # 4. nový plan_row v --doplnit nahradí starý celý (neslučuje se)
 o=$(ab prd "$proj" 5 --puvodni-run wf_full-2 --doplnit '{"rezim":"zapracovani","prd_path":"/p","nalezy":["x"],"plan_row":{"rez":5,"nazev":"Nový"}}'); rc=$?
@@ -73,7 +76,7 @@ jq -n "{summary:\"blok PRD\", agentCount:9, logs:[], result:{ok:true, rez:\"05\"
 o=$(ab stavba "$proj" 5 --prd-vysledek "$tmp/wfx.output"); rc=$?
 [ $rc -eq 0 ] && [ "$(j '[.prd_path, .casti[0].id]' "$proj/docs/.stavba-05.json")" = '["/p/docs/prd/rez-05.md","K1"]' ] && ok || ko "stavba-output: rc=$rc $o"
 o=$(ab prd "$proj" 5 --puvodni-vysledek "$tmp/wfx.output" --doplnit "{\"rezim\":\"zapracovani\",\"prd_path\":\"/p\",\"nalezy\":[\"x\"],\"plan_row\":$ROW}"); rc=$?
-[ $rc -eq 0 ] && [ "$(j '[.puvodni.souhrn, .plan_row.nazev]' "$proj/docs/.prd-05.json")" = '["s","Řez pět"]' ] && ok || ko "prd-puvodni-output: rc=$rc $o"
+[ $rc -eq 0 ] && [ "$(j '[.puvodni.souhrn, (.puvodni | has("ok")), .puvodni.stavba.casti[0].id, .plan_row.nazev]' "$proj/docs/.prd-05.json")" = '["s",false,"K1","Řez pět"]' ] && ok || ko "prd-puvodni-output: rc=$rc $o"
 o=$(ab stavba "$proj" 5 --prd-run wf_nic-0); [ $? -eq 3 ] && printf '%s' "$o" | grep -q '\.output' && ok || ko "zaloha-hlaska-output: $o"
 o=$(ab prd "$proj" 5 --puvodni-run wf_nic-0); [ $? -eq 3 ] && printf '%s' "$o" | grep -q -- '--puvodni-vysledek' && ok || ko "zaloha-puvodni-hlaska: $o"
 
@@ -242,6 +245,228 @@ for v in 'null' '""' 'true' '["vzdy"]' '"Vzdy"'; do
 done
 o=$(ab kolecko "$proj" --doplnit '{"obnova":{"od_faze":"deploy","pokus":1,"jen_kriteria":["AK2"],"pokyn_orchestratora":"x"}}'); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'patří do volání' && ok || ko "obnova-nove-klice: $o"
 o=$(ab kolecko "$proj" --doplnit '{"obnova":{"od_faze":"deploy","pokus":1,"jen_kriteria":"AK2"}}'); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'jen_kriteria musí být' && ok || ko "obnova-jen-tvar: $o"
+
+# ---------- 1.13.0 ----------
+# B1: kolečko bere dluh jen z běhu. start_commit z markeru (kontrakt: docs/.orchestrator-run nese start_commit a cesta) jde do
+# souboru jako dluh "beh" a od_commitu; --doplnit je smí přepsat; marker bez start_commit pole nezapíše a vypíše pozor:
+rm -f "$proj/docs/.run-args.json" "$proj/docs/handoff.md"
+jq -n '{session_id:"sess-bez-behu", started:"2026-12-17T08:00:00Z", vize:"docs/vize/v.md", slug:"v", start_commit:"3d9bfd2aa0c1", cesta:"plna"}' > "$proj/docs/.orchestrator-run"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); rc=$?
+k=$(j '[.dluh, .od_commitu, (._pole | index("dluh") != null), (._pole | index("od_commitu") != null), ._delky.dluh]' "$proj/docs/.kolecko.json")
+[ $rc -eq 0 ] && [ "$k" = '["beh","3d9bfd2aa0c1",true,true,5]' ] && ok || ko "kolecko-dluh-beh: rc=$rc $o $k"
+printf '%s' "$o" | grep -q '^pozor:' && ko "kolecko-dluh-beh-bez-pozor: $o" || ok
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse"}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '.dluh' "$proj/docs/.kolecko.json")" = '"vse"' ] && ok || ko "kolecko-dluh-doplnit-vse: rc=$rc $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","od_commitu":"abc1234"}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.dluh, .od_commitu]' "$proj/docs/.kolecko.json")" = '["beh","abc1234"]' ] && ok || ko "kolecko-od-commitu-doplnit: rc=$rc $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse","od_commitu":""}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.dluh, has("od_commitu")]' "$proj/docs/.kolecko.json")" = '["vse",false]' ] && ok || ko "kolecko-dluh-vse-bez-commitu: rc=$rc $o"
+pred=$(cat "$proj/docs/.kolecko.json")
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vize"}'); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'args-bloku: kolecko: dluh musí být "beh" (položky follow-ups vzniklé v běhu) nebo "vse", ne "vize"' && [ "$(cat "$proj/docs/.kolecko.json")" = "$pred" ] && ok || ko "kolecko-dluh-neznamy: rc=$rc $o"
+jq -n '{session_id:"sess-bez-behu", vize:"docs/vize/v.md", slug:"v"}' > "$proj/docs/.orchestrator-run"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[has("dluh"), has("od_commitu")]' "$proj/docs/.kolecko.json")" = '[false,false]' ] && printf '%s\n' "$o" | grep -q '^pozor: docs/.orchestrator-run nenese start_commit' && printf '%s\n' "$o" | sed -n 1p | grep -q '^docs/.kolecko.json: ' && ok || ko "kolecko-bez-start-commit: rc=$rc $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"beh"}'); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'dluh "beh" potřebuje od_commitu' && ok || ko "kolecko-beh-bez-commitu: rc=$rc $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"beh","od_commitu":"abc1234"}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.dluh, .od_commitu]' "$proj/docs/.kolecko.json")" = '["beh","abc1234"]' ] && ! printf '%s' "$o" | grep -q '^pozor:' && ok || ko "kolecko-beh-z-doplnit: rc=$rc $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"beh","od_commitu":"HEAD~3"}'); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'od_commitu musí být hash commitu (7 až 40 šestnáctkových znaků)' && ok || ko "kolecko-od-commitu-neni-hash: rc=$rc $o"
+# stavba ani PRD pole dluh nedostanou
+o=$(ab prd "$proj" 5 --doplnit "{\"plan_row\":$ROW}"); [ "$(j '[has("dluh"), has("od_commitu")]' "$proj/docs/.prd-05.json")" = '[false,false]' ] && ok || ko "dluh-jen-kolecko: $o"
+
+# A4: faze kolečka jen z hodnot thermo, kolo 1, dluh, bezpecnost; neznámá hodnota, prázdný seznam a jiný tvar kód 2 a soubor
+# se nepřepíše; na lehké cestě (handoff, jinak marker) bez faze řádek pozor:
+jq -n '{session_id:"sess-bez-behu", vize:"docs/vize/v.md", slug:"v", start_commit:"3d9bfd2aa0c1", cesta:"lehka"}' > "$proj/docs/.orchestrator-run"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","faze":["bezpecnost"]}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.faze, (._pole | index("faze") != null)]' "$proj/docs/.kolecko.json")" = '[["bezpecnost"],true]' ] && ! printf '%s' "$o" | grep -q '^pozor:' && ok || ko "faze-bezpecnost: rc=$rc $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","faze":["thermo","kolo 1","dluh","bezpecnost"]}'); [ $? -eq 0 ] && [ "$(j '.faze | length' "$proj/docs/.kolecko.json")" = 4 ] && ok || ko "faze-vsechny: $o"
+pred=$(cat "$proj/docs/.kolecko.json")
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","faze":["bezpecnost","kolo1"]}'); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'args-bloku: kolecko: faze nese neznámou hodnotu "kolo1"; povolené: thermo, kolo 1, dluh, bezpecnost' && [ "$(cat "$proj/docs/.kolecko.json")" = "$pred" ] && ok || ko "faze-neznama: rc=$rc $o"
+for v in '[]' '"bezpecnost"' '[1]' '{"a":1}'; do
+  o=$(ab kolecko "$proj" --doplnit "{\"base\":\"main\",\"faze\":$v}"); [ $? -eq 2 ] && printf '%s' "$o" | grep -qF 'faze musí být neprázdný seznam z hodnot thermo, kolo 1, dluh, bezpecnost' && ok || ko "faze-tvar-$v: $o"
+done
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); rc=$?
+[ $rc -eq 0 ] && printf '%s\n' "$o" | grep -q '^pozor: běh je na lehké cestě a soubor kolečka nemá faze' && ok || ko "faze-lehka-bez-faze: rc=$rc $o"
+# přechod na plnou zapisuje orchestrátor do handoffu: handoff má před markerem přednost
+printf '%s\n' '# Běh vize v' 'stav běhu: čeká: finální fáze' 'cesta: plná (od 2026-12-17: diff 2 700 ř. nad prahem)' 'branch: vize/v' > "$proj/docs/handoff.md"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); printf '%s' "$o" | grep -q '^pozor:' && ko "faze-handoff-plna: $o" || ok
+printf '%s\n' '# Běh vize v' 'stav běhu: čeká: finální fáze' 'cesta: lehká' 'branch: vize/v' > "$proj/docs/handoff.md"
+jq -n '{session_id:"sess-bez-behu", vize:"docs/vize/v.md", slug:"v", start_commit:"3d9bfd2aa0c1", cesta:"plna"}' > "$proj/docs/.orchestrator-run"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); printf '%s\n' "$o" | grep -q '^pozor: běh je na lehké cestě' && ok || ko "faze-handoff-lehka: $o"
+rm -f "$proj/docs/handoff.md"
+
+# E5: hypotezy.nasazeni (pokyny orchestrátora k nasazení) jde do souboru kolečka i stavby; ve stavbě se slučuje s hypotezy
+# z bloku PRD; nad 1 500 znaků a jiný typ než řetězec kód 2
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","faze":["bezpecnost"],"hypotezy":{"nasazeni":"nasaď i Worker úloh (apps/jobs), API s --env production"}}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.hypotezy.nasazeni, (._pole | index("hypotezy") != null)]' "$proj/docs/.kolecko.json")" = '["nasaď i Worker úloh (apps/jobs), API s --env production",true]' ] && ok || ko "nasazeni-kolecko: rc=$rc $o"
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2 --doplnit '{"hypotezy":{"text":["h"],"nasazeni":"API vždy s --env production"}}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.hypotezy.ids, .hypotezy.text, .hypotezy.nasazeni]' "$proj/docs/.stavba-05.json")" = '[["N1"],["h"],"API vždy s --env production"]' ] && ok || ko "nasazeni-stavba: rc=$rc $o"
+pred=$(cat "$proj/docs/.stavba-05.json")
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2 --doplnit "{\"hypotezy\":{\"nasazeni\":\"$dlouhy\"}}"); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -q -- '--doplnit: hypotezy.nasazeni má 1600 znaků, strop je 1500' && [ "$(cat "$proj/docs/.stavba-05.json")" = "$pred" ] && ok || ko "nasazeni-dlouhe: rc=$rc $o"
+o=$(ab kolecko "$proj" --doplnit "{\"base\":\"main\",\"hypotezy\":{\"nasazeni\":\"$dlouhy\"}}"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'hypotezy.nasazeni má 1600 znaků' && ok || ko "nasazeni-dlouhe-kolecko: $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","hypotezy":{"nasazeni":["a"]}}'); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'hypotezy.nasazeni musí být řetězec' && ok || ko "nasazeni-tvar: $o"
+rm -f "$proj/docs/.orchestrator-run"
+
+# A5: stálé pole kriticke_cesty_seznam (cesta k seznamu kritických cest od kořene projektu) se z docs/.run-args.json přenese
+# do souboru každého bloku; hodnotu z výsledku PRD (mohla zastarat) stavba nebere
+jq -n '{vize:"/p/docs/vize/v.md", kriticke_cesty_seznam:"ops/kriticke-cesty.json"}' > "$proj/docs/.run-args.json"
+jq -n '{status:"completed", workflowName:"blok-prd", result:{ok:true, rez:"05", migrace:false, bezpecnostni_dosah:{ano:true, duvod:"řez mění přihlášení"}, stavba:{rez:"05", prd_path:"/p/z.md", kriticke_cesty_seznam:"stara/cesta.json", bezpecnostni_dosah:{ano:true, duvod:"řez mění přihlášení"}, soubory_rezu:["apps/api/src/auth/login.ts"]}}}' > "$wfd/wf_dosah-8.json"
+o=$(ab stavba "$proj" 5 --prd-run wf_dosah-8); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.kriticke_cesty_seznam, (._pole | index("kriticke_cesty_seznam") != null)]' "$proj/docs/.stavba-05.json")" = '["ops/kriticke-cesty.json",true]' ] && ok || ko "kriticke-cesty-stavba: rc=$rc $o"
+o=$(ab prd "$proj" 5 --doplnit "{\"plan_row\":$ROW}"); [ "$(j '.kriticke_cesty_seznam' "$proj/docs/.prd-05.json")" = '"ops/kriticke-cesty.json"' ] && ok || ko "kriticke-cesty-prd: $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse"}'); [ "$(j '.kriticke_cesty_seznam' "$proj/docs/.kolecko.json")" = '"ops/kriticke-cesty.json"' ] && ok || ko "kriticke-cesty-kolecko: $o"
+# kontrakt 7: bezpecnostni_dosah ze stavba návratu PRD jde do souboru stavby; výsledek, který ho má jen nahoře (starší tvar
+# stavba, nebo výsledek bez pole stavba), ho stavbě předá taky
+o=$(ab stavba "$proj" 5 --prd-run wf_dosah-8); [ "$(j '[.bezpecnostni_dosah.ano, .bezpecnostni_dosah.duvod, (._pole | index("bezpecnostni_dosah") != null)]' "$proj/docs/.stavba-05.json")" = '[true,"řez mění přihlášení",true]' ] && ok || ko "dosah-ze-stavba: $o"
+jq -n '{status:"completed", workflowName:"blok-prd", result:{ok:true, rez:"05", bezpecnostni_dosah:{ano:true, duvod:"vstup od návštěvníka"}, stavba:{rez:"05", prd_path:"/p/z.md"}}}' > "$wfd/wf_dosah-9.json"
+o=$(ab stavba "$proj" 5 --prd-run wf_dosah-9); [ "$(j '.bezpecnostni_dosah.duvod' "$proj/docs/.stavba-05.json")" = '"vstup od návštěvníka"' ] && ok || ko "dosah-shora: $o"
+jq -n '{status:"completed", workflowName:"blok-prd", result:{ok:true, rez:"05", prd_path:"/p/x.md", bezpecnostni_dosah:{ano:false, duvod:""}}}' > "$wfd/wf_dosah-10.json"
+o=$(ab stavba "$proj" 5 --prd-run wf_dosah-10); [ "$(j '.bezpecnostni_dosah' "$proj/docs/.stavba-05.json")" = '{"ano":false,"duvod":""}' ] && ok || ko "dosah-stary-tvar: $o"
+jq -n '{vize:"/p/v.md"}' > "$proj/docs/.run-args.json"
+
+# E1: puvodni zúžené na pole, která blok PRD z předchozího návratu čte (pu = návrat přeložený podobjektem stavba). Pole, která
+# blok nečte (spory, přehledy, návrh rozdělení, kontrola, fáze, profil …), do souboru nejdou; pole pro stavbu zůstávají ve
+# stavba a nahoře se neopakují; nová pole návratu (migrace, bezpecnostni_dosah, soubory_rezu) projdou. Texty, které blok čte
+# (cil, souhrn, popisy lešení a zápisu, odchylky, doklad), zůstávají a useknuté slovo před „…“ se odřízne na poslední celé
+cat > "$tmp/navrat.json" <<'EOF'
+{"ok": true, "rez": "05", "faze": "architekt", "rezim": "novy", "profil": "plny",
+ "prd_path": "/p/docs/prd/rez-05.md", "e2e_path": "/p/docs/e2e/rez-05.md",
+ "cil": "Správce vidí stav připojení WhatsApp v nastavení a umí ho obnov…", "kriteria": 14,
+ "souhrn": "Řez přidává kartu stavu do nastavení a endpoint, který stav čte z provi…",
+ "lesen": true, "lesen_popis": "dočasný přepínač za proměnnou prostř…", "zapis_do_ziveho": true, "zapis_popis": "zkušební zpráva na číslo maji…",
+ "runtime_dopad": true, "nove_ui_plochy": ["Karta stavu v nastavení"], "pokryte_body_vize": ["C1", "F1.1", "F1.2"],
+ "odchylky_od_planu": "endpoint stavu už existuje, řez ho jen rozši…", "spory": ["vize neříká, kdo smí obnovit připoj…"],
+ "oblasti": ["web"], "doklad_pred": true, "doklad_popis": "Zachytí se počty řádků v tabulce whatsapp_spoj…",
+ "kontrakt_rez": null, "odhad_radku": 2600, "kontrakt_potreba": true, "casti_pocet": 2, "casti_prehled": "K1 900 ř. · K2 1 100 ř. ← K1",
+ "casti_nad_stropem": [], "rozdelit_navrh": "rozděl na řez stavu a řez obno…",
+ "cekani": [{"kriterium": "AK9 stav po výpadku provi…", "potreba": "rozhodnutí majitele, jestli čekat na noční synchroniz…", "odhad_h": 12}],
+ "prostredi": [], "nove_pojmy": ["stav připojení"], "kroky_po_nasazeni": {"pocet": 2, "doba_min": 10},
+ "kontrola": {"verdikt": "ok", "bez_kontroly": []}, "odmitnute_nalezy": 0, "odmitnute_ids": [], "predavky": 1,
+ "migrace": true, "bezpecnostni_dosah": {"ano": true, "duvod": "řez mění oprávnění správce"},
+ "stavba": {"rez": "05", "profil": "plny", "prd_path": "/p/docs/prd/rez-05.md", "e2e_path": "/p/docs/e2e/rez-05.md", "kriteria": 14,
+  "runtime_dopad": true, "doklad_pred": true,
+  "casti": [{"id": "K1", "nazev": "Endpoint stavu", "soubory": ["apps/api/src/whatsapp/stav.ts"], "kriteria": ["AK1"], "odhad_radku": 900, "zavisi_na": [], "prd_path": "/p/docs/prd/rez-05-cast-K1.md"},
+            {"id": "K2", "nazev": "Karta v nastavení", "soubory": ["apps/web/src/app/[slug]/nastaveni.tsx"], "kriteria": ["AK2"], "odhad_radku": 1100, "zavisi_na": ["K1"], "prd_path": "/p/docs/prd/rez-05-cast-K2.md"}],
+  "kontrakt_potreba": true, "kontrakt_odhad_radku": 300, "e2e_sekce": [{"nazev": "A", "kriterii": 14, "doba_min": 20}],
+  "hypotezy": {"report": "/p/docs/reviews/rez-05-prd-check.md", "ids": ["N1"], "overit_prvni": [{"id": "N2", "kriterium": "AK3", "hypoteza": "stav se čte z mezipaměti a po výpadku zůstane zastara…"}]},
+  "oblasti": ["web", "api"], "casti_nad_stropem": [], "nove_pojmy": ["stav připojení"],
+  "bezpecnostni_dosah": {"ano": true, "duvod": "řez mění oprávnění správce"},
+  "soubory_rezu": ["apps/api/src/whatsapp/stav.ts", "apps/web/src/app/[slug]/nastaveni.tsx"]}}
+EOF
+jq -n --slurpfile r "$tmp/navrat.json" '{status:"completed", workflowName:"blok-prd", args:{rez:"05"}, result:$r[0]}' > "$wfd/wf_plny-11.json"
+rm -f "$proj/docs/.prd-05.json"
+o=$(ab prd "$proj" 5 --puvodni-run wf_plny-11 --doplnit "{\"od_faze\":\"autori\",\"plan_row\":$ROW}"); rc=$?
+pf="$proj/docs/.prd-05.json"
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -q 'jen pole, která blok čte' && ok || ko "puvodni-zuzene: rc=$rc $o"
+# nahoře: jen pole, která stavba nenese; řídicí pole a přehledy pryč
+[ "$(j '.puvodni | del(.stavba) | keys' "$pf")" = '["cekani","cil","doklad_popis","kroky_po_nasazeni","lesen","lesen_popis","migrace","nove_ui_plochy","odchylky_od_planu","odhad_radku","pokryte_body_vize","rez","souhrn","zapis_do_ziveho","zapis_popis"]' ] && ok || ko "puvodni-nahore: $(j '.puvodni | del(.stavba) | keys' "$pf")"
+[ "$(j '.puvodni.stavba | keys' "$pf")" = '["bezpecnostni_dosah","casti","doklad_pred","e2e_path","e2e_sekce","hypotezy","kontrakt_odhad_radku","kontrakt_potreba","kriteria","oblasti","prd_path","runtime_dopad","soubory_rezu"]' ] && ok || ko "puvodni-stavba: $(j '.puvodni.stavba | keys' "$pf")"
+for t in ok spory casti_prehled casti_pocet rozdelit_navrh faze rezim kontrola nove_pojmy profil prostredi predavky; do
+  [ "$(j "[.puvodni, .puvodni.stavba] | map(has(\"$t\")) | any" "$pf")" = 'false' ] && ok || ko "puvodni-bez-$t"
+done
+# pohled bloku (pu = {...puvodni, ...puvodni.stavba}) nese u ponechaných polí totéž co nad celým návratem; pole stavby mají přednost
+node -e '
+const fs = require("fs"); const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); const r = JSON.parse(fs.readFileSync(process.argv[2], "utf8"))
+const pu = { ...d.puvodni, ...d.puvodni.stavba }, cele = { ...r, ...r.stavba }
+const stejne = ["prd_path", "e2e_path", "kriteria", "casti", "e2e_sekce", "kontrakt_potreba", "kontrakt_odhad_radku", "doklad_pred", "odhad_radku", "kroky_po_nasazeni", "lesen", "zapis_do_ziveho", "runtime_dopad", "nove_ui_plochy", "pokryte_body_vize", "oblasti", "migrace", "bezpecnostni_dosah", "soubory_rezu"]
+const vady = stejne.filter(k => JSON.stringify(pu[k]) !== JSON.stringify(cele[k]))
+console.log(vady.length ? "jine: " + vady.join(",") : (pu.oblasti.length === 2 && JSON.stringify(d.puvodni).length === d._delky.puvodni ? "ok" : "delka nebo prednost stavby"))
+' "$pf" "$tmp/navrat.json" | grep -qx ok && ok || ko "puvodni-pohled-bloku"
+# text, který blok usekl uprostřed slova, končí posledním celým slovem (agent useknuté slovo dopisoval); platí i pro texty, které
+# pokračování od autorů vrací orchestrátorovi (podle zapis_popis rozhoduje o zastavení)
+[ "$(j '[.puvodni.cil, .puvodni.souhrn, .puvodni.lesen_popis, .puvodni.zapis_popis, .puvodni.odchylky_od_planu]' "$pf")" = '["Správce vidí stav připojení WhatsApp v nastavení a umí ho …","Řez přidává kartu stavu do nastavení a endpoint, který stav čte z …","dočasný přepínač za proměnnou …","zkušební zpráva na číslo …","endpoint stavu už existuje, řez ho jen …"]' ] && ok || ko "puvodni-texty-pro-orchestratora: $(j '[.puvodni.cil, .puvodni.souhrn, .puvodni.lesen_popis, .puvodni.zapis_popis, .puvodni.odchylky_od_planu]' "$pf")"
+[ "$(j '[.puvodni.doklad_popis, .puvodni.cekani[0].kriterium, .puvodni.cekani[0].potreba, .puvodni.cekani[0].odhad_h, .puvodni.stavba.hypotezy.overit_prvni[0].hypoteza]' "$pf")" = '["Zachytí se počty řádků v tabulce …","AK9 stav po výpadku …","rozhodnutí majitele, jestli čekat na noční …",12,"stav se čte z mezipaměti a po výpadku zůstane …"]' ] && ok || ko "puvodni-cele-slovo: $(j '[.puvodni.doklad_popis, .puvodni.cekani, .puvodni.stavba.hypotezy.overit_prvni]' "$pf")"
+[ "$(j '[.puvodni.nove_ui_plochy, .puvodni.stavba.casti[1].soubory, .puvodni.stavba.hypotezy.ids]' "$pf")" = '[["Karta stavu v nastavení"],["apps/web/src/app/[slug]/nastaveni.tsx"],["N1"]]' ] && ok || ko "puvodni-texty-beze-zmeny"
+# starší tvar návratu (bez podobjektu stavba): pole zůstávají nahoře
+jq -n '{status:"completed", workflowName:"blok-prd", result:{ok:true, rez:"05", souhrn:"s", prd_path:"/p/x.md", casti:[{id:"K1"},{id:"K2"}], hypotezy_pro_stavbu:{ids:["N3"]}, kriteria:7}}' > "$wfd/wf_stary-12.json"
+o=$(ab prd "$proj" 5 --puvodni-run wf_stary-12 --doplnit "{\"od_faze\":\"autori\",\"plan_row\":$ROW}"); rc=$?
+[ $rc -eq 0 ] && [ "$(j '.puvodni' "$pf")" = '{"rez":"05","prd_path":"/p/x.md","kriteria":7,"souhrn":"s","casti":[{"id":"K1"},{"id":"K2"}],"hypotezy_pro_stavbu":{"ids":["N3"]}}' ] && ok || ko "puvodni-stary-tvar: rc=$rc $(j '.puvodni' "$pf")"
+
+# E1: varování na zpětné lomítko v textech --doplnit (soubor se zapíše, kód 0, řádek pozor: jmenuje pole)
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2 --doplnit '{"hypotezy":{"text":["v pořádku","regex \\d+ v cestě C:\\tmp"]},"prd_stale":[{"rez":"04","duvod":"cesta apps\\web"}]}'); rc=$?
+[ $rc -eq 0 ] && printf '%s\n' "$o" | sed -n 1p | grep -q '^docs/.stavba-05.json: ' && printf '%s\n' "$o" | grep -q '^pozor: --doplnit nese zpětné lomítko v poli hypotezy.text\[1\], prd_stale\[0\].duvod: ' && printf '%s' "$o" | grep -q 'opis nesedí' && ok || ko "lomitko-pozor: rc=$rc $o"
+[ "$(j '.hypotezy.text[1]' "$proj/docs/.stavba-05.json")" = '"regex \\d+ v cestě C:\\tmp"' ] && ok || ko "lomitko-soubor-zapsany: $(j '.hypotezy.text' "$proj/docs/.stavba-05.json")"
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2 --doplnit '{"hypotezy":{"text":["cesta apps/web a nový\nřádek, \"uvozovky\""]}}'); rc=$?
+[ $rc -eq 0 ] && ! printf '%s' "$o" | grep -q 'pozor:' && ok || ko "lomitko-bez-pozor: rc=$rc $o"
+
+# E1: podpříkaz prepocet přepočítá _pole a _delky po ruční úpravě souboru; prázdná pole vypustí; obnova a pole v jiném tvaru
+# končí kódem 2 a soubor zůstane, jak byl
+sf="$proj/docs/.stavba-05.json"
+jq '.hypotezy.text = ["ručně přepsaná hypotéza s „uvozovkami“ a 😀"] | .max_pokusu = 2 | .prd_stale = [] | .nove = {"a": [1.0, "č"]}' "$sf" > "$tmp/s.json" && mv "$tmp/s.json" "$sf"
+shoda() { node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const c=Object.keys(d).filter(k=>!["_pole","_delky"].includes(k)).sort();console.log(JSON.stringify(c)===JSON.stringify(d._pole)&&c.every(k=>JSON.stringify(d[k]).length===d._delky[k])&&c.length===Object.keys(d._delky).length)' "$1"; }
+[ "$(shoda "$sf")" = 'false' ] && ok || ko "prepocet-pred: po ruční úpravě má soubor nesedět"
+o=$(ab prepocet "$sf"); rc=$?
+[ $rc -eq 0 ] && [ "$(shoda "$sf")" = 'true' ] && [ "$(j '[.max_pokusu, has("prd_stale"), .nove.a[1], (._pole | index("nove") != null), (._pole | index("prd_stale"))]' "$sf")" = '[2,false,"č",true,null]' ] && ok || ko "prepocet: rc=$rc $o $(shoda "$sf")"
+printf '%s' "$o" | grep -q "^$sf: [0-9]* B; pole: .*max_pokusu.*; _pole a _delky přepočteny (prázdná pole vypuštěna: prd_stale)\$" && ok || ko "prepocet-vystup: $o"
+o=$(ab prepocet "$sf"); rc=$?; [ $rc -eq 0 ] && [ "$(shoda "$sf")" = 'true' ] && ! printf '%s' "$o" | grep -q 'vypuštěna' && ok || ko "prepocet-podruhe: rc=$rc $o"
+jq '.hypotezy.text = ["cesta C:\\tmp"]' "$sf" > "$tmp/s.json" && mv "$tmp/s.json" "$sf"
+o=$(ab prepocet "$sf"); rc=$?; [ $rc -eq 0 ] && [ "$(shoda "$sf")" = 'true' ] && printf '%s\n' "$o" | grep -q "^pozor: $sf nese zpětné lomítko v poli hypotezy.text\[0\]: " && ok || ko "prepocet-lomitko: rc=$rc $o"
+jq '.obnova = {"od_faze": "deploy", "pokus": 1}' "$sf" > "$tmp/s.json" && mv "$tmp/s.json" "$sf"; pred=$(cat "$sf")
+o=$(ab prepocet "$sf"); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'obnova patří do volání bloku' && [ "$(cat "$sf")" = "$pred" ] && ok || ko "prepocet-obnova: rc=$rc $o"
+jq --arg a "$dlouhy" 'del(.obnova) | .hypotezy.nasazeni = $a' "$sf" > "$tmp/s.json" && mv "$tmp/s.json" "$sf"; pred=$(cat "$sf")
+o=$(ab prepocet "$sf"); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'hypotezy.nasazeni má 1600 znaků, strop je 1500' && [ "$(cat "$sf")" = "$pred" ] && ok || ko "prepocet-nasazeni-dlouhe: rc=$rc $o"
+kf="$proj/docs/.kolecko.json"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse","faze":["dluh","bezpecnost"]}'); jq '.faze = ["dluh", "zaver"]' "$kf" > "$tmp/k.json" && mv "$tmp/k.json" "$kf"; pred=$(cat "$kf")
+o=$(ab prepocet "$kf"); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'faze nese neznámou hodnotu "zaver"' && [ "$(cat "$kf")" = "$pred" ] && ok || ko "prepocet-kolecko-faze: rc=$rc $o"
+jq '.faze = ["bezpecnost"]' "$kf" > "$tmp/k.json" && mv "$tmp/k.json" "$kf"
+o=$(ab prepocet "$kf"); rc=$?; [ $rc -eq 0 ] && [ "$(shoda "$kf")" = 'true' ] && [ "$(j '[.faze, .rez]' "$kf")" = '[["bezpecnost"],"kolecko"]' ] && ok || ko "prepocet-kolecko: rc=$rc $o"
+echo '{neni' > "$tmp/vadny.json"
+o=$(ab prepocet "$tmp/vadny.json"); [ $? -eq 2 ] && [ "$(cat "$tmp/vadny.json")" = '{neni' ] && ok || ko "prepocet-nevalidni: $o"
+echo '[1]' > "$tmp/vadny.json"; o=$(ab prepocet "$tmp/vadny.json"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'nenese JSON objekt' && ok || ko "prepocet-neni-objekt: $o"
+o=$(ab prepocet "$tmp/neni.json"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'neexistuje' && ok || ko "prepocet-chybi: $o"
+o=$(ab prepocet); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'použití: args-bloku.py prepocet <soubor' && ok || ko "prepocet-bez-souboru: $o"
+o=$(ab --help); printf '%s' "$o" | grep -q 'args-bloku.py prepocet <soubor>' && ok || ko "help-prepocet"
+
+# B2: údržbový běh. Marker s cesta "udrzba" (kontrakt: vize docs/udrzba.md) dá souboru kolečka faze dluh a bezpecnost,
+# dluh "vse" bez od_commitu, rezim "udrzba" a z řádku Velikost běhu dokumentu údržby varky_citelnosti a varky_dluhu (bez řádku
+# je nezapíše); --doplnit je smí přepsat; rezim jiný než "udrzba" a várky mimo rozsah kód 2
+jq -n '{session_id:"sess-udrzba", vize:"docs/udrzba.md", slug:"udrzba-2026-12-18", branch:"udrzba/2026-12-18", start_commit:"3d9bfd2aa0c1", cesta:"udrzba"}' > "$proj/docs/.orchestrator-run"
+udrzba() { printf '%s\n' '# Údržba' '' '## Cíle' '' '- **C1 Dluh klesá.** Text.' '' '## Provozní poznámky' '' '- **Merge do main po běhu:** ano' "$@" > "$proj/docs/udrzba.md"; }
+udrzba '- **Velikost běhu:** čitelnost 2 várky, opravy 1 várka'
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); rc=$?
+k=$(j '[.faze, .dluh, has("od_commitu"), .rezim, .varky_citelnosti, .varky_dluhu, ([("faze","dluh","rezim","varky_citelnosti","varky_dluhu") as $p | ._pole | index($p) != null] | all), ._delky.varky_dluhu]' "$kf")
+[ $rc -eq 0 ] && [ "$k" = '[["dluh","bezpecnost"],"vse",false,"udrzba",2,1,true,1]' ] && ok || ko "udrzba-kolecko: rc=$rc $o $k"
+printf '%s' "$o" | grep -q '(údržbový běh: faze dluh, bezpecnost; dluh vse; várky čitelnosti 2, várky oprav 1)' && ! printf '%s' "$o" | grep -q '^pozor:' && ok || ko "udrzba-vystup: $o"
+[ "$(shoda "$kf")" = 'true' ] && ok || ko "udrzba-pole-a-delky"
+udrzba
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.faze, .dluh, .rezim, has("varky_citelnosti"), has("varky_dluhu")]' "$kf")" = '[["dluh","bezpecnost"],"vse","udrzba",false,false]' ] && printf '%s' "$o" | grep -q 'várky čitelnosti výchozí, várky oprav výchozí' && ok || ko "udrzba-bez-velikosti: rc=$rc $o"
+udrzba '**Velikost běhu:** čitelnost 0 várek, opravy 3 várky'
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.varky_citelnosti, .varky_dluhu, (._pole | index("varky_citelnosti") != null)]' "$kf")" = '[0,3,true]' ] && ok || ko "udrzba-nula-se-zapise: rc=$rc $o $(j '.' "$kf")"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","varky_dluhu":2,"faze":["dluh"],"hypotezy":{"nasazeni":"jen web"}}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.faze, .varky_citelnosti, .varky_dluhu, .rezim, .hypotezy.nasazeni]' "$kf")" = '[["dluh"],0,2,"udrzba","jen web"]' ] && printf '%s' "$o" | grep -q 'faze dluh; dluh vse; várky čitelnosti 0, várky oprav 2' && ok || ko "udrzba-doplnit-prepise: rc=$rc $o"
+pred=$(cat "$kf")
+udrzba '- **Velikost běhu:** čitelnost 9 várek, opravy 1 várka'
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'args-bloku: kolecko: docs/udrzba.md:10: řádek Velikost běhu: čitelnost 9 várek je mimo rozsah 0 až 5; oprav řádek (kontrola: vize-check.py --udrzba docs/udrzba.md)' && [ "$(cat "$kf")" = "$pred" ] && ok || ko "udrzba-velikost-mimo-rozsah: rc=$rc $o"
+udrzba '- **Velikost běhu:** malá'
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'docs/udrzba.md:10: řádek Velikost běhu mimo tvar' && ok || ko "udrzba-velikost-tvar: $o"
+rm -f "$proj/docs/udrzba.md"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'dokument údržbového běhu docs/udrzba.md nejde přečíst' && ok || ko "udrzba-bez-dokumentu: $o"
+# marker bez pole vize: dokument je docs/udrzba.md
+udrzba '- **Velikost běhu:** čitelnost 1 várka, opravy 1 várka'
+jq 'del(.vize)' "$proj/docs/.orchestrator-run" > "$tmp/m.json" && mv "$tmp/m.json" "$proj/docs/.orchestrator-run"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); [ $? -eq 0 ] && [ "$(j '[.varky_citelnosti, .varky_dluhu]' "$kf")" = '[1,1]' ] && ok || ko "udrzba-marker-bez-vize: $o"
+# rezim a stropy várek: jiný rezim a várky mimo rozsah nebo v jiném typu kód 2, soubor se nepřepíše
+pred=$(cat "$kf")
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","rezim":"rychly"}'); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'args-bloku: kolecko: rezim musí být "udrzba" (údržbový běh), jiný režim kolečko nemá; ne "rychly"' && [ "$(cat "$kf")" = "$pred" ] && ok || ko "rezim-neznamy: rc=$rc $o"
+for v in '{"varky_citelnosti":6}' '{"varky_dluhu":4}' '{"varky_dluhu":-1}' '{"varky_dluhu":"2"}' '{"varky_citelnosti":true}' '{"varky_citelnosti":1.5}'; do
+  o=$(ab kolecko "$proj" --doplnit "$v"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'musí být celé číslo 0 až [35] (0 = ten druh várek se nepouští)' && ok || ko "varky-mimo-rozsah-$v: $o"
+done
+jq '.rezim = "jiny"' "$kf" > "$tmp/k.json" && mv "$tmp/k.json" "$kf"
+o=$(ab prepocet "$kf"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'rezim musí být "udrzba"' && ok || ko "prepocet-rezim: $o"
+# mimo údržbový běh skript rezim ani várky nezapisuje; rezim "udrzba" jde dát ručně přes --doplnit
+jq -n '{session_id:"sess-bez-behu", vize:"docs/vize/v.md", slug:"v", start_commit:"3d9bfd2aa0c1", cesta:"plna"}' > "$proj/docs/.orchestrator-run"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); [ "$(j '[.dluh, has("rezim"), has("faze"), has("varky_dluhu")]' "$kf")" = '["beh",false,false,false]' ] && ok || ko "plna-bez-rezimu: $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","rezim":"udrzba","dluh":"vse","faze":["dluh","bezpecnost"],"varky_dluhu":1}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.rezim, .dluh, .varky_dluhu]' "$kf")" = '["udrzba","vse",1]' ] && ok || ko "rezim-rucne: rc=$rc $o"
+rm -f "$proj/docs/.orchestrator-run" "$proj/docs/udrzba.md"
 
 echo "args-bloku: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

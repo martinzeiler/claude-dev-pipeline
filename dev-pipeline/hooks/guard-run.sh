@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # dev-pipeline PreToolUse guard běhu (matcher: AskUserQuestion|Read|Grep|Glob|Bash|Write|Edit|MultiEdit|NotebookEdit).
 #
-# Aktivní JEN když v projektu leží docs/.orchestrator-run se session_id shodným s touto session.
+# Aktivní JEN když v projektu leží docs/.orchestrator-run se session_id shodným s touto session; pro subagenta platí
+# i ID předchozí session běhu (historie_session markeru: agent rozběhnutý před převzetím běhu po /login).
 # Hlavní session (hook input bez agent_id) je orchestrátor: neptá se uživatele, nečte projekt
-# (jen vizi, produkt.md, handoff, vize-spory, follow-ups, pojmy, rozhodnuti, závěrečnou zprávu, args a výsledky bloků
+# (jen vizi nebo dokument údržby docs/udrzba.md, produkt.md, handoff, vize-spory, follow-ups, pojmy, rozhodnuti, závěrečnou zprávu, args a výsledky bloků
 # v docs/.run-args.json, docs/.stavba-*.json, docs/.prd-*.json, docs/.kolecko.json, docs/.vysledek-*.json, log
 # docs/.kontext.jsonl, deník vad ~/dev-pipeline-feedback.md a soubory pluginu), nespouští projekt, needituje kód.
 # Subagenti (s agent_id): nečtou celý velký textový soubor (nad DEV_PIPELINE_READ_MAX_LINES řádků, výchozí 350) ani
@@ -14,6 +15,7 @@
 # agenti četli PRD (.md) a soubory s limit 2000 celé. Radu Sereny dostanou jen u jazyků, které má projekt
 # v .serena/project.yml. Obrázek nad DEV_PIPELINE_IMAGE_MAX_BYTES (výchozí 400 kB) nečtou celý: snímky se srovnávají
 # skriptem a čte se zmenšený náhled. Opakované čtení téhož úseku a měření čtení hlídá hlidac-kontextu.sh.
+# Subagenti nepouštějí čekací smyčku bez stropu (until nebo while se sleep bez počitadla, času ani break).
 # Všichni v běhu: do docs/reviews/ nepíšou skripty (pomocný skript patří do scratchpadu agenta) a do auto-paměti
 # Claude Code (<config>/projects/*/memory/) nezapisují: rozhodnutí patří do vize-spory, stav do journalu.
 # Fail-open: cokoli nejednoznačného projde. Deny = JSON permissionDecision, exit 0.
@@ -30,7 +32,12 @@ proj="${CLAUDE_PROJECT_DIR:-$cwd}"
 marker="$proj/docs/.orchestrator-run"
 [ -n "${tool:-}" ] && [ -f "$marker" ] || exit 0
 msid=$(sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$marker" 2>/dev/null | head -1)
-[ -n "$msid" ] && [ "$msid" = "${sid:-}" ] || exit 0
+[ -n "$msid" ] || exit 0
+if [ "$msid" != "${sid:-}" ]; then
+  # Agent rozběhnutý před převzetím běhu v témže procesu (/login) může dál nést ID předchozí session: pořád je to agent
+  # tohoto běhu a pravidla subagentů pro něj platí (historie_session markeru). Hlavní session s jiným ID orchestrátor není.
+  [ -n "${agent_id:-}" ] && [ -n "${sid:-}" ] && jq -e --arg s "$sid" '((.historie_session // []) | map(.id)) + [.predchozi_session // ""] | index($s) != null' "$marker" >/dev/null 2>&1 || exit 0
+fi
 cmd=${cmd0//$'\x1e'/$'\n'}
 
 plugin_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -76,6 +83,8 @@ orch_read_ok() {
   case "$p" in
     "$plugin_root"/*|"$HOME"/.claude/*|"$FEEDBACK"|/private/tmp/*|/tmp/*|/var/folders/*) return 0 ;;
     "$proj"/docs/handoff.md|"$proj"/docs/vize*|"$proj"/docs/follow-ups.md|"$proj"/docs/produkt.md|"$proj"/docs/.orchestrator-run|"$proj"/docs/.orchestrator-session) return 0 ;;
+    # stálý dokument údržbového běhu (místo vize)
+    "$proj"/docs/udrzba.md) return 0 ;;
     # slovník a rozhodnutí projektu (jen ke čtení) a závěrečná zpráva, jejíž kostru skládá scripts/zprava.py
     "$proj"/docs/pojmy.md|"$proj"/docs/rozhodnuti.md|"$proj"/docs/zaverecna-zprava.md) return 0 ;;
     # args a výsledky bloků na disku: po compactu je orchestrátor čte odtud (PO-COMPACTU), jinak by je znovu zjišťoval;
@@ -94,7 +103,7 @@ orch_write_ok() {
   return 1
 }
 
-ORCH_READ="Orchestrátor nečte projekt. Sám čteš jen vizi, produkt.md, handoff, vize-spory, follow-ups, pojmy, rozhodnuti, závěrečnou zprávu, args a výsledky bloků (docs/.run-args.json, docs/.stavba-*.json, docs/.prd-*.json, docs/.kolecko.json, docs/.vysledek-*.json), docs/.kontext.jsonl, ~/dev-pipeline-feedback.md a soubory pluginu; na cokoli z kódu, PRD, reportů, diffů nebo logů pošli agenta dev-pipeline:pruzkum s přesnou otázkou, formátem důkazů a stropem délky návratu."
+ORCH_READ="Orchestrátor nečte projekt. Sám čteš jen vizi (v údržbovém běhu docs/udrzba.md), produkt.md, handoff, vize-spory, follow-ups, pojmy, rozhodnuti, závěrečnou zprávu, args a výsledky bloků (docs/.run-args.json, docs/.stavba-*.json, docs/.prd-*.json, docs/.kolecko.json, docs/.vysledek-*.json), docs/.kontext.jsonl, ~/dev-pipeline-feedback.md a soubory pluginu; na cokoli z kódu, PRD, reportů, diffů nebo logů pošli agenta dev-pipeline:pruzkum s přesnou otázkou, formátem důkazů a stropem délky návratu."
 ORCH_RUN="Orchestrátor nespouští projekt (balíčkovač, testy, typecheck, curl, deploy). Tu práci dělají fázoví agenti v bloku stavby; stav si nech ověřit agentem a převzít jen výsledek."
 ORCH_EDIT="Orchestrátor needituje kód ani konfiguraci projektu; píše jen do docs/ (handoff, vize-spory, follow-ups). Opravy dělá fix agent v bloku stavby."
 
@@ -179,8 +188,10 @@ orch_segmenty() {
     fi
   done < <(segmenty "$1")
 }
+# Cíl přesměrování >> není čtený argument: `cat >> docs/journal.md <<EOF` je připsání do souboru, který orchestrátor
+# číst nesmí, ale psát ano. Cíl se posuzuje jako zápis (smí do něj psát?), ne jako čtení; `cat docs/journal.md` dál neprojde.
 orch_bash() {
-  local cmd="$1" seg w a p
+  local cmd="$1" seg w a p cil
   while IFS= read -r seg; do
     [ -z "${seg// /}" ] && continue
     w=$(first_word "$seg")
@@ -188,7 +199,13 @@ orch_bash() {
       pnpm|npm|npx|yarn|bun|pytest|vitest|jest|tsc|turbo|curl|wget|railway|wrangler|docker|make|cargo)
         deny "$ORCH_RUN" ;;
       cat|head|tail|sed|awk|grep|rg|find|less|more|bat|wc|diff)
+        cil=0
         while IFS= read -r a; do
+          if [ "$cil" = 1 ]; then cil=0; orch_write_ok "$a" || deny "$ORCH_EDIT (cesta: $a)"; continue; fi
+          case "$a" in
+            '>>'|[0-9]'>>'|'&>>') cil=1; continue ;;
+            '>>'?*|[0-9]'>>'?*|'&>>'?*) orch_write_ok "${a#*>>}" || deny "$ORCH_EDIT (cesta: ${a#*>>})"; continue ;;
+          esac
           p=$(abspath "$a"); { [ -f "$p" ] || [ -d "$p" ]; } || continue
           orch_read_ok "$a" || deny "$ORCH_READ (cesta: $a)"
         done < <(file_args "$seg") ;;
@@ -274,9 +291,81 @@ sub_read() {
   esac
   return 0
 }
+# Čekací smyčka bez stropu: until nebo while se sleep, u které není vidět strop. Podmínka, která nenastane, nechá proces
+# viset i po timeoutu Bash nástroje a agent pak pouští další smyčku. Strop je jen:
+#   - čtení vstupu v podmínce smyčky (while … read …; do),
+#   - počitadlo, které příkaz mění aritmetikou (i=$((i+1)), ((i++)), let i) a porovnává s mezí,
+#   - mez času (SECONDS nebo date +%s s porovnáním),
+#   - smyčka celá pod timeout nebo gtimeout: leží v uvozovkách (timeout 300 bash -c '…') a nesoudí se.
+# break, slovo timeout ani (( )) jinde v příkazu strop nejsou: break za podmínkou, která nenastane, smyčku neukončí.
+# Fail-open a bez podprocesů (běží před každým příkazem subagenta): text v uvozovkách smyčku jen cituje (zpráva commitu,
+# echo), proto se obsah jednoduchých uvozovek před hledáním vypouští celý a z dvojitých zůstanou jen znaky jmen, $, + % -
+# a mezera (odkaz na počitadlo "$i" a "$(date +%s)" v podmínce zůstávají čitelné, oddělovače příkazů ne). Smyčka se pozná
+# jen na místě příkazu (začátek, za ; & | ( { nebo na novém řádku) a příkaz s heredocem se nesoudí vůbec; `pgrep -f`
+# se nezakazuje.
+SMYCKA_BEZ_STROPU='Čekací smyčka bez stropu (until nebo while se sleep) se nepouští: podmínka, která nenastane, nechá proces viset i po timeoutu nástroje, a break za takovou podmínkou strop není. Čekej smyčkou s pevným počtem iterací, jedno čekací volání nejvýš 4,5 minuty: for i in $(seq 1 26); do …; sleep 10; done; potom podmínku vyhodnoť a případně čekej dalším voláním.'
+NL=$'\n'
+RE_KLIC='(^|[;&|({]|'"$NL"')[[:space:]]*(until|while)[[:space:]]'
+RE_DO='(;|'"$NL"')[[:space:]]*do([[:space:]]|$)'
+RE_READ='(^|[[:space:];|&(!])read([[:space:]]|$)'
+RE_CAS='SECONDS|date[[:space:]]+(-u[[:space:]]+)?[+]%s'
+RE_POROVNANI='[[:space:]]-(lt|le|gt|ge)[[:space:]]|\(\([^)]*[<>]'
+# změna proměnné aritmetikou: jméno je ve skupině 2 (i=$((…)), i=$[…], i=$(expr …)), 5 (((++i))), 6 (((i++)), ((i+=1)),
+# ((i=i+1))), 9 (let i) nebo 11 (i="$((i+1))", ze kterého po vypuštění obsahu uvozovek zbude i="$i+1")
+RE_ZMENA='(^|[^A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)=\$(\(\(|\[|\([[:space:]]*expr[[:space:]])|\(\([[:space:]]*(\+\+|--)[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)|\(\([[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*(\+\+|--|\+=|-=|=[^=])|(^|[^A-Za-z0-9_])let[[:space:]]+"?([A-Za-z_][A-Za-z0-9_]*)|(^|[^A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)="\$[A-Za-z0-9_ ]*[+-]'
+# Text příkazu bez obsahu jednoduchých uvozovek a s proředěným obsahem dvojitých do BEZ; zpětné lomítko před uvozovkou
+# ji ruší. Krok je jedna uvozovka, ne znak: délka příkazu čas neurčuje.
+BEZ=""
+bez_uvozovek() {
+  local r=$1 pre q lom obsah
+  BEZ=""
+  while :; do
+    case "$r" in *[\'\"]*) ;; *) BEZ+=$r; return 0 ;; esac
+    pre=${r%%[\'\"]*}; q=${r:${#pre}:1}; r=${r:$((${#pre} + 1))}
+    BEZ+=$pre$q
+    lom=${pre##*[!\\]}
+    [ $(( ${#lom} % 2 )) = 1 ] && continue   # \' nebo \" mimo uvozovky je znak, ne začátek
+    if [ "$q" = "'" ]; then
+      case "$r" in *\'*) r=${r#*\'}; BEZ+=$q ;; *) return 0 ;; esac
+    else
+      obsah=""
+      while :; do
+        case "$r" in *\"*) ;; *) return 0 ;; esac
+        pre=${r%%\"*}; r=${r#*\"}; obsah+=$pre; lom=${pre##*[!\\]}
+        [ $(( ${#lom} % 2 )) = 1 ] || break
+      done
+      BEZ+=${obsah//[!A-Za-z0-9_\$ +%-]/}$q
+    fi
+  done
+}
+smycka_bez_stropu() {
+  local t zb m c r telo cele v re nasel
+  case "$1" in *until*sleep*|*while*sleep*) ;; *) return 1 ;; esac
+  [[ $1 =~ $RE_KLIC ]] || return 1
+  bez_uvozovek "$1"; t=$BEZ; zb=$t
+  while [[ $zb =~ $RE_KLIC ]]; do
+    m=${BASH_REMATCH[0]}; zb=${zb#*"$m"}
+    [[ $zb =~ $RE_DO ]] || continue
+    m=${BASH_REMATCH[0]}; c=${zb%%"$m"*}; r=${zb#*"$m"}; telo=${r%%done*}
+    case "$c$telo" in *sleep*) ;; *) continue ;; esac
+    [[ $c =~ $RE_READ ]] && continue
+    if [[ "$c $r" =~ $RE_CAS ]] && [[ "$c $r" =~ $RE_POROVNANI ]]; then continue; fi
+    cele=$t; nasel=0
+    while [[ $cele =~ $RE_ZMENA ]]; do
+      v="${BASH_REMATCH[2]}${BASH_REMATCH[5]}${BASH_REMATCH[6]}${BASH_REMATCH[9]}${BASH_REMATCH[11]}"; cele=${cele#*"${BASH_REMATCH[0]}"}
+      [ -n "$v" ] || continue
+      re='\$\{?'"$v"'\}?"?[[:space:]]+(-(lt|le|gt|ge|eq|ne)|==?|!=)[[:space:]]|[[:space:]]-(lt|le|gt|ge|eq|ne)[[:space:]]+"?\$\{?'"$v"'\}?([^A-Za-z0-9_]|$)|\(\([[:space:]]*\$?'"$v"'[[:space:]]*([<>]|[=!]=)|([<>]=?|[=!]=)[[:space:]]*\$?'"$v"'[[:space:]]*\)\)'
+      if [[ "$c $r" =~ $re ]]; then nasel=1; break; fi
+    done
+    [ "$nasel" = 1 ] && continue
+    return 0
+  done
+  return 1
+}
 sub_bash() {
   local cmd="$1" seg w rng x y n k a prog d
   case "$cmd" in *"<<"*) return 0 ;; esac
+  smycka_bez_stropu "$cmd" && deny "$SMYCKA_BEZ_STROPU"
   while IFS= read -r seg; do
     # Roura v segmentu (|| není roura): do kontextu jde až výstup posledního členu. Výstup přesměrovaný do souboru do
     # kontextu nejde (sed -n 177,866p a.ts > $TMPDIR/a.ts je zápis, ne čtení). 2> a >&2 se nepočítají: chyby a stderr

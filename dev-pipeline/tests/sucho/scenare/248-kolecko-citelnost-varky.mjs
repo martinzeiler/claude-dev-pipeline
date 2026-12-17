@@ -31,7 +31,7 @@ const zaklad = l => {
   return null
 }
 const CIT = { polozek: 4, opraveno: 2, zbyva: 4 }
-const DLUH = { polozek: 1, opraveno: 1, odmitnuto: 0, uz_vyreseno: 0, varek: 1, citelnost: CIT }
+const DLUH = { polozek: 1, opraveno: 1, odmitnuto: 0, uz_vyreseno: 0, varek: 1, citelnost: CIT, bez_testu: 0 }
 
 export default {
   nazev: 'kolečko: várky čitelnosti před obecným dluhem',
@@ -91,7 +91,7 @@ export default {
     // Závěr přeškrtne opravené a už vyřešené položky čitelnosti jako ostatní dluh; journal nese počty čitelnosti zvlášť.
     const z = k.jeden('závěr:kolečko')
     k.obsahuje(z, `VYŘEŠENO <dnešní datum>: kolečko (hledej je podle textu): ${JSON.stringify([C1, C2, G1])}`, 'opravené položky v závěru')
-    k.obsahuje(z, `VYŘEŠENO dříve (ověřilo kolečko) (hledej je podle textu): ${JSON.stringify([C3])}`, 'už vyřešená položka čitelnosti v závěru')
+    k.obsahuje(z, `VYŘEŠENO <dnešní datum>: už vyřešeno (ověřilo kolečko) (hledej je podle textu): ${JSON.stringify([C3])}`, 'už vyřešená položka čitelnosti v závěru')
     k.obsahuje(z, 'dluh 1 položek ve 1 várkách, opraveno 1, už vyřešeno 0, čitelnost z follow-ups 4 položek, opraveno 2, zbývá 4;', 'počty v journalu')
     k.neobsahuje(z, 'CIZI-248', 'cizí položka v závěru'); k.neobsahuje(z, 'CIT-248-5', 'položka čitelnosti bez místa v závěru')
     // Detail fáze Dluh v meta jmenuje várky čitelnosti před obecným dluhem.
@@ -103,7 +103,7 @@ export default {
       return m ? { celkem: 9, balicky: [{ soubory: [`apps/web/p${m[1] || 1}.tsx`], polozky: [{ id: `D${m[1] || 1}`, text: `[řez 0${m[1] || 1} · E2E] [oprava] čitelnost: Plocha ${m[1] || 1}: nejasné STROP-248`, radek: 100 + Number(m[1] || 1) }] }] } : null
     } })
     const st = kontrola(strop.volani)
-    st.navrat(strop.vysledek, { ok: true, vysledek: 'hotovo', dluh: { polozek: 0, opraveno: 0, odmitnuto: 0, uz_vyreseno: 0, varek: 0, citelnost: { polozek: 5, opraveno: 5, zbyva: 4 } } })
+    st.navrat(strop.vysledek, { ok: true, vysledek: 'hotovo', dluh: { polozek: 0, opraveno: 0, odmitnuto: 0, uz_vyreseno: 0, varek: 0, citelnost: { polozek: 5, opraveno: 5, zbyva: 4 }, bez_testu: 0 } })
     st.pocet(/^dluh:kolečko:čitelnost(:\d)?$/, 5, 'pět sběrů čitelnosti'); st.nic(/^dluh:kolečko:čitelnost:6$/, 'šestá várka')
     st.obsahuje(st.jeden('dluh:kolečko:čitelnost:5'), 'Vynech i položky na řádcích 101, 102, 103, 104 (vzala je dřívější várka)', 'řádky čtyř várek'); st.obsahuje(st.jeden('dluh:kolečko:čitelnost:5'), 'dej jim id D5, D6')
     st.jeden('fix:kolečko:dluh čitelnost 5:1'); st.jeden('verify:kolečko:dluh čitelnost 5:1')
@@ -139,7 +139,8 @@ export default {
     const nic = await spust({ blok: 'blok-kolecko', args: argsKolecko(), odpoved: l => l === 'dluh:kolečko:čitelnost' ? NIC : l === 'dluh:kolečko' ? zaklad(l) : null })
     const n = kontrola(nic.volani)
     n.ok(nic.logy.includes('dluh: 2 položek čitelnosti vyřazeno (zůstávají ve follow-ups, obecný dluh je nebere)'), `sběr bez výsledku: log ${nic.logy.filter(l => /^dluh:/.test(l)).join(' | ')}`)
-    n.navrat(nic.vysledek, { ok: true, vysledek: 'hotovo', dluh: { polozek: 1, opraveno: 1, odmitnuto: 0, uz_vyreseno: 0, varek: 1, citelnost: { polozek: 0, opraveno: 0, zbyva: 0 } } })
+    // Sběr čitelnosti bez výsledku: kolik položek čitelnosti ve follow-ups zbývá, blok neví (zbyva null, od 1.13.0), nulu netvrdí.
+    n.navrat(nic.vysledek, { ok: true, vysledek: 'hotovo', dluh: { polozek: 1, opraveno: 1, odmitnuto: 0, uz_vyreseno: 0, varek: 1, citelnost: { polozek: 0, opraveno: 0, zbyva: null }, bez_testu: 0 } })
     n.nic(/^(fix|verify|commit):kolečko:dluh čitelnost/, 'várka čitelnosti bez sběru'); n.obsahuje(n.jeden('dluh:kolečko'), 'dej jim id D1, D2', 'číslování od začátku')
     n.ok(nic.logy.some(l => /^dluh čitelnost: agent sběru nevrátil výsledek, várky čitelnosti se nekonají/.test(l)), 'log sběru bez výsledku')
     pod('sběr bez výsledku', n)

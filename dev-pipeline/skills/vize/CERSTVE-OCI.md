@@ -5,13 +5,15 @@ Načti v kroku 12 Průběhu, až je draft vize hotový. Spusť **paralelně něk
 ## Role
 
 - **implementátor**: co bych musel domyslet, abych to postavil bez jediné otázky; kde jsou dvě čtení téže věty.
-- **orchestrátor**: má každý Cíl řez a každý řez definici hotového; který z důvodů zastavení (seznam v `../orchestrate/SKILL.md`, sekce Zastavení) by předvídatelně nastal; který zápis nebo spuštění v živém systému, které kritéria a scénáře potřebují, nespadá do účelu a hranic žádného Povolení (počty zápisů neposuzuj: opakování po opravě, další kolo E2E i kolečko účel kryje); která UI plocha chybí v seznamu; které kritérium, krok nebo scénář čeká na čas a o kolik hodin to běh prodlouží; má řádek „Merge do main po běhu“ a mají kroky na pozadí hranici souborů.
+- **orchestrátor**: má každý Cíl řez a každý řez definici hotového; který z důvodů zastavení (seznam v `../orchestrate/SKILL.md`, sekce Zastavení) by předvídatelně nastal; který zápis nebo spuštění v živém systému, které kritéria a scénáře potřebují, nespadá do účelu a hranic žádného Povolení (počty zápisů neposuzuj: opakování po opravě, další kolo E2E i kolečko účel kryje); které Povolení vize nese a ve výčtu samostatně potvrzených chybí (výčet Povolení s citací odpovědi majitele mu dej v zadání vždy, i prázdný); která UI plocha chybí v seznamu; které kritérium, krok nebo scénář čeká na čas a o kolik hodin to běh prodlouží; má řádek „Merge do main po běhu“ a mají kroky na pozadí hranici souborů.
 - **UX**: které stavy obrazovek vize neřeší (prázdný, chybový, načítací, první použití, desetkrát víc dat).
 - **data a migrace**: co to udělá se schématem a s existujícími daty, co je nevratné, co chybí dopočítat.
 - **provoz a bezpečnost**: kdo to smí, co se loguje, co se stane, když integrace spadne nebo dojde limit.
 - **konzistence příloh**: jen když vize má přílohy (`docs/vize/<slug>/`), vždy v kole 1: zastaralá rozhodnutí v příloze, fakta a počty v rozporu s tělem nebo s kódem a daty. Nad ~300 kB příloh rozděl přílohy mezi dva agenty. Nesoulad oprav v příloze, nebo přílohu označ „přepsáno vizí §X“. PRD agent přílohu čte, když se jí řez dotýká; chybný počet z přílohy jinak dojde až do sporu v běhu.
 
 Role přidávej podle toho, čeho se vize dotýká (platby, i18n, SEO, výkon, offline); vynech ty, které vize nepotřebuje. Sekci Otevřené otázky a stavové poznámky session agenti nehodnotí.
+
+**Lehká cesta** (`CESTA.md`): jedno kolo se dvěma rolemi, implementátor a orchestrátor. Koš 1 předlož uživateli a po jeho odpovědi další kolo nepouštěj; věty vložené triáží ověř sám jako po posledním kole.
 
 ## Triáž do tří košů
 

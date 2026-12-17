@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Testy hooků dev-pipeline nad syntetickými vstupy. Spusť: dev-pipeline/hooks/tests/run.sh
 set -uo pipefail
+# Hooky pouštěné odsud mají společného předka (proces, který testy spustil): vzaly by ho za svůj proces claude, zapsaly
+# jeho PID do markeru a „převzaly“ by běh pro cizí session. PID se proto nehlásí; testy identity a převzetí si ho
+# zapínají samy (jako_claude).
+export DEV_PIPELINE_CLAUDE_PID=0
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); hooks="$here/.."
 mkdir -p "$HOME/.cache/dev-pipeline-tests"; tmp=$(mktemp -d "$HOME/.cache/dev-pipeline-tests/run.XXXXXX"); trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
 proj="$tmp/proj"; mkdir -p "$proj/docs/vize" "$proj/docs/prd" "$proj/src"
@@ -857,4 +861,317 @@ drun "$(pr $SID ag-dlg dev-pipeline:implement Bash "$(printf 'x%.0s' $(seq 1 300
 while [ $(( $(date +%s) % 10 )) -ge 8 ]; do sleep 0.5; done   # obě volání v témž desetisekundovém okně hooku
 pred=$(dialogy | wc -l); o1=$(drun "$(pr $SID ag-dlg3 dev-pipeline:implement Bash 'echo ${(P)k}')"); o2=$(drun "$(pr $SID ag-dlg3 dev-pipeline:implement Bash 'echo ${(P)k}')")
 printf '%s%s' "$o1" "$o2" | grep -c '"behavior": "deny"' | grep -qx 2 && [ "$(dialogy | wc -l)" -eq $((pred + 1)) ] && ok || ko "dlg-dvojite-volani: $(dialogy | wc -l) / $pred"
+# --- hlídač limitu účtu: identita session s PID procesu claude a CLAUDE_CONFIG_DIR, hook StopFailure píše docs/.limit
+# rodič hooku se jménem claude (exec -a) zapíše své PID a pustí hook; volitelný 4. argument je příkaz před hookem
+cat > "$tmp/claude-rodic.sh" <<'ROD'
+echo $$ > "$4"; [ -n "${5:-}" ] && eval "$5"
+printf '%s' "$1" | CLAUDE_PROJECT_DIR="$2" bash "$3"
+ROD
+jako_claude() { # vstup hook [příkaz před hookem] → stdout hooku; PID rodiče v $tmp/claude-pid
+  env -u DEV_PIPELINE_CLAUDE_PID bash -c 'exec -a "claude --dangerously-skip-permissions --autocompact 400k" bash "$0" "$@"' "$tmp/claude-rodic.sh" "$1" "$proj" "$hooks/$2" "$tmp/claude-pid" "${3:-}"
+}
+CLAUDE_CONFIG_DIR="$tmp/ucet b" jako_claude "$(ps $SID '/dev-pipeline:orchestrate docs/vize/test.md')" prompt-submit.sh > /dev/null
+k=$(jq -c '[.session_id, .claude_pid, .config_dir, (.claude_args | startswith("claude --dangerously"))]' "$proj/docs/.orchestrator-session" 2>/dev/null)
+[ "$k" = "[\"$SID\",$(cat "$tmp/claude-pid"),\"$tmp/ucet b\",true]" ] && ok || ko "ps-identita-pid-config: $k (pid rodiče $(cat "$tmp/claude-pid"))"
+( unset CLAUDE_CONFIG_DIR; jako_claude "$(ps $SID '/orchestrate')" prompt-submit.sh > /dev/null )
+[ "$(jq -c '[.config_dir, (.claude_pid | type)]' "$proj/docs/.orchestrator-session")" = '["","number"]' ] && ok || ko "ps-identita-bez-config-dir: $(cat "$proj/docs/.orchestrator-session")"
+rm -f "$proj/docs/.orchestrator-session"
+sf() { # sid error error_details last_assistant_message → vstup StopFailure
+  jq -n --arg s "$1" --arg c "$proj" --arg e "$2" --arg d "$3" --arg m "$4" \
+    '{session_id:$s, cwd:$c, hook_event_name:"StopFailure", transcript_path:"/x.jsonl", error:$e} + (if $d == "" then {} else {error_details:$d} end) + (if $m == "" then {} else {last_assistant_message:$m} end)'
+}
+sfrun() { printf '%s' "$1" | CLAUDE_CONFIG_DIR="${CFG-$tmp/ucet a}" CLAUDE_PROJECT_DIR="${2:-$proj}" bash "$hooks/on-stop-failure.sh"; }
+HLASKA="You've hit your limit · resets 3pm (Europe/Prague)"
+o=$(sfrun "$(sf $SID rate_limit '429 {"type":"error"}' "$HLASKA")"); rc=$?
+k=$(jq -c '[.session_id, .error, .detail, .config_dir, (.at | test("^20[0-9-]+T[0-9:]+Z$")), (keys | length)]' "$proj/docs/.limit" 2>/dev/null)
+[ $rc -eq 0 ] && [ -z "$o" ] && [ "$k" = "[\"$SID\",\"rate_limit\",\"429 {\\\"type\\\":\\\"error\\\"} | $HLASKA\",\"$tmp/ucet a\",true,5]" ] && ok || ko "sf-orchestrator: rc=$rc $o $k"
+# jiná chyba téže session čerstvý záznam limitu nepřepíše; starší než 10 minut ano
+sfrun "$(sf $SID server_error 'overloaded' '')"
+[ "$(jq -r .error "$proj/docs/.limit")" = rate_limit ] && ok || ko "sf-limit-neprepsan: $(cat "$proj/docs/.limit")"
+touch -t "$(date -v-11M +%Y%m%d%H%M)" "$proj/docs/.limit"; sfrun "$(sf $SID server_error 'overloaded' '')"
+[ "$(jq -c '[.error, .detail]' "$proj/docs/.limit")" = '["server_error","overloaded"]' ] && ok || ko "sf-stary-limit-prepsan: $(cat "$proj/docs/.limit")"
+# limit poznaný jen z textu poslední zprávy (hodnota error u limitu předplatného není dokumentovaná) přepíše jinou chybu
+sfrun "$(sf $SID unknown '' "$HLASKA")"
+[ "$(jq -c '[.error, .detail]' "$proj/docs/.limit")" = "[\"unknown\",\"$HLASKA\"]" ] && ok || ko "sf-limit-z-textu: $(cat "$proj/docs/.limit")"
+# detail do 300 znaků (error_details i hláška po 150), bez CLAUDE_CONFIG_DIR prázdný config_dir
+CFG="" sfrun "$(sf $SID rate_limit "$(printf 'd%.0s' $(seq 1 400))" "$HLASKA$(printf ' x%.0s' $(seq 1 70))")"
+[ "$(jq -c '[(.detail | length), .config_dir, (.detail | test("^d{150} \\| You.ve hit your limit"))]' "$proj/docs/.limit")" = '[300,"",true]' ] && ok || ko "sf-detail-300: $(jq -c '[(.detail | length), .config_dir]' "$proj/docs/.limit")"
+# poslední zpráva asistenta jde do detailu jen jako hláška vyčerpání limitu (krátká a hláškou začíná): text modelu se slovy
+# o limitu, citace hlášky uprostřed věty ani dlouhá zpráva do záznamu nejdou a hlídač podle nich limit nepozná
+rm -f "$proj/docs/.limit"; sfrun "$(sf $SID server_error overloaded 'Řez 05: e2e test hlásí Sklik API daily limit reached, opraveno')"
+[ "$(jq -c '[.error, .detail]' "$proj/docs/.limit")" = '["server_error","overloaded"]' ] && ok || ko "sf-text-modelu: $(cat "$proj/docs/.limit")"
+rm -f "$proj/docs/.limit"; sfrun "$(sf $SID unknown '' "Shrnutí: dřív jsme viděli $HLASKA, teď už ne.")"
+[ "$(jq -c '[.error, .detail]' "$proj/docs/.limit")" = '["unknown",""]' ] && ok || ko "sf-citace-hlasky: $(cat "$proj/docs/.limit")"
+rm -f "$proj/docs/.limit"; sfrun "$(sf $SID unknown '' "$HLASKA$(printf ' a pak dlouhý text modelu%.0s' $(seq 1 12))")"
+[ "$(jq -r '.detail' "$proj/docs/.limit")" = '' ] && ok || ko "sf-dlouha-zprava: $(cat "$proj/docs/.limit")"
+rm -f "$proj/docs/.limit"; sfrun "$(sf $SID unknown '' '  ⎿  5-hour limit reached ∙ resets 10pm')"
+[ "$(jq -r '.detail' "$proj/docs/.limit")" = ' ⎿ 5-hour limit reached ∙ resets 10pm' ] && ok || ko "sf-hlaska-s-odsazenim: $(cat "$proj/docs/.limit")"
+# čerstvý záznam s hláškou limitu jiná chyba se slovy o limitu v textu modelu nepřepíše
+sfrun "$(sf $SID server_error overloaded 'daily limit reached v testu')"
+[ "$(jq -r '.error' "$proj/docs/.limit")" = unknown ] && ok || ko "sf-hlaska-neprepsana: $(cat "$proj/docs/.limit")"
+# cizí session nic nezapíše; bez markeru a s nečitelným vstupem kód 0 a žádný soubor
+rm -f "$proj/docs/.limit"; o=$(sfrun "$(sf $OTHER rate_limit '' "$HLASKA")"); rc=$?
+[ $rc -eq 0 ] && [ -z "$o" ] && [ ! -e "$proj/docs/.limit" ] && ok || ko "sf-cizi-session: rc=$rc $(ls -a "$proj/docs")"
+mkdir -p "$tmp/sf-bez/docs"; o=$(sfrun "$(sf $SID rate_limit '' "$HLASKA")" "$tmp/sf-bez"); rc=$?
+[ $rc -eq 0 ] && [ -z "$o" ] && [ ! -e "$tmp/sf-bez/docs/.limit" ] && ok || ko "sf-bez-markeru: rc=$rc"
+o=$(sfrun 'nejde o json'); rc=$?; [ $rc -eq 0 ] && [ ! -e "$proj/docs/.limit" ] && ok || ko "sf-necitelny-vstup: rc=$rc $o"
+jq -e '.hooks.StopFailure[0].hooks[0].command | endswith("/hooks/on-stop-failure.sh\"")' "$hooks/hooks.json" > /dev/null && ok || ko "sf-hooks-json"
+# --- převzetí běhu po změně session: cizí session dostane pokyn, tentýž proces claude s jiným ID běh převezme sám
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; rm -f "$proj/docs/.kontext.jsonl"
+handoff_s() { printf '# Běh vize test\nstav běhu: běží workflow blok-stavby řez 01\nbranch: vize/test · vize: docs/vize/test.md · start: 2026-09-16\nsession: %s\n\n| řez | stav |\n' "$SID" > "$proj/docs/handoff.md"; }
+mk() { jq -c "$1" "$proj/docs/.orchestrator-run" 2>/dev/null; }
+ctx() { printf '%s' "$1" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null; }
+handoff_s
+run ss-cizi-pokyn session-start-handoff.sh "$(ss $OTHER startup)" ctx 'ani na běh; pokračuješ-li v orchestraci po restartu, napiš `/dev-pipeline:orchestrate docs/vize/test.md` (uživatel jako prompt)'
+cmp -s "$tmp/marker" "$proj/docs/.orchestrator-run" && ok || ko "ss-cizi-marker: $(cat "$proj/docs/.orchestrator-run")"
+# orchestrátorská session: resume vloží větu o preflightu a cronu (compact ne) a marker dostane proces a účet session
+run ss-resume-preflight session-start-handoff.sh "$(ss $SID resume)" ctx 'Po obnovení session zopakuj preflight nasazení a založ cron kontroly stavu'
+# PID procesu se nezjistil (v testech vypnuté): marker bez PID zůstane, jak je; zastaralý PID se přepíše na null
+[ "$(mk '[.session_id, .claude_pid]')" = "[\"$SID\",null]" ] && ok || ko "ss-resume-pid-nezjisten: $(mk .)"
+jq '.claude_pid = 4242 | .config_dir = "/stary/ucet"' "$tmp/marker" > "$proj/docs/.orchestrator-run"
+run ss-resume-stary-pid session-start-handoff.sh "$(ss $SID resume)" ctx 'obnovené'
+[ "$(mk '[.claude_pid, .config_dir]')" = "$(jq -cn --arg d "${CLAUDE_CONFIG_DIR:-}" '[null, $d]')" ] && ok || ko "ss-resume-stary-pid-null: $(mk .)"
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"
+o=$(run ss-compact-bez-preflightu session-start-handoff.sh "$(ss $SID compact)" ctx 'Právě proběhl compact'; ss $SID compact | CLAUDE_PROJECT_DIR="$proj" bash "$hooks/session-start-handoff.sh")
+printf '%s' "$o" | grep -q 'Po obnovení session zopakuj preflight' && ko "ss-compact-preflight: věta hooku o preflightu i po compactu" || ok
+o=$(CLAUDE_CONFIG_DIR="$tmp/ucet b" jako_claude "$(ss $SID resume)" session-start-handoff.sh)
+[ "$(mk '[.session_id, .claude_pid, .config_dir]')" = "[\"$SID\",$(cat "$tmp/claude-pid"),\"$tmp/ucet b\"]" ] && ok || ko "ss-resume-marker-proces: $(mk .) (pid $(cat "$tmp/claude-pid"))"
+# jiný proces (marker nese PID jiného procesu): dnešní hláška s pokynem, marker beze změny
+jq '.claude_pid = 1' "$tmp/marker" > "$proj/docs/.orchestrator-run"
+o=$(jako_claude "$(ss $OTHER resume)" session-start-handoff.sh)
+ctx "$o" | grep -q 'v jiné session' && ctx "$o" | grep -qF 'napiš `/dev-pipeline:orchestrate docs/vize/test.md`' && [ "$(mk '[.session_id, .predchozi_session]')" = "[\"$SID\",null]" ] && ok || ko "ss-jiny-pid: $o $(mk .)"
+# stejný PID a jiné ID (tentýž proces po /login): hook marker převezme, přepíše řádek session: a propojí běhy Workflow
+tr="$tmp/prevzeti"; ds="$tr/-proj/$SID"; dn="$tr/-proj/$OTHER"
+mkdir -p "$ds/workflows/scripts" "$ds/subagents/workflows/wf_bezi-1" "$ds/subagents/workflows/wf_hotovo-2" "$dn/subagents/workflows/wf_bezi-1"
+echo '{"type":"started"}' > "$ds/subagents/workflows/wf_bezi-1/journal.jsonl"; : > "$ds/subagents/workflows/wf_bezi-1/agent-stary.jsonl"
+: > "$dn/subagents/workflows/wf_bezi-1/agent-novy.jsonl"   # runtime už adresář běžícího bloku v nové session založil
+echo '{}' > "$ds/subagents/workflows/wf_hotovo-2/journal.jsonl"; echo '{"status":"completed"}' > "$ds/workflows/wf_hotovo-2.json"
+echo x > "$ds/workflows/scripts/blok-stavby-wf_bezi-1.js"; echo x > "$ds/workflows/scripts/blok-prd-wf_hotovo-2.js"
+zapis_pid='jq --argjson p $$ ".claude_pid = \$p" "$2/docs/.orchestrator-run" > "$2/docs/m.tmp" && mv "$2/docs/m.tmp" "$2/docs/.orchestrator-run"'
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; handoff_s
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tr" jako_claude "$(ss $OTHER compact)" session-start-handoff.sh "$zapis_pid"); c=$(ctx "$o")
+printf '%s' "$c" | grep -qF 'běh jsem převzal do této session. převzetí: session sess-orch → sess-other; běhy Workflow staré session propojeny do nové (běhů 2, odkazů 6)' && printf '%s' "$c" | grep -qF 'Právě proběhl compact. Jsi orchestrátor běhu vize (docs/vize/test.md)' && ok || ko "ss-prevzeti-kontext: $o"
+[ "$(mk '[.session_id, .predchozi_session, .claude_pid, .vize, .started]')" = "[\"$OTHER\",\"$SID\",$(cat "$tmp/claude-pid"),\"docs/vize/test.md\",\"2026-09-16T12:00:00Z\"]" ] && ok || ko "ss-prevzeti-marker: $(mk .)"
+grep -qxF "session: $OTHER" "$proj/docs/handoff.md" && [ "$(grep -c '^session:' "$proj/docs/handoff.md")" = 1 ] && ok || ko "ss-prevzeti-handoff: $(cat "$proj/docs/handoff.md")"
+j1="$dn/subagents/workflows/wf_bezi-1"
+[ -L "$j1/journal.jsonl" ] && [ "$(cat "$j1/journal.jsonl")" = '{"type":"started"}' ] && [ -L "$j1/agent-stary.jsonl" ] && [ -f "$j1/agent-novy.jsonl" ] && [ ! -L "$j1/agent-novy.jsonl" ] && [ ! -L "$j1" ] && ok || ko "ss-prevzeti-journal-bezici: $(ls -la "$j1")"
+[ -L "$dn/subagents/workflows/wf_hotovo-2" ] && [ -f "$dn/subagents/workflows/wf_hotovo-2/journal.jsonl" ] && [ -L "$dn/workflows/wf_hotovo-2.json" ] && [ -L "$dn/workflows/scripts/blok-stavby-wf_bezi-1.js" ] && [ -L "$dn/workflows/scripts/blok-prd-wf_hotovo-2.js" ] && ok || ko "ss-prevzeti-odkazy: $(ls -la "$dn/workflows" "$dn/subagents/workflows")"
+# po převzetí je nová session orchestrátor (guard běhu ji hlídá), stará už ne; druhé volání nic nemění
+run prevzeti-guard-nova guard-run.sh "$(pre $OTHER '' AskUserQuestion questions "")" deny "autonomní"
+run prevzeti-guard-stara guard-run.sh "$(pre $SID '' AskUserQuestion questions "")" allow
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tr" bash "$hooks/../scripts/prevzeti-session.sh" "$proj" "$OTHER"); rc=$?
+[ $rc -eq 0 ] && [ "$o" = 'převzetí: session sess-orch → sess-other; běhy Workflow staré session propojeny do nové (běhů 0, odkazů 0)' ] && [ "$(mk .predchozi_session)" = "\"$SID\"" ] && ok || ko "prevzeti-podruhe: rc=$rc $o"
+# PID se po restartu stroje může opakovat: proces mladší než poslední zápis markeru běh nepřevezme
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"
+o=$(jako_claude "$(ss $OTHER compact)" session-start-handoff.sh "$zapis_pid; touch -t 202601010000 \"\$2/docs/.orchestrator-run\"")
+ctx "$o" | grep -q 'v jiné session' && [ "$(mk .session_id)" = "\"$SID\"" ] && ok || ko "ss-prevzeti-stary-marker: $o $(mk .)"
+# SessionStart po /login neběží: totéž převzetí dělá UserPromptSubmit u prvního promptu (i obyčejného)
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; handoff_s
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tr" jako_claude "$(ps $OTHER 'jak to jde?')" prompt-submit.sh "$zapis_pid"); c=$(ctx "$o")
+printf '%s' "$c" | grep -qF 'běh vize (docs/vize/test.md) jsem převzal do této session. převzetí: session sess-orch → sess-other' && printf '%s' "$c" | grep -qF 'skills/orchestrate/PO-COMPACTU.md' && [ "$(mk '[.session_id, .predchozi_session]')" = "[\"$OTHER\",\"$SID\"]" ] && grep -qxF "session: $OTHER" "$proj/docs/handoff.md" && ok || ko "ps-prevzeti: $o $(mk .)"
+[ ! -e "$proj/docs/.orchestrator-session" ] && ok || ko "ps-prevzeti-bez-identity: obyčejný prompt zapsal soubor identity"
+# /orchestrate po změně ID v témže procesu: převzetí i soubor identity
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"
+o=$(jako_claude "$(ps $OTHER '/dev-pipeline:orchestrate docs/vize/test.md')" prompt-submit.sh "$zapis_pid"); c=$(ctx "$o")
+printf '%s' "$c" | grep -qF 'jsem převzal do této session' && printf '%s' "$c" | grep -qF "session_id této session je $OTHER" && [ "$(jq -r .session_id "$proj/docs/.orchestrator-session")" = "$OTHER" ] && ok || ko "ps-prevzeti-orchestrate: $o"
+rm -f "$proj/docs/.orchestrator-session"
+# jiný proces nebo marker bez PID: prompt cizí session nic nepřevezme a hook mlčí
+jq '.claude_pid = 1' "$tmp/marker" > "$proj/docs/.orchestrator-run"
+o=$(jako_claude "$(ps $OTHER 'jak to jde?')" prompt-submit.sh); [ -z "$o" ] && [ "$(mk .session_id)" = "\"$SID\"" ] && ok || ko "ps-jiny-pid: $o $(mk .)"
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"
+o=$(jako_claude "$(ps $OTHER 'jak to jde?')" prompt-submit.sh); [ -z "$o" ] && cmp -s "$tmp/marker" "$proj/docs/.orchestrator-run" && ok || ko "ps-marker-bez-pid: $o"
+# převzetí bez adresáře staré session (žádný agent neběžel) a bez markeru
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; mkdir -p "$tmp/prazdne/-proj"; : > "$tmp/prazdne/-proj/$SID.jsonl"   # stará session má jen přepis
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tmp/prazdne" bash "$hooks/../scripts/prevzeti-session.sh" "$proj" sess-treti); rc=$?
+[ $rc -eq 0 ] && [ "$o" = 'převzetí: session sess-orch → sess-treti; stará session nemá adresář s běhy Workflow, není co propojit' ] && [ "$(mk '[.session_id, .predchozi_session]')" = '["sess-treti","sess-orch"]' ] && ok || ko "prevzeti-bez-adresare: rc=$rc $o"
+bash "$hooks/../scripts/prevzeti-session.sh" "$tmp/bezbehu" x > /dev/null 2>&1; [ $? -eq 1 ] && ok || ko "prevzeti-bez-markeru"
+# odkazy nejdou založit (setup v sandboxu): převzetí markeru projde a řádek řekne, co spustit mimo sandbox
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; mkdir -p "$tmp/jen-cteni/-proj/$SID/subagents/workflows/wf_x"; echo '{}' > "$tmp/jen-cteni/-proj/$SID/subagents/workflows/wf_x/journal.jsonl"; chmod 555 "$tmp/jen-cteni/-proj"
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tmp/jen-cteni" bash "$hooks/../scripts/prevzeti-session.sh" "$proj" "$OTHER"); rc=$?; chmod 755 "$tmp/jen-cteni/-proj"
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -qF 'nejde založit (zápis ze sandboxu?): mimo sandbox spusť bash' && [ "$(mk .session_id)" = "\"$OTHER\"" ] && ok || ko "prevzeti-sandbox: rc=$rc $o"
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tmp/jen-cteni" bash "$hooks/../scripts/prevzeti-session.sh" "$proj" "$OTHER")
+[ -L "$tmp/jen-cteni/-proj/$OTHER/subagents/workflows/wf_x" ] && printf '%s' "$o" | grep -qF '(běhů 1, odkazů 1)' && ok || ko "prevzeti-doplneni-odkazu: $o"
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; rm -f "$proj/docs/.kontext.jsonl"
+# --- údržbový běh: marker s cesta "udrzba", handoff bez tabulky plánu. Orchestrátor čte docs/udrzba.md, hooky nad
+# handoffem bez plánu fungují a mluví o údržbovém běhu (jméno běhu, prompt k navázání, další krok)
+jq -n --arg s "$SID" '{session_id:$s, started:"2026-12-17T08:00:00Z", vize:"docs/udrzba.md", slug:"udrzba-2026-12-17", branch:"udrzba/2026-12-17", cesta:"udrzba"}' > "$proj/docs/.orchestrator-run"
+printf '# Údržba\n\n## Cíle\n\n- **C1 Dluh klesá.** Text.\n' > "$proj/docs/udrzba.md"
+handoff_u() { printf '# Údržbový běh udrzba-2026-12-17\nstav běhu: %s\ncesta: údržba\nbranch: udrzba/2026-12-17 · vize: docs/udrzba.md · start: 2026-12-17\nsession: %s\n\n## Změny plánu\n\n(zatím žádné)\n\n## Poznámky pro navázání\n\n(prázdné)\n' "$1" "$SID" > "$proj/docs/handoff.md"; }
+run udrzba-read-dokument guard-run.sh "$(pre $SID '' Read file_path "$proj/docs/udrzba.md")" allow
+run udrzba-cat-dokument guard-run.sh "$(pre $SID '' Bash command "cat docs/udrzba.md")" allow
+run udrzba-sed-dokument guard-run.sh "$(pre $SID '' Bash command "sed -n '1,40p' docs/udrzba.md")" allow
+run udrzba-read-kod-deny guard-run.sh "$(pre $SID '' Read file_path "$proj/src/small.ts")" deny "v údržbovém běhu docs/udrzba.md"
+handoff_u 'čeká: kolečko nad dluhem'
+o=$(ss $SID compact | TMPDIR="$tmp/tmpdir" CLAUDE_PROJECT_DIR="$proj" bash "$hooks/session-start-handoff.sh"); c=$(ctx "$o")
+printf '%s' "$c" | grep -qF "Právě proběhl compact. Jsi orchestrátor údržbového běhu (dokument docs/udrzba.md, postup $(cd "$hooks/.." && pwd)/skills/orchestrate/UDRZBA.md; řezy ani plán běh nemá, kroky o řezech níže se ho netýkají). Hlavička docs/handoff.md:" && ok || ko "udrzba-ss-compact-uvod: $(printf '%s' "$c" | head -c 400)"
+printf '%s\n' "$c" | grep -qxF '# Údržbový běh udrzba-2026-12-17' && printf '%s\n' "$c" | grep -qxF 'cesta: údržba' && printf '%s\n' "$c" | grep -qxF 'stav běhu: čeká: kolečko nad dluhem' && ! printf '%s' "$c" | grep -q 'Tabulka plánu z docs/handoff.md' && ! printf '%s' "$c" | grep -q 'neexistuje' && ok || ko "udrzba-ss-compact-handoff: $(printf '%s' "$c" | head -c 500)"
+run udrzba-ss-resume session-start-handoff.sh "$(ss $SID resume)" ctx 'Jsi orchestrátor údržbového běhu (dokument docs/udrzba.md'
+run udrzba-ss-cizi session-start-handoff.sh "$(ss $OTHER startup)" ctx 'běží údržbový běh (docs/udrzba.md) v jiné session'
+run udrzba-ss-cizi-prompt session-start-handoff.sh "$(ss $OTHER resume)" ctx 'napiš `/dev-pipeline:orchestrate udrzba` (uživatel jako prompt)'
+rm -f "$proj/docs/.cron-od"
+run udrzba-stop-ceka-block on-stop.sh "$(stop $SID false)" block 'Údržbový běh je aktivní (stav běhu: „čeká: kolečko nad dluhem“) a nic neběží'
+run udrzba-stop-ceka-krok on-stop.sh "$(stop $SID false)" block 'spusť blok kolečka'
+handoff_u 'běží workflow blok-kolecko (task w1)'
+run udrzba-stop-bezi-bez-cronu on-stop.sh "$(stop $SID false)" block 'razítko docs/.cron-od chybí'
+razitko "$(date +%s)"; run udrzba-stop-bezi on-stop.sh "$(stop $SID false)" allow
+handoff_u 'zastaveno: (d) nasazení selhalo'; run udrzba-stop-zastaveno on-stop.sh "$(stop $SID false)" allow
+handoff_u 'hotovo'; run udrzba-stop-hotovo on-stop.sh "$(stop $SID false)" allow
+out=$(pc $SID | TMPDIR="$tmp/tmpdir" CLAUDE_PROJECT_DIR="$proj" bash "$hooks/pre-compact.sh"); rc=$?; [ $rc -eq 0 ] && [ -z "$out" ] && ok || ko "udrzba-pre-compact: rc=$rc $out"
+# převzetí v témže procesu mluví o údržbovém běhu
+handoff_u 'běží workflow blok-kolecko (task w1)'
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tmp/prazdne" jako_claude "$(ps $OTHER 'jak to jde?')" prompt-submit.sh "$zapis_pid"); c=$(ctx "$o")
+printf '%s' "$c" | grep -qF 'údržbový běh (docs/udrzba.md) jsem převzal do této session' && [ "$(mk '[.session_id, .cesta]')" = "[\"$OTHER\",\"udrzba\"]" ] && ok || ko "udrzba-ps-prevzeti: $o $(mk .)"
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; rm -f "$proj/docs/udrzba.md" "$proj/docs/handoff.md" "$proj/docs/.cron-od" "$proj/docs/.kontext.jsonl"
+# --- kolečko odkládá zastavenou várku dluhu: agent deploy pouští zbytek-rezu.sh <cwd> 0; žádný guard ho nezamítne
+# a fronta těžkých příkazů ho nechá beze změny (není to těžký příkaz)
+zbytek="bash $hooks/../scripts/zbytek-rezu.sh $proj 0"
+run zbytek-deploy-guard-run guard-run.sh "$(fr $SID ag-dep dev-pipeline:deploy "$zbytek")" allow
+run zbytek-deploy-blast-radius guard-blast-radius.sh "$(fr $SID ag-dep dev-pipeline:deploy "$zbytek")" allow
+run zbytek-deploy-fronta fronta-tezkych.sh "$(fr $SID ag-dep dev-pipeline:deploy "$zbytek")" allow
+[ -z "$(frun "$(fr $SID ag-dep dev-pipeline:deploy "$zbytek")")" ] && ok || ko "zbytek-deploy-fronta-beze-zmeny: $(frun "$(fr $SID ag-dep dev-pipeline:deploy "$zbytek")")"
+run zbytek-deploy-s-cd guard-blast-radius.sh "$(fr $SID ag-dep dev-pipeline:deploy "cd $proj && $zbytek; git status --short")" allow
+run zbytek-deploy-hlidac-kontextu hlidac-kontextu.sh "$(fr $SID ag-dep dev-pipeline:deploy "$zbytek")" allow
+# --- razítko hlídače limitu čte orchestrátor skriptem (limit-watcher.sh --bezi), soubor docs/.hlidac sám nečte
+date +%s > "$proj/docs/.hlidac"
+run orch-hlidac-bezi guard-run.sh "$(pre $SID '' Bash command "bash $hooks/../scripts/limit-watcher.sh $proj --bezi")" allow
+run orch-hlidac-bezi-blast guard-blast-radius.sh "$(br $SID "bash $hooks/../scripts/limit-watcher.sh $proj --bezi")" allow
+run orch-hlidac-cat-deny guard-run.sh "$(pre $SID '' Bash command "cat docs/.hlidac")" deny "nečte projekt"
+rm -f "$proj/docs/.hlidac"
+# --- guard běhu a připsání do journalu: cíl přesměrování >> není čtený argument (orchestrátor journal nečte, ale píše)
+echo '# Deník' > "$proj/docs/journal.md"
+run orch-journal-append-heredoc guard-run.sh "$(pre $SID '' Bash command $'cat >> docs/journal.md <<\'EOF\'\n2026-12-11 | řez 42a | den změny v provozu: 12. 12.\nEOF')" allow
+run orch-journal-append-heredoc-abs guard-run.sh "$(pre $SID '' Bash command $'cat >> '"$proj"$'/docs/journal.md <<EOF\npnpm test proběhl, curl vrátil 200\nEOF')" allow
+run orch-journal-append-bez-mezery guard-run.sh "$(pre $SID '' Bash command $'cat >>docs/journal.md <<EOF\nx\nEOF')" allow
+run orch-journal-cat-deny guard-run.sh "$(pre $SID '' Bash command "cat docs/journal.md")" deny "nečte projekt"
+run orch-journal-tail-deny guard-run.sh "$(pre $SID '' Bash command "tail docs/journal.md")" deny "nečte projekt"
+run orch-journal-tail-n-deny guard-run.sh "$(pre $SID '' Bash command "tail -5 docs/journal.md")" deny
+run orch-journal-cat-do-jineho-deny guard-run.sh "$(pre $SID '' Bash command "cat docs/journal.md >> docs/handoff.md")" deny "cesta: docs/journal.md"
+run orch-journal-prd-append-deny guard-run.sh "$(pre $SID '' Bash command "cat docs/prd/rez-01.md >> docs/journal.md")" deny "cesta: docs/prd/rez-01.md"
+# cíl >> mimo docs/ je zápis do projektu: zamítnutí jako dřív, teď s důvodem zápisu
+run orch-append-do-kodu-deny guard-run.sh "$(pre $SID '' Bash command $'cat >> src/small.ts <<EOF\nx\nEOF')" deny "needituje"
+run orch-append-stderr-ok guard-run.sh "$(pre $SID '' Bash command "cat docs/handoff.md 2>> /tmp/dp-chyby.log")" allow
+rm -f "$proj/docs/journal.md"
+# --- čekací smyčky bez stropu u subagentů: tři smyčky ze záznamů zpětné vazby (místo „…“ v záznamu konec příkazu)
+SM='pevným počtem iterací'
+run smycka-pgrep-turbo-deny guard-run.sh "$(pre $SID ag1 Bash command "until ! pgrep -f 'turbo test' >/dev/null; do sleep 15; done; tail -5 /tmp/dp-test.log")" deny "$SM"
+run smycka-grep-devnull-deny guard-run.sh "$(pre $SID ag1 Bash command 'until [ -n "$(grep -l '"'EXIT'"' /dev/null)" ] && ! pgrep -f "turbo" >/dev/null; do sleep 20; done')" deny "$SM"
+run smycka-pgrep-commit-deny guard-run.sh "$(pre $SID ag1 Bash command 'until ! pgrep -f "git commit" >/dev/null; do sleep 15; done; git log --oneline -2')" deny 'for i in $(seq 1 26); do …; sleep 10; done'
+run smycka-while-true-deny guard-run.sh "$(pre $SID ag1 Bash command 'cd apps/api && while true; do curl -sf localhost:3000/health; sleep 2; done')" deny "$SM"
+run smycka-radky-deny guard-run.sh "$(pre $SID ag1 Bash command $'S=/tmp/dp\nuntil [ -s $S/hotovo ]\ndo\n  sleep 5\ndone\ncat $S/hotovo')" deny "$SM"
+run smycka-kill-0-deny guard-run.sh "$(pre $SID ag1 Bash command 'while kill -0 $PID 2>/dev/null; do sleep 5; done')" deny
+# povolené: pevný počet iterací, čtení vstupu, počitadlo nebo čas porovnaný s číslem, break, timeout, pgrep -f sám
+run smycka-for-seq-ok guard-run.sh "$(pre $SID ag1 Bash command 'for i in $(seq 1 26); do grep -q EXIT= $S/test.log && break; sleep 10; done; tail -3 $S/test.log')" allow
+run smycka-while-read-ok guard-run.sh "$(pre $SID ag1 Bash command 'while IFS= read -r f; do wc -l "$f"; sleep 1; done < seznam.txt')" allow
+run smycka-pocitadlo-ok guard-run.sh "$(pre $SID ag1 Bash command 'i=0; until [ -f $S/hotovo ] || [ $i -ge 30 ]; do sleep 10; i=$((i+1)); done')" allow
+run smycka-cas-ok guard-run.sh "$(pre $SID ag1 Bash command 'END=$(( $(date +%s) + 900 )); while [ $(date +%s) -lt $END ]; do sleep 20; done')" allow
+run smycka-break-ok guard-run.sh "$(pre $SID ag1 Bash command 'n=0; while true; do n=$((n+1)); [ $n = 20 ] && break; sleep 5; done')" allow
+run smycka-gtimeout-ok guard-run.sh "$(pre $SID ag1 Bash command "gtimeout 580 zsh -c 'until ! pgrep -f sonda >/dev/null; do sleep 10; done'")" allow
+run smycka-pgrep-ok guard-run.sh "$(pre $SID ag1 Bash command 'pgrep -f "turbo test"; sleep 2; pgrep -f vitest')" allow
+run smycka-text-commitu-ok guard-run.sh "$(pre $SID ag1 Bash command 'git commit -q -m "fix: while loading; do not sleep until done"')" allow
+run smycka-while-bez-sleep-ok guard-run.sh "$(pre $SID ag1 Bash command 'while read -r l; do echo "$l"; done < a.txt; until false; do break; done')" allow
+run smycka-orchestrator-ok guard-run.sh "$(pre $SID '' Bash command 'until [ -f docs/.x ]; do sleep 5; done')" allow
+run smycka-jina-session-ok guard-run.sh "$(pre $OTHER ag1 Bash command 'until [ -f x ]; do sleep 5; done')" allow
+# S6: strop je jen čtení vstupu v podmínce, počitadlo měněné a porovnané s mezí, mez času, nebo smyčka celá pod timeout.
+# break, slovo timeout, read mimo podmínku ani (( )) jinde v příkazu strop nejsou
+run smycka-while-true-break-deny guard-run.sh "$(pre $SID ag1 Bash command 'while true; do grep -q ok /tmp/log && break; sleep 5; done')" deny "$SM"
+run smycka-slovo-timeout-deny guard-run.sh "$(pre $SID ag1 Bash command 'until curl -sf localhost:3000; do sleep 2; done; echo timeout')" deny "$SM"
+run smycka-timeout-v-grepu-deny guard-run.sh "$(pre $SID ag1 Bash command 'until grep -qE "passed|timeout" log; do sleep 5; done')" deny "$SM"
+run smycka-aritmetika-sleep-deny guard-run.sh "$(pre $SID ag1 Bash command 'until [ -f x ]; do sleep $((2)); done')" deny "$SM"
+run smycka-read-v-tele-deny guard-run.sh "$(pre $SID ag1 Bash command 'until [ -f x ]; do read -r -t 1 _ < /dev/null; sleep 5; done')" deny "$SM"
+run smycka-pocitadlo-bez-meze-deny guard-run.sh "$(pre $SID ag1 Bash command 'n=0; until [ -f x ]; do n=$((n+1)); sleep 5; done; echo $n')" deny "$SM"
+run smycka-druha-bez-stropu-deny guard-run.sh "$(pre $SID ag1 Bash command 'while read -r l; do echo "$l"; done < a.txt; until [ -f x ]; do sleep 5; done')" deny "$SM"
+run smycka-uvozovky-v-podmince-deny guard-run.sh "$(pre $SID ag1 Bash command 'until [ "$(cat stav)" = "hotovo" ]; do sleep 5; done')" deny "$SM"
+run smycka-aritm-pocitadlo-ok guard-run.sh "$(pre $SID ag1 Bash command 'i=0; while (( i < 30 )); do [ -f x ] && break; sleep 10; ((i++)); done')" allow
+run smycka-plus-rovna-se-ok guard-run.sh "$(pre $SID ag1 Bash command 'i=0; until [ -f x ] || (( i >= 26 )); do sleep 10; (( i += 1 )); done')" allow
+run smycka-let-ok guard-run.sh "$(pre $SID ag1 Bash command 'n=0; until [ -f x ]; do sleep 10; let n=n+1; [ "$n" -ge 26 ] && break; done')" allow
+run smycka-seconds-ok guard-run.sh "$(pre $SID ag1 Bash command 'while [ $SECONDS -lt 240 ]; do [ -f x ] && break; sleep 10; done')" allow
+run smycka-cas-v-uvozovkach-ok guard-run.sh "$(pre $SID ag1 Bash command 'END=$(( $(date +%s) + 300 )); while [ "$(date +%s)" -lt "$END" ]; do sleep 10; done')" allow
+run smycka-pocitadlo-v-uvozovkach-ok guard-run.sh "$(pre $SID ag1 Bash command 'i=0; until [ -f x ] || [ "$i" -ge 26 ]; do sleep 10; i="$((i+1))"; done')" allow
+run smycka-pod-timeout-ok guard-run.sh "$(pre $SID ag1 Bash command "timeout 240 bash -c 'until [ -f x ]; do sleep 5; done'")" allow
+# hláška nabízí kanonický vzor for … seq z TVAR-DOKUMENTU.md, ne break
+o=$(pre $SID ag1 Bash command 'until [ -f x ]; do sleep 5; done' | TMPDIR="$tmp/tmpdir" CLAUDE_PROJECT_DIR="$proj" bash "$hooks/guard-run.sh" 2>/dev/null)
+printf '%s' "$o" | grep -qF 'for i in $(seq 1 26); do …; sleep 10; done' && ! printf '%s' "$o" | grep -qF '&& break' && ok || ko "smycka-hlaska-vzor: $o"
+grep -qF 'for i in $(seq 1 26); do …; sleep 10; done' "$hooks/../skills/orchestrate/TVAR-DOKUMENTU.md" && ok || ko "smycka-vzor-v-tvaru-dokumentu: TVAR-DOKUMENTU.md vzor nenese"
+# S7: smyčka citovaná v uvozovkách (zpráva commitu, echo) příkaz není; uvozovka za zpětným lomítkem text neotevírá
+run smycka-commit-se-strednikem-ok guard-run.sh "$(pre $SID ag1 Bash command 'git commit -m "wip; while x; do sleep"')" allow
+run smycka-echo-citace-ok guard-run.sh "$(pre $SID ag1 Bash command 'echo "x; while true; do sleep 1; done"')" allow
+run smycka-jednoduche-uvozovky-ok guard-run.sh "$(pre $SID ag1 Bash command "printf '%s\n' 'postup; until [ -f x ]; do sleep 5; done' | wc -l")" allow
+run smycka-za-citaci-deny guard-run.sh "$(pre $SID ag1 Bash command 'echo "čekám; while x"; until [ -f x ]; do sleep 5; done')" deny "$SM"
+run smycka-escapovana-uvozovka-deny guard-run.sh "$(pre $SID ag1 Bash command 'echo \"; until [ -f x ]; do sleep 5; done; echo \"')" deny "$SM"
+
+# S4: agent rozběhnutý před převzetím běhu v témže procesu (/login) může nést ID předchozí session: hooky subagentů ho
+# berou za agenta tohoto běhu (historie_session markeru, u staršího markeru predchozi_session). Pravidla orchestrátora
+# platí dál jen pro aktuální ID a cizí session zůstává mimo.
+jq '.session_id = "sess-nova" | .predchozi_session = "sess-orch" | .historie_session = [{id:"sess-prvni", config_dir:"/ucet/a"}, {id:"sess-orch", config_dir:""}]' "$tmp/marker" > "$proj/docs/.orchestrator-run"
+SMY='until [ -f x ]; do sleep 5; done'
+run s4-guard-agent-predchozi-deny guard-run.sh "$(pre $SID ag1 Bash command "$SMY")" deny "$SM"
+run s4-guard-agent-nejstarsi-deny guard-run.sh "$(pre sess-prvni ag1 Bash command "$SMY")" deny "$SM"
+run s4-guard-agent-aktualni-deny guard-run.sh "$(pre sess-nova ag1 Bash command "$SMY")" deny "$SM"
+run s4-guard-agent-cizi-ok guard-run.sh "$(pre $OTHER ag1 Bash command "$SMY")" allow
+run s4-guard-hlavni-predchozi-ok guard-run.sh "$(pre $SID '' AskUserQuestion questions "")" allow
+run s4-guard-hlavni-aktualni-deny guard-run.sh "$(pre sess-nova '' AskUserQuestion questions "")" deny "autonomní"
+run s4-fronta-agent-predchozi-deny fronta-tezkych.sh "$(fr $SID ag2 dev-pipeline:e2e-verifier 'pnpm test')" deny "E2E ověřuje běžící aplikaci"
+run s4-fronta-agent-cizi-ok fronta-tezkych.sh "$(fr $OTHER ag2 dev-pipeline:e2e-verifier 'pnpm test')" allow
+run s4-fronta-hlavni-predchozi-ok fronta-tezkych.sh "$(fr $SID '' '' 'pnpm test')" allow
+jq -cn '{type:"user", message:{role:"user", content:"Řez 5: PRD docs/prd/rez-05-x.md. Úkol: implementuj řez 05"}}' > "$tdir/agent-ags4.jsonl"
+jq -cn '{type:"assistant", message:{usage:{input_tokens:10, cache_read_input_tokens:258890, cache_creation_input_tokens:1000, output_tokens:100}}}' >> "$tdir/agent-ags4.jsonl"
+hl s4-hlidac-agent-predchozi-ctx hlidac-kontextu.sh "$(hk $SID ags4 PostToolUse Bash command "pnpm test")" ctx "PŘEDÁVKA"
+hl s4-hlidac-agent-cizi-ok hlidac-kontextu.sh "$(hk $OTHER ags4 PostToolUse Bash command "pnpm test")" allow
+o=$(drun "$(pr $SID ag-dlg dev-pipeline:implement Bash 'rm -rf x')"); printf '%s' "$o" | jq -e '.hookSpecificOutput.decision.behavior == "deny"' > /dev/null && ok || ko "s4-dialog-agent-predchozi: $o"
+o=$(drun "$(pr $OTHER ag-dlg dev-pipeline:implement Bash 'rm -rf x')"); [ -z "$o" ] && ok || ko "s4-dialog-agent-cizi: $o"
+o=$(drun "$(pr $SID '' '' Bash 'rm -rf x')"); [ -z "$o" ] && ok || ko "s4-dialog-hlavni-predchozi: $o"
+# marker starší verze (jen predchozi_session, bez historie): totéž
+jq '.session_id = "sess-nova" | .predchozi_session = "sess-orch"' "$tmp/marker" > "$proj/docs/.orchestrator-run"
+run s4-guard-stary-marker-deny guard-run.sh "$(pre $SID ag1 Bash command "$SMY")" deny "$SM"
+run s4-fronta-stary-marker-deny fronta-tezkych.sh "$(fr $SID ag2 dev-pipeline:e2e-verifier 'pnpm test')" deny
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"
+
+# převzetí vede historii session se složkou účtu každé z nich (S5); starší marker ji dostane z predchozi_session
+jq '.config_dir = "/ucet/a"' "$tmp/marker" > "$proj/docs/.orchestrator-run"; mkdir -p "$tmp/hist/-proj"; : > "$tmp/hist/-proj/$SID.jsonl"; : > "$tmp/hist/-proj/sess-b.jsonl"
+DEV_PIPELINE_TRANSCRIPTS="$tmp/hist" bash "$hooks/../scripts/prevzeti-session.sh" "$proj" sess-b > /dev/null
+jq '.config_dir = "/ucet/b"' "$proj/docs/.orchestrator-run" > "$tmp/m.h" && cp "$tmp/m.h" "$proj/docs/.orchestrator-run"
+DEV_PIPELINE_TRANSCRIPTS="$tmp/hist" bash "$hooks/../scripts/prevzeti-session.sh" "$proj" sess-c > /dev/null
+[ "$(mk '[.session_id, .predchozi_session, .historie_session]')" = "[\"sess-c\",\"sess-b\",[{\"id\":\"$SID\",\"config_dir\":\"/ucet/a\"},{\"id\":\"sess-b\",\"config_dir\":\"/ucet/b\"}]]" ] && ok || ko "prevzeti-historie: $(mk .)"
+jq '.predchozi_session = "sess-davna" | .config_dir = "/ucet/x"' "$tmp/marker" > "$proj/docs/.orchestrator-run"
+DEV_PIPELINE_TRANSCRIPTS="$tmp/hist" bash "$hooks/../scripts/prevzeti-session.sh" "$proj" sess-b > /dev/null
+[ "$(mk '[.historie_session[].id]')" = "[\"sess-davna\",\"$SID\"]" ] && ok || ko "prevzeti-historie-ze-stareho-markeru: $(mk .)"
+# stará session se nenašla (adresář ani přepis): převzetí markeru platí, řádek to říká nahlas a kód je 3
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; mkdir -p "$tmp/nikde"
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tmp/nikde" bash "$hooks/../scripts/prevzeti-session.sh" "$proj" sess-treti); rc=$?
+[ $rc -eq 3 ] && printf '%s' "$o" | grep -qF 'POZOR: stará session se nenašla (adresář ani přepis pod ' && printf '%s' "$o" | grep -qF 'běhy Workflow staré session propojené nejsou' && [ "$(mk .session_id)" = '"sess-treti"' ] && ok || ko "prevzeti-stara-nenalezena: rc=$rc $o"
+# totéž z hooku: běh je převzatý a kontext nese varování
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; handoff_s
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tmp/nikde" jako_claude "$(ps $OTHER 'jak to jde?')" prompt-submit.sh "$zapis_pid"); c=$(ctx "$o")
+printf '%s' "$c" | grep -qF 'jsem převzal do této session' && printf '%s' "$c" | grep -qF 'POZOR: stará session se nenašla' && [ "$(mk .session_id)" = "\"$OTHER\"" ] && ok || ko "ps-prevzeti-stara-nenalezena: $o $(mk .)"
+# S2: náhradní příkaz z hlášky jde spustit i pro projekt s mezerou v cestě
+pm="$tmp/proj s mezerou"; mkdir -p "$pm/docs"; cp "$tmp/marker" "$pm/docs/.orchestrator-run"
+mkdir -p "$tmp/sb/-proj/$SID/subagents/workflows/wf_m"; echo '{}' > "$tmp/sb/-proj/$SID/subagents/workflows/wf_m/journal.jsonl"; chmod 555 "$tmp/sb/-proj"
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tmp/sb" bash "$hooks/../scripts/prevzeti-session.sh" "$pm" "$OTHER"); chmod 755 "$tmp/sb/-proj"
+prikaz=${o##*mimo sandbox spusť }
+o2=$(DEV_PIPELINE_TRANSCRIPTS="$tmp/sb" bash -c "$prikaz" 2>&1); rc=$?
+[ $rc -eq 0 ] && [ "$prikaz" != "$o" ] && [ -L "$tmp/sb/-proj/$OTHER/subagents/workflows/wf_m" ] && printf '%s' "$o2" | grep -qF '(běhů 1, odkazů 1)' && ok || ko "prevzeti-prikaz-s-mezerou: rc=$rc příkaz: $prikaz | $o2"
+# S3: běh přešel z účtu A na účet B a odkazy napoprvé založit nešly. Setup mezitím přepsal config_dir markeru složkou
+# účtu B; opakování příkazem z hlášky najde starou session pod složkou účtu A z historie a běhy propojí
+ua="$tmp/ucet A"; ub="$tmp/ucet-b"; mkdir -p "$ua/projects/-proj/$SID/subagents/workflows/wf_s3" "$ub/projects/-proj" "$tmp/home3"
+echo '{}' > "$ua/projects/-proj/$SID/subagents/workflows/wf_s3/journal.jsonl"
+jq --arg c "$ua" '.config_dir = $c' "$tmp/marker" > "$proj/docs/.orchestrator-run"; chmod 555 "$ub/projects/-proj"
+o=$(env -u DEV_PIPELINE_TRANSCRIPTS HOME="$tmp/home3" CLAUDE_CONFIG_DIR="$ub" bash "$hooks/../scripts/prevzeti-session.sh" "$proj" "$OTHER"); rc=$?; chmod 755 "$ub/projects/-proj"
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -qF "mimo sandbox spusť CLAUDE_CONFIG_DIR=$ub bash " && [ "$(mk '.historie_session')" = "$(jq -cn --arg s "$SID" --arg c "$ua" '[{id:$s, config_dir:$c}]')" ] && ok || ko "prevzeti-jiny-ucet-hlaska: rc=$rc $o $(mk .)"
+jq --arg c "$ub" '.config_dir = $c' "$proj/docs/.orchestrator-run" > "$tmp/m.h" && cp "$tmp/m.h" "$proj/docs/.orchestrator-run"
+prikaz=${o##*mimo sandbox spusť }
+o2=$(env -u DEV_PIPELINE_TRANSCRIPTS -u CLAUDE_CONFIG_DIR HOME="$tmp/home3" bash -c "$prikaz" 2>&1); rc=$?
+[ $rc -eq 0 ] && [ -L "$ub/projects/-proj/$OTHER/subagents/workflows/wf_s3" ] && printf '%s' "$o2" | grep -qF '(běhů 1, odkazů 1)' && ok || ko "prevzeti-jiny-ucet-opakovani: rc=$rc $o2"
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; handoff_s
+
+# SessionStart se source clear (hooks.json ho hooku posílá): /clear v procesu orchestrátora běh převezme hned a session
+# dostane větu, že je orchestrátor a kde má stav; cizí proces dostane pokyn jako při startu
+jq -e '.hooks.SessionStart[0].matcher | split("|") | index("clear") != null' "$hooks/hooks.json" > /dev/null && ok || ko "ss-clear-matcher: $(jq -c '.hooks.SessionStart[0].matcher' "$hooks/hooks.json")"
+o=$(DEV_PIPELINE_TRANSCRIPTS="$tr" jako_claude "$(ss $OTHER clear)" session-start-handoff.sh "$zapis_pid"); c=$(ctx "$o")
+printf '%s' "$c" | grep -qF 'běh jsem převzal do této session. převzetí: session sess-orch → sess-other' && printf '%s' "$c" | grep -qF 'Jsi orchestrátor: orchestrace vize (docs/vize/test.md); stav běhu je v docs/handoff.md, postup po ztrátě kontextu v ' && ok || ko "ss-clear-prevzeti: $o"
+[ "$(mk '[.session_id, .predchozi_session]')" = "[\"$OTHER\",\"$SID\"]" ] && grep -qxF "session: $OTHER" "$proj/docs/handoff.md" && ok || ko "ss-clear-prevzeti-marker: $(mk .)"
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; handoff_s
+run ss-clear-cizi-pokyn session-start-handoff.sh "$(ss $OTHER clear)" ctx 'v jiné session'
+cmp -s "$tmp/marker" "$proj/docs/.orchestrator-run" && ok || ko "ss-clear-cizi-marker: $(mk .)"
+o=$(ss $SID clear | CLAUDE_PROJECT_DIR="$proj" bash "$hooks/session-start-handoff.sh" 2>/dev/null); [ -z "$o" ] && ok || ko "ss-clear-vlastni-mlci: $o"
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"
 echo "pass=$pass fail=$fail"; [ $fail -eq 0 ]

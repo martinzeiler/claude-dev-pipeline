@@ -6,22 +6,22 @@ Pro agenty bloků: co kde leží, kdo to píše a v jakém tvaru; args, návraty
 
 - `docs/produkt.md` (vize session): produktová severka napříč vizemi
 - `docs/vize/<slug>.md`, přílohy `docs/vize/<slug>/` (vize session): Cíle, Ne-cíle, Rozhodnutí, Mantinely a Povolení, UI plochy, Plán řezů; během běhu neměnná
-- `docs/prd/rez-NN-<slug>.md` (PRD architekt; status a commit uzavření): PRD řezu, u řezu s částmi kostra (níže)
+- `docs/prd/rez-NN-<slug>.md` (PRD architekt; status a commit uzavření): PRD řezu, u řezu s částmi kostra
 - `docs/prd/rez-NN-cast-K1.md` (autor části): PRD části: postup ověřený proti kódu, precedent, pasti, testy k chování, mapa souborů a symbolů
 - `docs/e2e/rez-NN.md` (PRD architekt): E2E scénáře v nezávislých sekcích (níže)
 - `docs/e2e/rez-NN-doklad-pred.md` (agent `doklad`): snímek dat před nasazením: čas, revize, dotazy doslova a výsledky, populace jako seznam identit
 - `docs/e2e/rez-NN-pred.md` (implementace nebo část): výsledek kroku před nasazením; zápis do živého jen podle Povolení z PRD
-- `docs/e2e/rez-NN-nasazeni.md` (deploy): zápis nasazení: čas, commit řezu, aplikace nasazené i nenasazené, doklady, kroky po nasazení, `Dveře: jednosměrné / obousměrné · Dosah: <slovo>`; samostatný commit
+- `docs/e2e/rez-NN-nasazeni.md` (deploy): zápis nasazení: čas, commit řezu, aplikace nasazené i nenasazené s příkazem, kritické cesty, doklady, kroky po nasazení, `Dveře: jednosměrné / obousměrné · Dosah: <slovo>`; samostatný commit
 - `docs/e2e/rez-NN-<doklad>.md`, `docs/mereni/` (kdo doklad pořizuje): doklady řezu do commitu (měření, `rez-NN-diagnoza.md`, export), nikdy do `docs/reviews/`; surové výstupy měřidel (JSON, HAR, snímky) do gitignorovaného `docs/e2e/rez-NN-vykon/`
 - `docs/journal.md` (uzavření, finální fáze): deník: hotové, odchylky, pokusy, odmítnuté nálezy, měřidla, kontext agentů; heredocem
-- `docs/follow-ups.md` (uzavření, finální fáze, vize session): backlog napříč vizemi (níže)
-- `docs/vize-spory.md` (kdokoli v běhu): rozpory, předpoklady, otázky pro majitele (níže)
+- `docs/follow-ups.md` (uzavření, finální fáze, vize session): backlog napříč vizemi
+- `docs/vize-spory.md` (kdokoli v běhu): rozpory, předpoklady, otázky pro majitele
 - `docs/reviews/rez-NN-p<pokus>-<typ>-kolo-M.md`, `kolecko-<typ>[-<kolo>].md` (kontrolní agenti): plné reporty (`prd-check` bez čísla pokusu); gitignorováno
 - `docs/reviews/predavka-<agent_id>.md` (agent na výzvu PŘEDÁVKA): předávka nástupci: zadání větou, hotové a čím ověřené, co zbývá, řádek `zbývající soubory: …` (shodný s polem `zbyvajici_soubory` návratu), zjištění, rozdělané soubory; cesta v poli `predavka`
 
 ## Handoff
 
-`docs/handoff.md` píše jen orchestrátor, do 4 kB. Hlavička `# Běh vize <slug>`, řádky `stav běhu: <hodnota>`, `branch: vize/<slug> · vize: docs/vize/<slug>.md · start: <datum>`, `session: <session_id>`; sekce Plán (živá kopie) s tabulkou `# | název | body vize | definice hotového | závislosti | stav | commit | E2E | pozn.`, Změny plánu (`- <datum> řez NN: <co a proč>`) a Poznámky pro navázání.
+`docs/handoff.md` píše jen orchestrátor, do 4 kB. Hlavička `# Běh vize <slug>`, řádky `stav běhu: <hodnota>`, `cesta: <lehká|plná|údržba>`, `branch: vize/<slug> · vize: docs/vize/<slug>.md · start: <datum>`, `session: <session_id>`; sekce Plán (živá kopie) s tabulkou `# | název | body vize | definice hotového | závislosti | stav | commit | E2E | pozn.`, Změny plánu (`- <datum> řez NN: <co a proč>`) a Poznámky pro navázání.
 
 `stav běhu:` `běží workflow <blok> řez NN (task <id>)`, `běží agent <co> (task <id>)` · `čeká: <krok>` · `zastaveno: (<písmeno>) <důvod>` · `zastaveno: odklad řez NN do <čas> (obnova cronem)` · `hotovo`, `hotovo (merge main)`.
 
@@ -59,11 +59,11 @@ Zapisuje kdokoli; záznam bez citace řádku vize je blokující nález kontroly
 
 ## Follow-ups
 
-Nadpis `## Řez NN <název>` zakládá uzavření jen pro svůj řez, kolečko píše pod `## Kolečko`. Položka: `- [řez NN · <oblast>] [<osud>] <text; u opravy cesta k souboru nebo místo UI>`. Osud: `rozhodnutí` (text začíná `rozhodne majitel:` u Cíle, Ne-cíle, Rozhodnutí, Povolení, právní nebo obsahové věci, jinak `rozhodne orchestrátor:`; říká, co by rozhodlo), `oprava` (cesta k souboru nebo konkrétní místo UI, bez rozhodnutí), `nápad` (návrh funkce nebo změny), `obsah` (text, data, obrázky od majitele). Vyřešené se přeškrtávají `~~…~~ VYŘEŠENO <datum>: <čím>`; zamítá jen vize session s důvodem. Nikdo ho nečte celý: `python3 <plugin_root>/scripts/follow-ups.py <cwd> [--osud X] [--oblast Y] [--rez NN] [--json]`; `[oprava]` opravuje vlna dluhu v kolečku, „rozhodne majitel“ vypíše zpráva, ostatní rozhodnutí řeší orchestrátor ve finále.
+Nadpis `## Řez NN <název>` zakládá uzavření jen pro svůj řez, kolečko píše pod `## Kolečko`. Položka: `- [řez NN · <oblast>] [<osud>] <text; u opravy cesta k souboru nebo místo UI>`. Osud: `rozhodnutí` (text začíná `rozhodne majitel:` u Cíle, Ne-cíle, Rozhodnutí, Povolení, právní nebo obsahové věci, jinak `rozhodne orchestrátor:`; říká, co by rozhodlo), `oprava` (cesta k souboru nebo konkrétní místo UI, bez rozhodnutí), `nápad` (návrh funkce nebo změny), `obsah` (text, data, obrázky od majitele). Vyřešené se přeškrtávají `~~…~~ VYŘEŠENO <datum>: <čím>`; zamítá jen vize session s důvodem. Čte se skriptem: `python3 <plugin_root>/scripts/follow-ups.py <cwd> [--osud X] [--oblast Y] [--rez NN] [--beh] [--json]`; `[oprava]` svého běhu opravuje vlna dluhu v kolečku, ostatní údržbový běh, „rozhodne majitel“ vypíše zpráva, ostatní rozhodnutí řeší orchestrátor ve finále.
 
 ## Pojmy a rozhodnutí
 
-`docs/pojmy.md`: termíny projektu, 1–2 věty, bez cest; píše vize session, PRD architekt z něj bere Pojmy kostry a nové termíny vrací v `nove_pojmy`, sklizeň je připíše. `docs/rozhodnuti.md`: datovaná rozhodnutí R s „proč“ a „místo čeho“; nové rozhodnutí staré označí „překonáno <datum> kým“, nikdy nepřepíše; píše jen vize session. V běhu jsou oba jen ke čtení.
+`docs/pojmy.md`: termíny projektu, 1–2 věty, bez cest; píše vize session, PRD architekt z něj bere Pojmy kostry a nové termíny vrací v `nove_pojmy`, sklizeň je připíše. `docs/rozhodnuti.md`: datovaná rozhodnutí R s „proč“ a „místo čeho“; nové rozhodnutí staré označí „překonáno <datum> kým“, nikdy nepřepíše; píše jen vize session.
 
 ## Čekání na čas
 
@@ -73,11 +73,11 @@ Nadpis `## Řez NN <název>` zakládá uzavření jen pro svůj řez, kolečko p
 
 ## Feedback pipeline
 
-Vadu pipeline samotné hlásí agent v návratu s dokladem (soubor a řádek, výstup příkazu); do `~/dev-pipeline-feedback.md` ji zapisuje orchestrátor (tvar v hlavičce souboru).
+Vadu pipeline samotné hlásí agent v návratu s dokladem (soubor a řádek, výstup příkazu); do `~/dev-pipeline-feedback.md` ji zapisuje orchestrátor.
 
 ## Společná pravidla agentů
 
-- **Návrat je strojový** podle schématu, textová pole krátká; co se nevejde, jde do souboru v `docs/reviews/` (jen `.md` a `.json`; skripty do scratchpadu) a vrací se cesta. Tah končí jen strukturovaným návratem.
+- **Návrat je strojový** podle schématu, textová pole krátká; co se nevejde, jde do souboru v `docs/reviews/` (jen `.md` a `.json`; skripty do své podsložky scratchpadu) a vrací se cesta. Tah končí jen strukturovaným návratem.
 - **Dokumenty čti po sekcích:** vizi, PRD, scénáře a jiný dokument nad ~200 řádků `grep -n '^## '` a pak `sed -n a,bp` jen sekcí, které tvá role potřebuje. Kód symbolem (Serena), kde je language server; soubor do 350 řádků celý jedním Read, větší guard odmítne.
 - **Proces na pozadí:** `run_in_background` a čekání v tomtéž tahu smyčkou s pevným počtem iterací (`for i in $(seq 1 26); do …; sleep 10; done`), jedno čekací volání nejvýš 4,5 minuty; `Monitor` v agentovi bloku nečeká.
 - **Žádné otázky na uživatele**; handoff nečteš; auto-paměť se během běhu nepíše.

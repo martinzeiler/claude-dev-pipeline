@@ -98,6 +98,8 @@ export const oprava = (extra = {}) => ({
   opraveno: 1, opravene_ids: [], zmenena_mista: ['apps/sucho/rez.ts: uloz'], odmitnuto: [], jinak_nez_nalez: [], rozsireny_zasah: false,
   typecheck: true, testy_zelene: true, follow_ups: [], spory: [], ...extra,
 })
+// Testy k opravám vlny dluhu kolečka (1.13.0, spec B3): za každou opravenou položku cesta k testu a řádek červeného běhu.
+export const testyDluhu = ids => (ids || []).map(id => ({ id, test: `apps/sucho/dluh-${S(id).toLowerCase()}.test.ts`, cervena: `FAIL dluh ${id}: bez opravy padá` }))
 
 function impl(l) {
   const soubory = l.role === 'cast' ? souboryCasti(l.cast)
@@ -122,6 +124,9 @@ export function vychozi(label, prompt, opts, stav) {
   const cwd = S(a.cwd) || CWD
   const nn = l.rez || NN
   const report_path = rep(cwd, label)
+  // Věrný fix obecné vlny dluhu kolečka (1.13.0, spec B3; labely fix:kolečko:dluh[ N]:<balíček>[:test]) vrací ke každé opravené položce test.
+  // Várky čitelnosti (fix:kolečko:dluh čitelnost…) test nenesou a jdou výchozí větví níž.
+  if (l.typ === 'fix' && l.kolecko && /^dluh( \d+)?$/.test(l.dalsi[0] || '')) { const ids = pridelene(prompt); return oprava({ opravene_ids: ids, testy: testyDluhu(ids) }) }
   switch (l.typ) {
     case 'prd': return {
       prd_path: `${cwd}/docs/prd/rez-${nn}-sucho.md`, e2e_path: `${cwd}/docs/e2e/rez-${nn}.md`, cil: 'suchý řez', kriteria: 8, souhrn: 'stub',
@@ -165,6 +170,9 @@ export function vychozi(label, prompt, opts, stav) {
     case 'diagnose': return { pricina: 'stub', doporuceni: 'stub', smycka_postavena: true }
     case 'uzavření': return { ok: true, thermo_nesesouhlaseno: 0, chybejici_doklady: [], commit_overeny: '', chybejici_commity: [], kontext: 'implement 180 k, 0 compactů, čtení 30 kB' }
     case 'závěr': return { ok: true, review_passed: true, chybejici_commity: [] }
+    // Odložení zastavené várky kolečka (1.13.0, labely odložení:kolečko:<várka> a odložení:kolečko:zbytky): věrný agent pustí
+    // scripts/zbytek-rezu.sh, opravy várky uloží do patche a strom mimo docs/ vrátí na poslední commit.
+    case 'odložení': return { ok: true, patch: `${cwd}/docs/e2e/rez-00-zbytek.patch`, soubory: ['apps/sucho/rez.ts'], ponechano: [], duvod: '' }
     // Načítací agent args (1.6.0): vrátí args bloku jako ze souboru; číslo řezu podle labelu, kolečko „kolecko“.
     case 'args': return l.kolecko ? { ...argsKolecko(), rez: 'kolecko' } : { ...argsStavby(), rez: nn }
     // Sonda dostupnosti agentů (1.12.0, spec F1): blok ji volá po třech voláních téhož labelu bez výsledku, bez schématu. Výchozí stub
@@ -243,3 +251,18 @@ export function rozhrani(k, volani, { vyjimky = /^(uzavření|závěr):/ } = {})
     k.chyby.push(`${pravidlo}: ${u.slice(0, 6).join(', ')}${u.length > 6 ? ` a ${u.length - 6} dalších` : ''}`)
   }
 }
+
+// ---------- soubor zastaveného běhu stavby (1.13.0, spec E14) ----------
+// JSON, který blok zadal uzavření v režimu zastaveno (poslední takové volání): scénář obnovy z něj vrací pole „beze změny“, jako
+// agent obnova-stav, který soubor docs/.vysledek-stavba-NN-zastaveno.json přečetl.
+export function souborZastaveni(volani, rez = NN) {
+  const v = [...volani].reverse().find(x => x.label === `uzavření:řez ${rez}:zastaveno`)
+  const m = v && /bez zkracování: (\{.*\})\. Když soubor už existuje/s.exec(v.prompt)
+  return m ? JSON.parse(m[1]) : null
+}
+// Návrat obnova-stav nad souborem zastavení: nasazení nedoložené (zastavilo se před ním), pole souboru beze změny.
+export const obnovaStavZeSouboru = (soubor, extra = {}) => ({
+  commit_rezu: '', head_shodny: false, nasazeni_dolozeno: false, provedene_kroky: [],
+  ...Object.fromEntries(['bez_review', 'review', 'thermo', 'casti', 'prostredi', 'e2e_selhani', 'e2e_kolo1', 'oprava_po_e2e', 'bezpecnostni_dosah'].filter(k => soubor && soubor[k] != null).map(k => [k, soubor[k]])),
+  ...extra,
+})
