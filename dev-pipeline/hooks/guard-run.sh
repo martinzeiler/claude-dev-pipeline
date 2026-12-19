@@ -91,6 +91,8 @@ orch_read_ok() {
     # plné seznamy stavby (docs/.vysledek-stavba-NN.json) čte jen při potřebě, compacty počítá z docs/.kontext.jsonl
     "$proj"/docs/.run-args.json|"$proj"/docs/.stavba-*.json|"$proj"/docs/.prd-*.json|"$proj"/docs/.kolecko.json) return 0 ;;
     "$proj"/docs/.vysledek-*.json|"$proj"/docs/.kontext.jsonl) return 0 ;;
+    # složka řízení na dálku (stav, otázky, odpovědi, hlášení, slot): orchestrátor ji vede přes scripts/dalkove.py a čte ji
+    "$proj"/docs/.dalkove|"$proj"/docs/.dalkove/*) return 0 ;;
   esac
   return 1
 }
@@ -103,7 +105,7 @@ orch_write_ok() {
   return 1
 }
 
-ORCH_READ="Orchestrátor nečte projekt. Sám čteš jen vizi (v údržbovém běhu docs/udrzba.md), produkt.md, handoff, vize-spory, follow-ups, pojmy, rozhodnuti, závěrečnou zprávu, args a výsledky bloků (docs/.run-args.json, docs/.stavba-*.json, docs/.prd-*.json, docs/.kolecko.json, docs/.vysledek-*.json), docs/.kontext.jsonl, ~/dev-pipeline-feedback.md a soubory pluginu; na cokoli z kódu, PRD, reportů, diffů nebo logů pošli agenta dev-pipeline:pruzkum s přesnou otázkou, formátem důkazů a stropem délky návratu."
+ORCH_READ="Orchestrátor nečte projekt. Sám čteš jen vizi (v údržbovém běhu docs/udrzba.md), produkt.md, handoff, vize-spory, follow-ups, pojmy, rozhodnuti, závěrečnou zprávu, args a výsledky bloků (docs/.run-args.json, docs/.stavba-*.json, docs/.prd-*.json, docs/.kolecko.json, docs/.vysledek-*.json), docs/.kontext.jsonl, složku řízení na dálku docs/.dalkove/, ~/dev-pipeline-feedback.md a soubory pluginu; na cokoli z kódu, PRD, reportů, diffů nebo logů pošli agenta dev-pipeline:pruzkum s přesnou otázkou, formátem důkazů a stropem délky návratu."
 ORCH_RUN="Orchestrátor nespouští projekt (balíčkovač, testy, typecheck, curl, deploy). Tu práci dělají fázoví agenti v bloku stavby; stav si nech ověřit agentem a převzít jen výsledek."
 ORCH_EDIT="Orchestrátor needituje kód ani konfiguraci projektu; píše jen do docs/ (handoff, vize-spory, follow-ups). Opravy dělá fix agent v bloku stavby."
 

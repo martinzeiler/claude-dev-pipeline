@@ -1,5 +1,5 @@
 {
-  "description": "dev-pipeline: guardy běhu (blast radius, guard běhu s pamětí a obrázky, hlídač kontextu subagentů, fronta těžkých příkazů), zamítnutí dialogů ke schválení v běhu (PermissionRequest), Stop hook proti stání, záznam chyby API pro hlídač limitu účtu (StopFailure), PreCompact varování, injekce plánu po compactu, převzetí běhu po změně session a uložení identity session při /orchestrate.",
+  "description": "dev-pipeline: guardy běhu (blast radius, guard běhu s pamětí a obrázky, hlídač kontextu subagentů, fronta těžkých příkazů), zamítnutí dialogů ke schválení v běhu (PermissionRequest), Stop hook proti stání, záznam chyby API pro hlídač limitu účtu (StopFailure), PreCompact varování, injekce plánu po compactu, převzetí běhu po změně session a uložení identity session při /orchestrate; řízení na dálku přes soubory v docs/.dalkove/ (přihlášení session lomítkovým příkazem vize, orchestrate nebo povyseni, doručení odpovědi po řádku „dalkove: odpoved <číslo>“, stav tahu při konci tahu a při limitu účtu, souhrn pro navázání po startu a compactu).",
   "hooks": {
     "PreToolUse": [
       {

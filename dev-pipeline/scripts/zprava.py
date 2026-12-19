@@ -18,6 +18,15 @@ položky „rozhodne orchestrátor:“ jen počtem; na lehké cestě navíc polo
 je vezme údržbový běh, a když marker běhu start_commit nenese, větu, že je oddělit nešlo) a seznam všech záznamů vize-spory.
 Přechod z lehké cesty na plnou je záznam ve Změnách plánu handoffu, takže ho nese sekce Měl bys vědět.
 
+Zveřejnění a slot (bez obojího se zpráva nemění): má-li vize řádky `**Zveřejnění<značka>:** za flag …`, stojí hned za Cíli
+sekce Zveřejnění s řádkem na každou funkci za flagem (značka z řádku, u značky Cíle nebo oblasti F i její název, jméno flagu
+a datum „zmizet do“; co řádek nenese, je „nezjištěno“) a s větou, že zveřejnění je přepnutí flagu v adminu, ne nasazení.
+Řádky čte funkce zverejneni ze scripts/vize-check.py. Nese-li vize štítek `**Zveřejnění` a řádky nejde přečíst (vize-check.py
+nejde načíst, štítek mimo tvar), stojí v sekci „nezjištěno (<důvod>)“ a na stderr jde varování: funkce za flagem se ze
+zprávy neztratí beze slova. Existuje-li docs/.dalkove/slot.json (zkušební slot, který běh drží;
+píše ho scripts/dalkove.py) a jeho větev je větev běhu, nese hlavička pod řádkem „vize: …“ řádek „nasazeno na slot <slot>
+(<adresy>); na produkci jde zvláštním krokem povýšení, větev se v běhu do main neslučuje“.
+
 Údržbový běh (řádek „cesta: údržba“ v handoffu): nadpis „údržbový běh <slug>“, Cíle z dokumentu údržby (marker.vize, jinak
 docs/udrzba.md) v sekci Cíle údržby, místo tabulky řezů sekce Údržba s čísly vlny dluhu z docs/.vysledek-kolecko.json
 (opraveno, odmítnuto, z toho bez testu, už vyřešeno; čitelnost) a se seznamem `jen_testem` (kritéria E2E mimo stálé Povolení,
@@ -37,6 +46,7 @@ z minulé verze zprávy, pokud je měla; --prepsat-cisla je přepíše i tak. Ni
   --session        adresář session orchestrátora pro co-dela.sh, když docs/.orchestrator-run už neexistuje
 Návratové kódy: 0 zapsáno · 2 chybí vstup (cwd/docs, handoff).
 """
+import importlib.util
 import json
 import os
 import re
@@ -272,6 +282,62 @@ def sekce_udrzby(cwd):
     return out
 
 
+def vize_check():
+    """scripts/vize-check.py jako modul: řádky Zveřejnění čte jen funkce zverejneni tam (stejně je ověřuje před commitem vize)."""
+    cesta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vize-check.py")
+    spec = importlib.util.spec_from_file_location("vize_check_pro_zpravu", cesta)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def sekce_zverejneni(vize_txt, nazvy):
+    """Řádky sekce Zveřejnění (bez nadpisu) z řádků vize „za flag“: značka (s názvem, když je to značka z Cílů), jméno
+    flagu a datum „zmizet do“. [] jen když vize štítek `**Zveřejnění` nenese nebo nese jen řádky „rovnou“. Co nejde
+    přečíst (vize-check.py nejde načíst, štítek mimo tvar), je řádek „nezjištěno (<důvod>)“ a varování na stderr."""
+    if "**zveřejnění" not in vize_txt.lower():
+        return []
+    try:
+        radky = vize_check().zverejneni(vize_txt.splitlines())
+    except Exception as e:
+        duvod = " ".join(f"{type(e).__name__}: {e}".split())[:200]
+        print(f"zprava: varování: řádky Zveřejnění vize nejde přečíst ({duvod}); sekce Zveřejnění nese nezjištěno", file=sys.stderr)
+        return [f"- nezjištěno (řádky Zveřejnění vize nejde přečíst: {duvod})"]
+    out, za_flagem = [], False
+    for z in radky:
+        if z["hodnota"] is None:
+            print(f"zprava: varování: řádek Zveřejnění vize (ř. {z['radek']}) nejde přečíst", file=sys.stderr)
+            out.append(f"- nezjištěno (ř. {z['radek']} vize: {(z['vady'] or ['řádek Zveřejnění nejde přečíst'])[0]})")
+        elif z["hodnota"] == "za flag":
+            hlava = ""
+            if z["znacka"]:
+                hlava = f"**{z['znacka']}**" + (f" ({nazvy[z['znacka']]})" if nazvy.get(z["znacka"]) else "") + ": "
+            flag = f"`{z['flag']}`" if z["flag"] else "nezjištěno"
+            out.append(f"- {hlava}flag {flag}, zmizet do {z['datum'] or 'nezjištěno'}")
+            za_flagem = True
+    if za_flagem:
+        out += ["", "Zveřejnění je přepnutí flagu v adminu, ne nasazení."]
+    return out
+
+
+def radek_slotu(cwd, vetev):
+    """Řádek hlavičky o zkušebním slotu z docs/.dalkove/slot.json ({slot, vetev, adresy}); None, když soubor chybí, nenese
+    jméno slotu, nebo slot drží jiná větev než větev běhu (držení slotu je vázané na větev)."""
+    try:
+        with open(os.path.join(cwd, "docs", ".dalkove", "slot.json"), encoding="utf-8") as f:
+            sl = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(sl, dict) or not isinstance(sl.get("slot"), str) or not sl["slot"].strip():
+        return None
+    if vetev and isinstance(sl.get("vetev"), str) and sl["vetev"].strip() and sl["vetev"].strip() != vetev.strip():
+        return None
+    adresy = sl.get("adresy") if isinstance(sl.get("adresy"), dict) else {}
+    vycet = ", ".join(f"{k}: {v}" for k, v in adresy.items() if isinstance(v, str) and v.strip())
+    return (f"nasazeno na slot {sl['slot'].strip()} ({vycet or 'adresy nezjištěno'}); na produkci jde zvláštním krokem povýšení, "
+            "větev se v běhu do main neslučuje")
+
+
 def polozky_behu_z_minule(sekce):
     """Odstavec „Položky vzniklé v běhu (N): …“ s odrážkami (nebo „…: žádné.“) ze sekce Follow-ups minulé verze zprávy."""
     out = []
@@ -417,6 +483,9 @@ def main(argv):
         out.append(f"vize: `{vize_rel or 'nezjištěno'}` · plugin dev-pipeline {verze} · běh {od} až {do} ({delka})"
                    + (f" · větev `{marker.get('branch') or h['branch']}`" if (marker.get("branch") or h["branch"]) else "")
                    + f" · cesta {cesta}")
+    slot = radek_slotu(cwd, marker.get("branch") or h["branch"])
+    if slot:
+        out += ["", slot]
     out.append("")
     out.append("<!-- kostru skládá scripts/zprava.py z dokumentů běhu; sekce mezi značkami orchestrátor píše orchestrátor, zbytek skript při dalším spuštění přepíše -->")
     out.append("")
@@ -440,6 +509,9 @@ def main(argv):
     elif not bez_c:
         out.append("- (Cíle se z vize nepodařilo přečíst: nezjištěno)")
     out.append("")
+    zver = [] if udrzba else sekce_zverejneni(vize_txt, dict(cl))
+    if zver:
+        out += ["## Zveřejnění", ""] + zver + [""]
     out.append("## Stav Cílů")
     out.append("")
     orch("Stav Cílů")

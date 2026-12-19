@@ -266,3 +266,25 @@ export const obnovaStavZeSouboru = (soubor, extra = {}) => ({
   ...Object.fromEntries(['bez_review', 'review', 'thermo', 'casti', 'prostredi', 'e2e_selhani', 'e2e_kolo1', 'oprava_po_e2e', 'bezpecnostni_dosah'].filter(k => soubor && soubor[k] != null).map(k => [k, soubor[k]])),
   ...extra,
 })
+
+// ---------- projekt se zkušebním slotem ----------
+// Stálé pole běhu slot (docs/.run-args.json): tabulka slotů, příkaz stavu slotu a vzor dokladů; args s ním dělají z projektu projekt se
+// slotem. Věrný agent nasazení v něm vrací jméno slotu, který vzal příkazem dalkove.py slot vezmi (kód 0); výchozí stub deploye pole
+// slot nenese, scénář se slotem ho vrací přes deploySeSlotem.
+export const SLOT = { tabulka: 'provoz/sloty.json', stav: 'node provoz/slot.mjs stav', doklad: '.cache/nasazeni/slot-<slot>-*.json' }
+export const SLOT_JMENO = 'zk1'
+export const deploySeSlotem = (label, extra = {}) => stub(label, { slot: SLOT_JMENO, ...extra })
+// Návrat nasazení bez volného slotu (dalkove.py slot vezmi skončil kódem 4): nic necommitnuto ani nenasazeno, žádný zápis nasazení;
+// důvod je poslední řádek výstupu skriptu.
+export const BEZ_SLOTU = 'slot: zadny volny · zk1: obsazeny · nese větev vize/jina'
+export const deployBezSlotu = (label, extra = {}) => ({ stav: 'bez-slotu', commit: '', duvod: BEZ_SLOTU, kroky_po_nasazeni: [], infra: false, security_commity: [], ...extra })
+// Snímek pro hlášení, jak ho vrací verifikátor E2E: cesta od kořene projektu, jméno <stránka>-<pred|po>-<desktop|mobil>.png.
+export const snimek = (stranka, strana, zarizeni = 'desktop', slozka = `rez-${NN}`) => ({ cesta: `docs/.dalkove/snimky/${slozka}/${stranka}-${strana}-${zarizeni}.png`, popis: `stránka ${stranka}`, strana, zarizeni })
+// JSON souboru výsledku, který blok zadal uzavření řezu („uzavření:řez NN“, i „:selhání“) nebo závěru kolečka („závěr:kolečko“).
+export function souborVysledku(volani, label) {
+  const v = [...volani].reverse().find(x => x.label === label)
+  const m = v && /přesně tento JSON, beze změny a bez zkracování: (\{.*\}); cestu vrať ve vysledek_soubor/s.exec(v.prompt)
+  return m ? JSON.parse(m[1]) : null
+}
+// Zadání bez slotu: žádné volání bloku nesmí zmínit slot, skript dálkového řízení ani snímky pro hlášení.
+export const VETY_SLOTU = /zkušební slot|zkušebním slot|dalkove\.py|bez-slotu|\.dalkove|Snímky pro hlášení|pořiď snímky/

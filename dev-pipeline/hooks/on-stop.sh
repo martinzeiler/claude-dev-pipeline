@@ -13,6 +13,15 @@
 # Během setupu běhu (scripts/orchestrate-setup.sh na pozadí) pouští vždy, bez ohledu na stav a razítko cronu: setup zapíše
 # marker a handoff dřív, než commit s bránou doběhne, a orchestrátor na jeho výsledek čeká. Signál je příznak
 # <adresář gitu>/dev-pipeline-setup-bezi, který setup drží po dobu běhu; příznak starší 30 minut (setup někdo zabil) neplatí.
+#
+# Řízení na dálku (scripts/dalkove.py konec-tahu, složka docs/.dalkove/): při konci tahu se zapisuje stav.json pro čtenáře
+# mimo session. Jen když složka má relace.json (jinak se Python nepouští) a nikdy pro subagenta.
+#   orchestrátor  rozhodování výše se nemění; kde hook konec tahu pouští, předá skriptu text stavu běhu (při běžícím
+#                 setupu „běží setup“), kde blokuje, nevolá nic
+#   jiná session  (marker chybí nebo nese jinou session; typicky vize a povýšení) předá počet běžících úloh na pozadí
+#                 z pole background_tasks vstupu (-1, když pole chybí) a při stop_hook_active --podruhe; řádek „blok: …“
+#                 ze skriptu vrátí jako blokaci (tah končí bez otázky v souboru a bez úloh na pozadí, jednou za tah)
+# Chyba Pythonu konec tahu pustí jako dřív.
 set -uo pipefail
 
 input=$(cat)
@@ -21,25 +30,48 @@ sid=$(j '.session_id'); cwd=$(j '.cwd'); active=$(j '.stop_hook_active'); agent_
 [ -n "$agent_id" ] && exit 0
 proj="${CLAUDE_PROJECT_DIR:-$cwd}"
 marker="$proj/docs/.orchestrator-run"
-[ -f "$marker" ] || exit 0
+case "${BASH_SOURCE[0]}" in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
+relace="$proj/docs/.dalkove/relace.json"
+dalkove() { python3 -I "$here/../scripts/dalkove.py" konec-tahu "$proj" --session="$sid" "$@" 2>/dev/null; }
+# Session, která orchestrátor není: bez relace.json konec jako dřív; jinak stav tahu podle úloh na pozadí. Úloha běží,
+# když její status není koncový (položka bez statusu se počítá).
+jina_session() {
+  local n out
+  [ -f "$relace" ] && [ -n "$sid" ] || exit 0
+  n=$(printf '%s' "$input" | jq -r 'if (.background_tasks | type) == "array"
+    then [.background_tasks[] | (if type == "object" then (.status // "" | tostring | ascii_downcase) else "" end)
+          | select(. as $s | ["completed", "failed", "killed", "stopped", "cancelled", "canceled", "done"] | index($s) | not)] | length
+    else -1 end' 2>/dev/null)
+  case "$n" in ''|*[!0-9-]*) n=-1 ;; esac
+  if [ "$active" = "true" ]; then out=$(dalkove --pozadi="$n" --podruhe) || out=""; else out=$(dalkove --pozadi="$n") || out=""; fi
+  case "$out" in "blok: "?*) jq -n --arg r "dev-pipeline: ${out#blok: }" '{decision:"block",reason:$r}' ;; esac
+  exit 0
+}
+[ -f "$marker" ] || jina_session
 msid=$(jq -r '.session_id // empty' "$marker" 2>/dev/null)
-[ -n "$msid" ] && [ "$msid" = "$sid" ] || exit 0
-[ "$active" = "true" ] && exit 0
+[ -n "$msid" ] && [ "$msid" = "$sid" ] || jina_session
+
+handoff="$proj/docs/handoff.md"
+state=""; low=""
+stav_behu() {
+  if [ -f "$handoff" ]; then
+    state=$(grep -m1 -iE '^[*_[:space:]]*stav běhu[*_[:space:]]*:' "$handoff" \
+      | sed -E 's/^[^:]*:[[:space:]]*//; s/[*_]+//g; s/[[:space:]]+$//')
+  fi
+  low=$(printf '%s' "$state" | tr '[:upper:]' '[:lower:]')
+}
+# Konec tahu orchestrátora pustit: stav běhu jde do stav.json (jen se složkou dálkového řízení).
+pust() { [ -f "$relace" ] && dalkove --stav-behu="$1" > /dev/null; exit 0; }
+if [ "$active" = "true" ]; then [ -f "$relace" ] && stav_behu; pust "$state"; fi
 
 gd=$(git -C "$proj" rev-parse --absolute-git-dir 2>/dev/null) || gd=""
 if [ -n "$gd" ] && [ -f "$gd/dev-pipeline-setup-bezi" ] && [ -n "$(find "$gd/dev-pipeline-setup-bezi" -mmin -30 2>/dev/null)" ]; then
-  exit 0
+  pust "běží setup"
 fi
 
 block() { jq -n --arg r "dev-pipeline: $1" '{decision:"block",reason:$r}'; exit 0; }
 
-handoff="$proj/docs/handoff.md"
-state=""
-if [ -f "$handoff" ]; then
-  state=$(grep -m1 -iE '^[*_[:space:]]*stav běhu[*_[:space:]]*:' "$handoff" \
-    | sed -E 's/^[^:]*:[[:space:]]*//; s/[*_]+//g; s/[[:space:]]+$//')
-fi
-low=$(printf '%s' "$state" | tr '[:upper:]' '[:lower:]')
+stav_behu
 
 # Stáří razítka cronu v sekundách; prázdné, když razítko chybí nebo nenese čas (jen číslice, nejvýš 12, ne z budoucnosti).
 CRON_MAX=518400   # 6 dní: den rezervy před sedmidenním vypršením cronu
@@ -61,8 +93,8 @@ CRON_BLOK="Cron kontroly stavu chybí nebo do dne vyprší (razítko docs/.cron-
 
 case "$low" in
   "") block "Běh vize je aktivní, ale v docs/handoff.md chybí řádek „stav běhu:“. Doplň ho jednou z hodnot „běží workflow <název>“, „zastaveno: <důvod ze seznamu>“, „hotovo“, nebo popisem dalšího kroku, a ten krok hned udělej." ;;
-  běží*|bezi*) cron_zije || block "$CRON_BLOK"; exit 0 ;;
-  zastaveno*|hotovo*) exit 0 ;;
+  běží*|bezi*) cron_zije || block "$CRON_BLOK"; pust "$state" ;;
+  zastaveno*|hotovo*) pust "$state" ;;
   *)
     # údržbový běh (řádek „cesta: údržba“ v hlavičce handoffu) nemá smyčku řezů: další krok je kolečko, sklizeň nebo zpráva
     if awk '/^## /{ exit } /^cesta:[[:space:]]*údržba/{ n = 1 } END { exit !n }' "$handoff" 2>/dev/null; then

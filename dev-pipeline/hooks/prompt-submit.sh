@@ -8,6 +8,12 @@
 # 2. U každého promptu: když marker běhu nese jiné session_id a claude_pid procesu, který tento hook spustil, změnilo
 #    se ID konverzace v běžícím procesu (/login, /clear). SessionStart při tom neběží, proto běh převezme tento hook
 #    (hooks/proces-claude.sh, scripts/prevzeti-session.sh) a řekne to větou v kontextu.
+# 3. Řízení na dálku (scripts/dalkove.py prompt, složka docs/.dalkove/): lomítkový příkaz vize, orchestrate nebo povyseni
+#    session ke složce registruje a zapíše první stav „pracuje“; řádek „dalkove: odpoved <NNNN>“ doručí odpověď na otázku
+#    do kontextu; jiný prompt session, která složku vlastní, přepíše stav na „pracuje“. Výstup skriptu se připojí k textu,
+#    který hook vkládá do kontextu. Python se volá jednou, až po převzetí běhu (marker už nese novou session) a jen
+#    s důvodem: složka má relace.json, nebo je prompt registrující příkaz nebo řádek odpovědi. Session bez dálkového
+#    řízení Python nepouští; jeho chyba hook nezmění.
 set -uo pipefail
 
 input=$(cat)
@@ -32,11 +38,22 @@ if [ -n "$sid" ] && [ -f "$marker" ]; then
   fi
 fi
 
+dalk=""
+re_registrace='^/(dev-pipeline:)?(vize|orchestrate|povyseni)([[:space:]]|$)'
+re_odpoved='^dalkove: odpoved [0-9]{4}[[:space:]]*$'
+if [ -n "$sid" ] && [ -d "$proj" ] && { [ -f "$proj/docs/.dalkove/relace.json" ] || [[ "$prompt" =~ $re_registrace ]] || [[ "$prompt" =~ $re_odpoved ]]; } \
+   && [ -z "$(j '.agent_id')" ]; then
+  dalk=$(printf '%s' "$prompt" | python3 -I "$here/../scripts/dalkove.py" prompt "$proj" --session="$sid" 2>/dev/null) || dalk=""
+fi
+NL=$'\n'
+# kontext hooku s textem dálkového řízení za ním (oddělený prázdným řádkem)
+s_dalkovym() { printf '%s' "$1${dalk:+${1:+$NL$NL}$dalk}"; }
+
 case "$prompt" in
   /orchestrate|"/orchestrate "*|/dev-pipeline:orchestrate|"/dev-pipeline:orchestrate "*) ;;
-  *) [ -n "$kontext" ] && emit "$kontext"; exit 0 ;;
+  *) kontext=$(s_dalkovym "$kontext"); [ -n "$kontext" ] && emit "$kontext"; exit 0 ;;
 esac
-if ! { [ -n "$sid" ] && [ -d "$proj" ]; }; then [ -n "$kontext" ] && emit "$kontext"; exit 0; fi
+if ! { [ -n "$sid" ] && [ -d "$proj" ]; }; then kontext=$(s_dalkovym "$kontext"); [ -n "$kontext" ] && emit "$kontext"; exit 0; fi
 mkdir -p "$proj/docs"
 # Příkazová řádka procesu claude (claude_args): setup z ní čte --autocompact. Sám ji zjistit neumí: Bash nástroj běží
 # v sandboxu a `ps` tam argumenty procesu nevrátí. Hook sandbox nemá. Prázdný řetězec a claude_pid null, když se nic
@@ -45,5 +62,5 @@ mkdir -p "$proj/docs"
 claude_proces
 jq -n --arg s "$sid" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg c "$CLAUDE_ARGS_HOOKU" --arg p "$CLAUDE_PID_HOOKU" --arg d "${CLAUDE_CONFIG_DIR:-}" \
   '{session_id:$s, at:$t, claude_args:$c, claude_pid:($p | tonumber? // null), config_dir:$d}' > "$proj/docs/.orchestrator-session"
-emit "${kontext:+$kontext }dev-pipeline: session_id této session je $sid, uloženo do docs/.orchestrator-session pro setup orchestrace."
+emit "$(s_dalkovym "${kontext:+$kontext }dev-pipeline: session_id této session je $sid, uloženo do docs/.orchestrator-session pro setup orchestrace.")"
 exit 0

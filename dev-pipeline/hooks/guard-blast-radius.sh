@@ -27,7 +27,11 @@ block() {
 # tedy poctivý zápis do deníku o tom, co se v řezu nasadilo (v ostrém běhu 2×).
 # Heredoc do INTERPRETU (`bash <<EOF`, `ssh host <<EOF`) se nechává, protože tam
 # tělo příkaz opravdu je — jinak by šlo guard obejít jedním přesměrováním.
-RE_DATOVY='(^|[|;&[:space:]])(cat|tee)([[:space:]]|$)|>>?[[:space:]]*[^[:space:]|&]'
+# Výjimka: skript řízení na dálku (scripts/dalkove.py) bere ze stdin text otázky nebo hlášení a nic z něj nespouští;
+# hlášení o zastavení běžně jmenuje příkaz, kvůli kterému běh stojí. Platí jen pro heredoc za příkazem
+# `python3 <cesta>/scripts/dalkove.py …` (cesta smí být v uvozovkách), ne pro jméno skriptu jinde na řádku.
+RE_DALKOVE="(^|[|;&[:space:]])python3[[:space:]]+[\"']?[^[:space:]\"']*/scripts/dalkove\\.py[\"']?[[:space:]].*<<"
+RE_DATOVY='(^|[|;&[:space:]])(cat|tee)([[:space:]]|$)|>>?[[:space:]]*[^[:space:]|&]'"|$RE_DALKOVE"
 RE_ZNACKA=".*<<-?[[:space:]]*[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?"
 strip_data_heredocs() {
   local line delim="" out="" probe trimmed

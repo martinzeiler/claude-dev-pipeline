@@ -408,5 +408,22 @@ printf '%s\npid=99999\nceka_do=1700000000\n' "$(date +%s)" > "$r/docs/.hlidac"; 
 novy_repo razitko-zive; sleep 60 & zivy=$!; printf '%s\npid=%s\n' "$(date +%s)" "$zivy" > "$r/docs/.hlidac"; setup; kill "$zivy" 2>/dev/null; wait "$zivy" 2>/dev/null
 [ $rc -eq 0 ] && grep -qx "pid=$zivy" "$r/docs/.hlidac" && ok || ko "razitko-zive: rc=$rc $(cat "$r/docs/.hlidac" 2>&1)"
 
+# --- řízení na dálku: složka docs/.dalkove/ (stav, otázky, hlášení session, zadání od bota) vzniká už při registraci
+# session, před setupem. Čistý strom neruší, setup ji dá do .gitignore a do žádného commitu ji nevezme.
+novy_repo dalkove; mkdir -p "$r/docs/.dalkove/otazky"; echo '{"stav":"pracuje"}' > "$r/docs/.dalkove/stav.json"
+echo 'zadání z vlákna' > "$r/docs/.dalkove/zadani.md"; echo '{}' > "$r/docs/.dalkove/otazky/0001.json"; setup
+[ $rc -eq 0 ] && grep -qxF 'docs/.dalkove/' "$r/.gitignore" && ok || ko "dalkove-cisty-strom-a-gitignore: rc=$rc $o"
+[ -z "$(git -C "$r" status --porcelain)" ] && [ "$(cat "$r/docs/.dalkove/zadani.md")" = 'zadání z vlákna' ] && ! git -C "$r" ls-files | grep -q 'dalkove' && ok || ko "dalkove-mimo-commit: $(git -C "$r" status --porcelain) | $(git -C "$r" ls-files | grep dalkove)"
+# navázání se složkou, do které se mezitím psalo: projde a commit navázání ji nenese
+nova_session sess-2; echo '{}' > "$r/docs/.dalkove/otazky/0002.json"; echo '{"stav":"ceka-na-agenty"}' > "$r/docs/.dalkove/stav.json"; rozpracuj_docs; setup
+[ $rc -eq 0 ] && [ "$(zprava)" = 'běh: navázání vize v (dokumenty běhu)' ] && ! git -C "$r" ls-files | grep -q 'dalkove' && [ -z "$(git -C "$r" status --porcelain)" ] && [ -f "$r/docs/.dalkove/otazky/0002.json" ] && ok || ko "dalkove-navazani: rc=$rc $(zprava) $(git -C "$r" status --porcelain) $o"
+# výjimka je jen docs/.dalkove/: jiná nesledovaná složka v docs/ start dál zastaví
+novy_repo dalkove-jina-slozka; mkdir -p "$r/docs/.dalkove-jine"; echo x > "$r/docs/.dalkove-jine/a.json"; setup
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'pracovní strom není čistý' && printf '%s' "$o" | grep -qF ' docs/.dalkove-jine/a.json' && ok || ko "dalkove-jina-slozka: rc=$rc $o"
+# registrace session skriptem před setupem (dělá ji hook promptu): složka je mimo strom přes info/exclude gitu, setup projde
+novy_repo dalkove-registrace; python3 -I "$plugin/scripts/dalkove.py" registruj "$r" --session sess-setup --druh beh > /dev/null
+[ -z "$(git -C "$r" status --porcelain -- docs/.dalkove)" ] && grep -qxF 'docs/.dalkove/' "$r/.git/info/exclude" && ok || ko "dalkove-registrace-exclude: $(git -C "$r" status --porcelain)"
+setup; [ $rc -eq 0 ] && [ "$(jq -r '.druh + " " + .stav' "$r/docs/.dalkove/stav.json")" = 'beh pracuje' ] && [ -z "$(git -C "$r" status --porcelain)" ] && grep -qxF 'docs/.dalkove/' "$r/.gitignore" && ok || ko "dalkove-registrace-setup: rc=$rc $(git -C "$r" status --porcelain) $o"
+
 echo "orchestrate-setup: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

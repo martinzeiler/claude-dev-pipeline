@@ -3,7 +3,8 @@
 # (Dveře · Dosah), vize-spory (dotazník otázek, pořadí Proti vizi první), follow-ups (osud) a čísel z co-dela.sh --zprava;
 # opakované spuštění zachová sekce orchestrátora a odpovědi pod „Odpověď:“. Cesta běhu z handoffu v hlavičce, přechod na
 # plnou v Měl bys vědět a na lehké cestě položky follow-ups vzniklé v běhu (1.13.0); zpráva údržbového běhu (Cíle z dokumentu
-# údržby, sekce Údržba z docs/.vysledek-kolecko.json místo tabulky řezů, počet položek bez osudu). Spusť: dev-pipeline/tests/skripty/zprava.sh
+# údržby, sekce Údržba z docs/.vysledek-kolecko.json místo tabulky řezů, počet položek bez osudu). Sekce Zveřejnění z řádků
+# vize „za flag“ a řádek hlavičky o zkušebním slotu z docs/.dalkove/slot.json. Spusť: dev-pipeline/tests/skripty/zprava.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/zprava-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -123,6 +124,8 @@ grep -q '^4 záznamů v docs/vize-spory.md (2 otázek v Rozhodni, 2 rozhodnutýc
 grep -q '^2 otevřených (rozhodnutí 1, oprava 1), 0 uzavřených' "$z" && grep -q '^- řez 01 · web: Majitel rozhodne' "$z" && ok || ko "follow-ups: $(grep -n 'otevřených\|Majitel' "$z")"
 grep -q '<!-- orchestrátor: Stav Cílů -->' "$z" && grep -q '<!-- orchestrátor: Rozhodni -->' "$z" && grep -q '^\[rozhodnutí\] pro majitele:' "$z" && ok || ko "sekce-orchestratora"
 grep -q 'příští' "$z" && ko "dovetek-priste" || ok
+# vize bez řádků Zveřejnění a projekt bez docs/.dalkove/slot.json: zpráva bez sekce Zveřejnění a bez řádku o slotu
+! grep -q -e '^## Zveřejnění' -e 'nasazeno na slot' -e 'přepnutí flagu' "$z" && [ "$(sed -n 5p "$z" | cut -c1-12)" = '<!-- kostru ' ] && ok || ko "bez-flagu-a-slotu: $(sed -n 1,6p "$z")"
 
 # 3. opakované spuštění zachová sekce orchestrátora a odpovědi
 python3 - "$z" <<'PY'
@@ -315,6 +318,75 @@ printf '%s\n' '# Follow-ups' '' '- [řez 03 · api] [oprava] Otevřená oprava.'
 rm -f "$up/docs/.orchestrator-run" "$zu"; sed -i.bak -e 's/^# Běh vize udrzba-2026-12-18$/# Údržbový běh udrzba-2026-12-19/' -e 's/^branch: .*$/branch: udrzba\/2026-12-19/' "$up/docs/handoff.md"
 o=$(zpu); rc=$?
 [ $rc -eq 0 ] && [ "$(sed -n 1p "$zu")" = '# Závěrečná zpráva: údržbový běh udrzba-2026-12-19' ] && sed -n 3p "$zu" | grep -q '^vize: `docs/udrzba.md` · ' && grep -q '^- \*\*C2\*\* (Chování se nemění)$' "$zu" && grep -qx 'Otevřených položek bez osudu: 0 (vlna dluhu bere jen položky s osudem oprava; roztřídění položek bez osudu je mimo běh).' "$zu" && ok || ko "udrzba-bez-markeru: rc=$rc $o $(sed -n 1,3p "$zu")"
+
+# 5e. Zveřejnění a slot. Vize s řádky `**Zveřejnění<značka>:** za flag …` dá hned za Cíli sekci Zveřejnění: řádek na každou
+# funkci za flagem (značka, u značky z Cílů i název, jméno flagu, datum „zmizet do“) a větu o přepnutí flagu; řádky „rovnou“
+# se nevypisují. docs/.dalkove/slot.json (slot, který běh drží) dá v hlavičce řádek o nasazení na slot
+sp="$tmp/slotovy"; mkdir -p "$sp/docs/vize"
+zps() { (cd "$sp" && CLAUDE_CONFIG_DIR="$tmp/cfg" python3 -I "$plugin/scripts/zprava.py" "$sp" --plugin-root "$plugin" --bez-cisel "$@" 2>&1); }
+printf '%s\n' '# Běh vize z' 'stav běhu: čeká: finální fáze' 'branch: vize/z · vize: docs/vize/z.md · start: 2026-12-19' '' '## Plán (živá kopie)' '' '| # | Název | Body | Záv. | Stav | Commit / E2E / pozn. |' '|---|---|---|---|---|---|' '| 1 | Poptávka | C1 | – | hotovo | abc1234 |' > "$sp/docs/handoff.md"
+jq -n '{session_id:"sess-slotovy", started:"2026-12-19T08:00:00Z", vize:"docs/vize/z.md", slug:"z", branch:"vize/z"}' > "$sp/docs/.orchestrator-run"
+vize_z() { printf '%s\n' '# Vize z' '' '## 2. Cíle' '' '- **C1 Poptávka.** Návštěvník odešle poptávku.' '' '## 5. Funkční požadavky' '' '### F1 Poptávkový formulář' '- **F1.1** detail' '### F2 Řazení' '' '## 8b. Provozní poznámky pro orchestrátora' '' '- **Merge do main po běhu:** ne' "$@" > "$sp/docs/vize/z.md"; }
+vize_z '- **Zveřejnění F1:** za flag `nova-poptavka`, zmizet do 2027-03-31 (texty od redakce)' '- **Zveřejnění F2:** rovnou' '- **Zveřejnění mapy poboček:** za flag `mapa-pobocek`, protože ji chce vidět majitel firmy;' '  zmizet do 15. 4. 2027'
+o=$(zps); rc=$?; zs="$sp/docs/zaverecna-zprava.md"
+zv=$(sed -n '/^## Zveřejnění/,/^## Stav Cílů/p' "$zs")
+[ $rc -eq 0 ] && [ "$zv" = '## Zveřejnění
+
+- **F1** (Poptávkový formulář): flag `nova-poptavka`, zmizet do 2027-03-31
+- **mapy poboček**: flag `mapa-pobocek`, zmizet do 15. 4. 2027
+
+Zveřejnění je přepnutí flagu v adminu, ne nasazení.
+
+## Stav Cílů' ] && ok || ko "zverejneni-sekce: rc=$rc $o $zv"
+# sekce stojí hned za Cíli: mezi seznamem Cílů a Stavem Cílů, před Rozhodni
+[ "$(grep -n '^## ' "$zs" | sed -n 1,3p | cut -d: -f2 | tr '\n' '|')" = '## Cíle vize|## Zveřejnění|## Stav Cílů|' ] && ok || ko "zverejneni-poradi: $(grep -n '^## ' "$zs" | head -4)"
+! grep -q 'nasazeno na slot' "$zs" && sed -n 3p "$zs" | grep -q ' · větev `vize/z` · cesta plná$' && ok || ko "zverejneni-bez-slotu: $(sed -n 1,6p "$zs")"
+# řádek bez značky a řádek, kterému chybí datum nebo jméno flagu (vize-check by ho nepustil): co řádek nenese, je „nezjištěno“
+vize_z '- **Zveřejnění:** za flag `nova-poptavka`, zmizet do 2027-03-31' '- **Zveřejnění F2:** za flag `razeni`' '- **Zveřejnění F1.1:** za flag, zmizet do 1. 5. 2027'
+o=$(zps); zv=$(sed -n '/^## Zveřejnění/,/^## Stav Cílů/p' "$zs")
+printf '%s\n' "$zv" | grep -qxF -- '- flag `nova-poptavka`, zmizet do 2027-03-31' && printf '%s\n' "$zv" | grep -qxF -- '- **F2** (Řazení): flag `razeni`, zmizet do nezjištěno' && printf '%s\n' "$zv" | grep -qxF -- '- **F1.1**: flag nezjištěno, zmizet do 1. 5. 2027' && ok || ko "zverejneni-nezjisteno: $zv"
+# čtení řádků Zveřejnění, které selže, se nepolyká: štítek mimo tvar i vize-check.py, který nejde načíst, dají v sekci řádek
+# „nezjištěno (<důvod>)“ a varování na stderr; vize bez štítku Zveřejnění zůstává beze změny i s rozbitým vize-check.py
+vize_z '- **Zveřejnění F1: formulář:** za flag `nova-poptavka`, zmizet do 2027-03-31' '- **Zveřejnění F2:** za flag `razeni`, zmizet do 2027-04-30'
+o=$(zps); rc=$?; zv=$(sed -n '/^## Zveřejnění/,/^## Stav Cílů/p' "$zs")
+[ $rc -eq 0 ] && printf '%s\n' "$zv" | grep -q '^- nezjištěno (ř. 16 vize: řádek Zveřejnění mimo tvar „\*\*Zveřejnění<značka>:\*\* rovnou' && printf '%s\n' "$zv" | grep -qxF -- '- **F2** (Řazení): flag `razeni`, zmizet do 2027-04-30' \
+  && printf '%s\n' "$zv" | grep -qx 'Zveřejnění je přepnutí flagu v adminu, ne nasazení.' && printf '%s' "$o" | grep -q 'zprava: varování: řádek Zveřejnění vize (ř. 16) nejde přečíst' && ok || ko "zverejneni-mimo-tvar-nezjisteno: rc=$rc $o $zv"
+vadne="$tmp/vadne-skripty"; mkdir -p "$vadne"; cp "$plugin/scripts/zprava.py" "$vadne/zprava.py"; printf 'def zverejneni(radky:\n' > "$vadne/vize-check.py"
+zpv() { (cd "$sp" && CLAUDE_CONFIG_DIR="$tmp/cfg" python3 -I "$vadne/zprava.py" "$sp" --plugin-root "$plugin" --bez-cisel "$@" 2>&1); }
+vize_z '- **Zveřejnění F1:** za flag `nova-poptavka`, zmizet do 2027-03-31'
+o=$(zpv); rc=$?; zv=$(sed -n '/^## Zveřejnění/,/^## Stav Cílů/p' "$zs")
+[ $rc -eq 0 ] && printf '%s\n' "$zv" | sed -n 3p | grep -q '^- nezjištěno (řádky Zveřejnění vize nejde přečíst: SyntaxError: .*)$' && [ "$(printf '%s\n' "$zv" | grep -c '^- ')" = 1 ] && ! printf '%s' "$zv" | grep -q 'přepnutí flagu' \
+  && printf '%s' "$o" | grep -q 'zprava: varování: řádky Zveřejnění vize nejde přečíst (SyntaxError: ' && ok || ko "zverejneni-cteni-selhalo-nezjisteno: rc=$rc $o $zv"
+vize_z '- **Merge do main po běhu:** ne'
+o=$(zpv); rc=$?; [ $rc -eq 0 ] && ! grep -q -e '^## Zveřejnění' -e 'nezjištěno (řádky' "$zs" && ! printf '%s' "$o" | grep -q 'varování: řádky Zveřejnění' && ok || ko "bez-stitku-beze-zmeny-i-s-vadnym-vize-check: rc=$rc $o"
+# jen řádky „rovnou“ a řádek v bloku kódu: sekce nevznikne
+vize_z '- **Zveřejnění F1:** rovnou' '```' '- **Zveřejnění F2:** za flag `razeni`, zmizet do 2027-03-31' '```'
+o=$(zps); rc=$?; [ $rc -eq 0 ] && ! grep -q -e '^## Zveřejnění' -e 'přepnutí flagu' "$zs" && ok || ko "zverejneni-jen-rovnou: rc=$rc $(grep -n 'Zveřejnění\|flag' "$zs")"
+# slot: řádek hlavičky pod řádkem „vize: …“ (ten zůstává na řádku 3 a končí cestou)
+mkdir -p "$sp/docs/.dalkove"
+slot_json() { jq -n "$@" > "$sp/docs/.dalkove/slot.json"; }
+slot_json '{verze:1, slot:"zk1", vetev:"vize/z", od:"2026-12-19T09:00:00Z", adresy:{web:"https://zk1.example.cz", admin:"https://admin-zk1.example.cz", api:"https://api-zk1.example.cz"}}'
+vize_z '- **Zveřejnění F1:** za flag `nova-poptavka`, zmizet do 2027-03-31'
+o=$(zps); rc=$?
+[ $rc -eq 0 ] && [ "$(sed -n 5p "$zs")" = 'nasazeno na slot zk1 (web: https://zk1.example.cz, admin: https://admin-zk1.example.cz, api: https://api-zk1.example.cz); na produkci jde zvláštním krokem povýšení, větev se v běhu do main neslučuje' ] && [ -z "$(sed -n 4p "$zs")" ] && [ -z "$(sed -n 6p "$zs")" ] && ok || ko "slot-radek: rc=$rc $(sed -n 1,7p "$zs")"
+sed -n 3p "$zs" | grep -q '^vize: `docs/vize/z.md` · .* · větev `vize/z` · cesta plná$' && sed -n 7p "$zs" | grep -q '^<!-- kostru ' && grep -q '^## Zveřejnění$' "$zs" && ok || ko "slot-hlavicka-kolem: $(sed -n 1,8p "$zs")"
+# slot bez adres; slot, který drží jiná větev téže složky; nečitelný soubor a soubor bez jména slotu řádek nedají
+slot_json '{verze:1, slot:"zk2", vetev:"vize/z", od:"2026-12-19T09:00:00Z"}'
+o=$(zps); [ "$(sed -n 5p "$zs")" = 'nasazeno na slot zk2 (adresy nezjištěno); na produkci jde zvláštním krokem povýšení, větev se v běhu do main neslučuje' ] && ok || ko "slot-bez-adres: $(sed -n 5p "$zs")"
+slot_json '{verze:1, slot:"zk1", vetev:"vize/jina", od:"2026-12-19T09:00:00Z", adresy:{web:"https://zk1.example.cz"}}'
+o=$(zps); rc=$?; [ $rc -eq 0 ] && ! grep -q 'nasazeno na slot' "$zs" && sed -n 5p "$zs" | grep -q '^<!-- kostru ' && ok || ko "slot-jina-vetev: rc=$rc $(sed -n 1,6p "$zs")"
+echo '{neni' > "$sp/docs/.dalkove/slot.json"
+o=$(zps); rc=$?; [ $rc -eq 0 ] && ! grep -q 'nasazeno na slot' "$zs" && ok || ko "slot-necitelny: rc=$rc $o"
+slot_json '{verze:1, vetev:"vize/z", adresy:{web:"https://zk1.example.cz"}}'
+o=$(zps); rc=$?; [ $rc -eq 0 ] && ! grep -q 'nasazeno na slot' "$zs" && ok || ko "slot-bez-jmena: rc=$rc $o"
+# hlavička převzatá z minulé zprávy (čísla po úklidu běhu): řádek o slotu se skládá znovu, nezdvojí se a po uvolnění slotu zmizí
+mkdir -p "$proj/docs/.dalkove"
+jq -n '{verze:1, slot:"zk1", vetev:"vize/v", od:"2026-12-19T09:00:00Z", adresy:{web:"https://zk1.example.cz"}}' > "$proj/docs/.dalkove/slot.json"
+o=$(zp --bez-cisel); o=$(zp --bez-cisel); rc=$?
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -q 'čísla z minulé zprávy' && [ "$(grep -c '^nasazeno na slot zk1 (web: https://zk1.example.cz); na produkci' "$z")" = 1 ] && sed -n 3p "$z" | grep -q '^vize: `.* · cesta lehká$' && [ "$(sed -n 5p "$z" | cut -c1-21)" = 'nasazeno na slot zk1 ' ] && ok || ko "slot-prevzata-hlavicka: rc=$rc $o $(sed -n 1,7p "$z")"
+rm -rf "$proj/docs/.dalkove"
+o=$(zp --bez-cisel); rc=$?; [ $rc -eq 0 ] && ! grep -q 'nasazeno na slot' "$z" && sed -n 3p "$z" | grep -q ' · cesta lehká$' && ok || ko "slot-po-uvolneni: rc=$rc $(sed -n 1,6p "$z")"
+o=$(python3 -I "$plugin/scripts/zprava.py" --help); printf '%s' "$o" | grep -q 'nasazeno na slot <slot>' && printf '%s' "$o" | grep -q 'sekce Zveřejnění' && ok || ko "help-zverejneni-a-slot"
 
 # 6. bez handoffu i markeru: kód 2; --help
 rm -rf "$tmp/prazdny"; mkdir -p "$tmp/prazdny/docs"

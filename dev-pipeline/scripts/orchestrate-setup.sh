@@ -12,8 +12,8 @@
 #                                      (větev dnešního dokončeného běhu se znovu nepoužije).
 # Co udělá (deterministicky, bez otázek):
 #   1. ověří identitu orchestrátorské session (docs/.orchestrator-session od UserPromptSubmit hooku),
-#   2. vyžaduje čistý pracovní strom (kromě vize samé, .gitignore, markerů běhu a .claude/settings.local.json; při
-#      navázání na tutéž vizi i docs/),
+#   2. vyžaduje čistý pracovní strom (kromě vize samé, .gitignore, markerů běhu, složky řízení na dálku docs/.dalkove/
+#      a .claude/settings.local.json; při navázání na tutéž vizi i docs/),
 #   3. stav předchozí vize (handoff, journal, vize-spory, prd/, e2e/, zpráva, marker) přesune do docs/archive/<slug>/,
 #      reporty z docs/reviews/ do docs/reviews/_archiv/<slug>/, z follow-ups odloží přeškrtnuté položky;
 #      stejná vize = navázání, nic se nearchivuje; trvalé soubory projektu (TRVALE_SOUBORY níže) zůstávají na místě,
@@ -148,7 +148,7 @@ config_dir=$(jq -r '.config_dir // empty' "$sess_file" 2>/dev/null)
 navazani=0
 [ -f docs/.orchestrator-run ] && [ "$(jq -r '.slug // empty' docs/.orchestrator-run 2>/dev/null)" = "$slug" ] && navazani=1
 bez_docs_navazani() { if [ "$navazani" = 1 ]; then grep -v -E '^.. "?docs/' || true; else cat; fi; }
-dirty=$(git status --porcelain --untracked-files=all | grep -v -E ' docs/(\.orchestrator-session|\.orchestrator-run|\.vize-done|\.review-passed|\.deploy-unlocked|\.verify-passed|\.cron-od|\.kontext\.jsonl|\.run-args\.json|\.stavba-[^/]*\.json|\.prd-[^/]*\.json|\.kolecko\.json|\.vysledek-stavba-[^/]*\.json|\.vysledek-kolecko\.json|\.limit|\.hlidac|\.hlidac\.log|reviews/)' \
+dirty=$(git status --porcelain --untracked-files=all | grep -v -E ' docs/(\.orchestrator-session|\.orchestrator-run|\.vize-done|\.review-passed|\.deploy-unlocked|\.verify-passed|\.cron-od|\.kontext\.jsonl|\.run-args\.json|\.stavba-[^/]*\.json|\.prd-[^/]*\.json|\.kolecko\.json|\.vysledek-stavba-[^/]*\.json|\.vysledek-kolecko\.json|\.limit|\.hlidac|\.hlidac\.log|\.dalkove/|reviews/)' \
   | grep -v -E '^.. \.gitignore$' | grep -v -E '^.. "?\.claude/settings\.local\.json"?$' | grep -v -F -- " $vize_rel" | grep -v -F -- " docs/vize/$slug/" | bez_docs_navazani || true)
 [ -z "$dirty" ] || die "pracovní strom není čistý, běh startuje z čistého stavu (při navázání na tutéž vizi smí být rozpracované jen docs/):
 $dirty"
@@ -163,7 +163,9 @@ gi_changed=0
 # docs/e2e/*-vykon/ jsou surové výstupy měřidel (JSON, HAR, snímky); do commitu jde jen doklad se souhrnem.
 # docs/.cron-od je razítko cronu kontroly stavu (epocha v sekundách): píše ho orchestrátor po CronCreate, čte Stop hook.
 # docs/.limit píše hook StopFailure (chyba API session běhu), docs/.hlidac a docs/.hlidac.log hlídač limitu účtu.
-for e in docs/.orchestrator-run docs/.orchestrator-session docs/.deploy-unlocked docs/.vize-done docs/.review-passed docs/.verify-passed docs/.cron-od docs/.limit docs/.hlidac docs/.hlidac.log docs/reviews/ docs/.kontext.jsonl docs/.run-args.json "docs/.stavba-*.json" "docs/.prd-*.json" docs/.kolecko.json "docs/.vysledek-stavba-*.json" docs/.vysledek-kolecko.json "docs/e2e/*-vykon/" "CLAUDE-SECURITY-*/"; do
+# docs/.dalkove/ je složka řízení na dálku (scripts/dalkove.py): stav, otázky, odpovědi a hlášení session, snímky ze slotu
+# a zadání od bota. Vzniká už při registraci session (před setupem) a píše se do ní celý běh, strom kvůli ní špinavý není.
+for e in docs/.orchestrator-run docs/.orchestrator-session docs/.deploy-unlocked docs/.vize-done docs/.review-passed docs/.verify-passed docs/.cron-od docs/.limit docs/.hlidac docs/.hlidac.log docs/.dalkove/ docs/reviews/ docs/.kontext.jsonl docs/.run-args.json "docs/.stavba-*.json" "docs/.prd-*.json" docs/.kolecko.json "docs/.vysledek-stavba-*.json" docs/.vysledek-kolecko.json "docs/e2e/*-vykon/" "CLAUDE-SECURITY-*/"; do
   grep -qxF -- "$e" .gitignore 2>/dev/null || { echo "$e" >> .gitignore; gi_changed=1; }
 done
 if [ "$gi_changed" = 1 ] || [ -n "$(git status --porcelain -- .gitignore)" ]; then git add .gitignore; obsah="$obsah gitignore"; fi

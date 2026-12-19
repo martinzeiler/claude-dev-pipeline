@@ -32,6 +32,11 @@ Stálá pole běhu (STALA, včetně vize, produkt a kriticke_cesty_seznam = cest
 kořene) patří do docs/.run-args.json: skript je ze stavby z výsledku PRD vynechá (mohla zastarat) a do každého souboru
 bloku vloží všechna neprázdná pole docs/.run-args.json; pole souboru (z výsledku PRD, z minulého volání, z --doplnit) mají
 přednost. vize z docs/.orchestrator-run jen tehdy, když ji .run-args.json nemá.
+Stálé pole `slot` (projekt se zkušebním slotem: běh nasazuje na slot, ne na produkci) je objekt {tabulka, stav, doklad,
+jmeno}: `tabulka` (cesta k JSON tabulce slotů od kořene projektu) a `stav` (příkaz stavu slotu) jsou neprázdné řetězce,
+`doklad` (vzor cesty dokladů slotu se zástupkou <slot>) a `jmeno` (slot určený tím, kdo běh spouští) volitelné řetězce;
+jiný typ, chybějící nebo prázdné povinné pole a neznámý klíč končí kódem 2 (v docs/.run-args.json, v --doplnit i při
+prepocet): blok bez čitelného pole by nasazoval jako projekt bez slotu. Tytéž pole čte scripts/dalkove.py (slot vezmi).
 
 Pole `obnova` patří do volání bloku, ne do souboru (--doplnit s ním skončí kódem 2): načítací agent by si ho mohl vymyslet
 a obnova by přehrála celou stavbu. Obnova musí nést `pokus` ≥ 1 = číslo PŘERUŠENÉHO pokusu (`pokusy` z návratu
@@ -81,7 +86,7 @@ deploye doslova; ve stavbě se slučuje s hypotezy z bloku PRD); jiný typ nebo 
 
 prepocet: po ruční úpravě souboru args (docs/.stavba-NN.json, docs/.prd-NN.json, docs/.kolecko.json) přepočítá `_pole`
 a `_delky` nad tím, co soubor nese; prázdné hodnoty vypustí a tvar polí ověří stejně jako při skládání (obnova v souboru,
-app_pristup a hypotezy.nasazeni nad stropem, deploy_podminky, u kolečka faze a dluh končí kódem 2 a soubor zůstane, jak byl).
+app_pristup a hypotezy.nasazeni nad stropem, slot, deploy_podminky, u kolečka faze a dluh končí kódem 2 a soubor zůstane, jak byl).
 Nic neslučuje a stálá pole z docs/.run-args.json nedoplňuje.
 
 Zpětné lomítko v textu --doplnit (a při prepocet kdekoli v souboru): soubor se zapíše a pod řádkem výstupu stojí
@@ -108,7 +113,7 @@ import sys
 from datetime import datetime
 
 STALA = ("app_pristup", "runbook", "deploy_mode", "deploy_okno", "ne_cile", "mapa_vize", "vize", "produkt",
-         "rozhodnuti_majitele", "rychle_kontroly", "kriticke_cesty_seznam")
+         "rozhodnuti_majitele", "rychle_kontroly", "kriticke_cesty_seznam", "slot")
 # Pole args stavby, která dává blok PRD (výsledek bez pole `stavba` = blok před 1.6.0).
 ZE_STAVBY = ("prd_path", "e2e_path", "casti", "kontrakt_potreba", "e2e_sekce", "doklad_pred", "kriteria",
              "runtime_dopad", "oblasti", "casti_nad_stropem", "profil", "prd_lehke", "nove_pojmy", "bezpecnostni_dosah")
@@ -432,6 +437,9 @@ DLUH = ("beh", "vse")            # args kolečka `dluh`: položky follow-ups vzn
 ROZHODNUTI_STROP = 8000
 PLATI = ("vzdy", "pri-zasahu")   # deploy_podminky[].plati; bez pole platí podmínka vždy (výchozí řeší blok stavby)
 OBNOVA_KLICE = ("od_faze", "znacka", "pokus", "bez_cache", "app_pristup", "rozhodnuti_majitele", "pokyn_orchestratora", "jen_kriteria")
+# Stálé pole `slot`: tabulka slotů projektu a příkaz stavu slotu povinně, vzor dokladů slotu a určený slot volitelně.
+SLOT_POVINNE = ("tabulka", "stav")
+SLOT_VOLITELNE = ("doklad", "jmeno")
 
 
 def delka_utf16(s):
@@ -488,6 +496,28 @@ def over_app_pristup(v, odkud):
     if isinstance(v, str) and len(v) > APP_PRISTUP_MAX:
         chyba(2, f"{odkud}: app_pristup má {len(v)} znaků, strop je {APP_PRISTUP_MAX}; nasazovací pokyny patří do runbooku "
                  "projektu (runbook), args nesou jen odkaz na něj a tajemství prostředí; zkrať a spusť znovu")
+
+
+def over_slot(v, odkud):
+    """Stálé pole slot: podle něj bloky nasazují na zkušební slot a scripts/dalkove.py slot bere. Jiný tvar je chyba, ne
+    tiché vynechání: blok bez čitelného pole by nasazoval jako projekt bez slotu."""
+    if v is None:
+        return
+    klice = SLOT_POVINNE + SLOT_VOLITELNE
+    if not isinstance(v, dict):
+        chyba(2, f"{odkud}: slot musí být objekt {{{', '.join(klice)}}} (tabulka slotů projektu a příkaz stavu slotu), ne "
+                 f"{json.dumps(v, ensure_ascii=False)[:80]}; projekt bez slotu pole nemá")
+    cizi = sorted(str(k) for k in v if k not in klice)
+    if cizi:
+        chyba(2, f"{odkud}: slot nese neznámé klíče {', '.join(cizi)}; povolené: {', '.join(klice)}")
+    for k in SLOT_POVINNE:
+        if not (isinstance(v.get(k), str) and v[k].strip()):
+            chyba(2, f"{odkud}: slot.{k} musí být neprázdný řetězec (tabulka = cesta k JSON tabulce slotů od kořene projektu, "
+                     "stav = příkaz stavu slotu, za který se připojí jméno slotu)")
+    for k in SLOT_VOLITELNE:
+        if k in v and not isinstance(v[k], str):
+            chyba(2, f"{odkud}: slot.{k} musí být řetězec (doklad = vzor cesty dokladů slotu se zástupkou <slot>, jmeno = slot "
+                     "určený tím, kdo běh spouští); bez hodnoty klíč vynech")
 
 
 def over_obnovu(ob):
@@ -639,6 +669,7 @@ def prepocet(argv):
         chyba(2, f"prepocet: {cil} nese obnova; obnova patří do volání bloku, ne do souboru args. Pole ze souboru smaž "
                  "a přepočet pusť znovu")
     over_app_pristup(data.get("app_pristup"), cil)
+    over_slot(data.get("slot"), cil)
     over_podminky(data.get("deploy_podminky"))
     over_hypotezy(data.get("hypotezy"), cil)
     if data.get("rez") == "kolecko" or os.path.basename(cil) == ".kolecko.json":
@@ -767,12 +798,14 @@ def main(argv):
             chyba(2, "obnova patří do volání bloku, ne do souboru (Workflow args: {cwd, plugin_root, rez, args_file, obnova: "
                      + json.dumps(ob, ensure_ascii=False) + "})")
         over_app_pristup(d.get("app_pristup"), "--doplnit")
+        over_slot(d.get("slot"), "--doplnit")
         over_podminky(d.get("deploy_podminky"))
         over_hypotezy(d.get("hypotezy"), "--doplnit")
         dr = d.get("rez")
         if dr is not None and druh != "kolecko" and nn(dr) != NN:
             chyba(4, f"--doplnit nese rez {nn(dr)}, ne {NN}")
     over_app_pristup(run_args(cwd).get("app_pristup"), "docs/.run-args.json")
+    over_slot(run_args(cwd).get("slot"), "docs/.run-args.json")
     args_behu = None
     if "--puvodni-run" in opt or "--puvodni-vysledek" in opt:
         if druh != "prd":

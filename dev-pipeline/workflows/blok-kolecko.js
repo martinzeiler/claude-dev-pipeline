@@ -8,7 +8,7 @@ export const meta = {
     { title: 'Code-review 1', detail: 'korektnost větve po oblastech souběžně a commity bez review ze staveb, opravy po balíčcích souběžně (balíček nad 6 nálezů po dávkách ve vlnách bez společného souboru), brána, commit' },
     { title: 'Dluh', detail: 'nejdřív čitelnost z E2E řezů (položky [oprava] s textem „čitelnost:“ z docs/follow-ups.md, až pět várek po 40), pak ostatní [oprava] napříč řezy podle závažnosti, až tři várky po 40; s dluh „beh“ jen položky zapsané do follow-ups od od_commitu; oprava mimo čitelnost jen s testem (jedno doplnění, pak selhání várky); varky_citelnosti a varky_dluhu stropy várek snižují; po balíčcích, v režimu údržby po várce jedno kolo review s opravou blokujících, brána, commit; várka zastavená kontrolou testu nebo review se odloží do patche a necommituje; závěr opravené a už vyřešené přeškrtne' },
     { title: 'Bezpečnost', detail: 'bezpečnostní čočka s checklistem ∥ security-review, opravy bez commitu, brána, samostatný commit fix(security)' },
-    { title: 'Deploy a E2E', detail: 's args.faze jen po opravě, která změnila strom; brána (jen když se strom od poslední zelené brány změnil), nasazení se zápisem nasazení (příkazy po cílech, zkouška kritických cest), E2E scénáře kolečka (v režimu údržby kritérium mimo stálé Povolení jen do jen_testem), verifikátoři po skupinách sekcí, jedna oprava (oprava kódu přes jedno kolo review a bránu), čitelnost do follow-ups' },
+    { title: 'Deploy a E2E', detail: 's args.faze jen po opravě, která změnila strom; brána (jen když se strom od poslední zelené brány změnil), nasazení se zápisem nasazení (příkazy po cílech, zkouška kritických cest; v projektu se zkušebním slotem na slot, bez volného slotu zastavení s fází ceka-na-slot), E2E scénáře kolečka (v režimu údržby kritérium mimo stálé Povolení jen do jen_testem), verifikátoři po skupinách sekcí, jedna oprava (oprava kódu přes jedno kolo review a bránu), čitelnost do follow-ups' },
     { title: 'Závěr', detail: 'journal, follow-ups, kontroly projektu nad docs, plné seznamy včetně rozhodnutí a sporů do docs/.vysledek-kolecko.json, docs/.review-passed, commit docs' },
   ],
 }
@@ -35,6 +35,8 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
     hypotezy: { type: 'object', properties: { nasazeni: { type: 'string' } }, description: 'celý objekt beze změny' },
     // Obnova do souboru nepatří (1.7.0, jako ve stavbě): přichází jen z volání orchestrátora.
     rozhodnuti_majitele: { type: 'array', items: { type: 'string' }, description: 'celé pole beze změny' },
+    // Zkušební slot projektu (jako ve stavbě): stálé pole běhu, objekt; opis hlídá seznam _pole i délka v _delky.
+    slot: { type: 'object', properties: Object.fromEntries(['tabulka', 'stav', 'doklad', 'jmeno'].map(k => [k, t('string')])), description: 'celý objekt beze změny' },
     bez_review: { type: 'array', items: { type: 'object', properties: { rez: { type: 'string' }, commit: { type: 'string' }, popis: { type: 'string' } } }, description: 'commity bez review ze staveb, celé pole beze změny' },
     _pole: { type: 'array', items: { type: 'string' }, description: 'seznam polí souboru (_pole) opsaný přesně' },
     _delky: { type: 'object', description: 'objekt _delky ze souboru opsaný přesně' },
@@ -49,7 +51,7 @@ if (a && typeof a === 'object' && S(a.args_file).trim()) {
   // Stejná sémantika platí ve všech třech blocích, včetně kontroly obsahu podle _delky (1.11.0, spec E2): délka kompaktního JSON pole
   // v UTF-16 jednotkách se porovná s JSON.stringify; soubor bez _delky se nekontroluje.
   const VOLANI_POLE = ['cwd', 'plugin_root', 'rez', 'args_file']
-  const STALA_POLE = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly', 'kriticke_cesty_seznam']
+  const STALA_POLE = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly', 'kriticke_cesty_seznam', 'slot']
   const prazdne = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)
   const poleVolani = k => VOLANI_POLE.includes(k) || k in volani
   const seznamZ = r => Array.isArray(r._pole) ? r._pole.map(x => S(x).trim()).filter(Boolean) : null
@@ -234,7 +236,7 @@ const vstup = titul => {
 // Commit a deploy po obnově mohou najít commit a fix(security) z přerušeného běhu (pád po commitu): bez věty je commitnou podruhé.
 const obnovaVeta = (ph, commitu) => obnova && FAZE.findIndex(([t]) => t === ph) >= obnova.od ? `\nObnova běhu (${obnova.znacka}): výsledek této fáze z přerušeného běhu neplatí; změř a proveď ji znovu nad dnešním stavem.${commitu ? ' Commit kolečka nebo fix(security) z přerušeného běhu může už existovat (git log --grep): nový nedělej, vrať jejich hashe; změny pracovního stromu, které v nich nejsou, commitni dalším commitem.' : ''}` : ''
 // Fáze selhání → od_faze obnovy (návrat obnova_od): orchestrátor ji nemusí odvozovat.
-const OBNOVA_OD = { thermo: 'thermo', 'code-review kolo 1': 'kolo 1', dluh: 'dluh', 'bezpečnost': 'bezpecnost', deploy: 'deploy', 'deploy-infra': 'deploy', 'deploy-odklad': 'deploy', 'deploy-vypadek': 'deploy', e2e: 'deploy' }
+const OBNOVA_OD = { thermo: 'thermo', 'code-review kolo 1': 'kolo 1', dluh: 'dluh', 'bezpečnost': 'bezpecnost', deploy: 'deploy', 'deploy-infra': 'deploy', 'deploy-odklad': 'deploy', 'deploy-vypadek': 'deploy', 'ceka-na-slot': 'deploy', e2e: 'deploy' }
 
 // ---------- rozsah kolečka ----------
 // Rozsah vlny dluhu (1.13.0, spec B1): dluh „beh“ bere jen položky, které do follow-ups přibyly od commitu od_commitu (start běhu
@@ -288,6 +290,11 @@ if (hypNasazeni.length > 1500) return vstupniChyba(`${NASAZENI_STROP} (je ${hypN
 // Seznam kritických cest projektu (1.13.0, spec A5, stálé pole běhu): blok ho agentovi nasazení jen jmenuje; zkoušku pouští nasazovací
 // příkaz projektu a agent její výsledek opisuje.
 const kritickeSeznam = S(a.kriticke_cesty_seznam).trim().slice(0, 300)
+// Zkušební slot projektu (stálé pole běhu slot, jako ve stavbě): kolečko v projektu se slotem nasazuje na slot a měří E2E proti němu, na
+// produkci nesahá a větev do báze neslučuje (to dělá až krok povýšení). Slot bere a drží skript dalkove.py, blok ho agentům jen jmenuje.
+// Bez pole se kolečko chová jako dřív a žádné zadání slot nezmiňuje; stejně tak v projektu, který nasazuje uživatel (commit-only).
+const maSlot = !!(hypotezyZ(a.slot) && S(hypotezyZ(a.slot).tabulka).trim()) && runtimeDopad
+const dalkove = `python3 ${a.plugin_root ? `${a.plugin_root}/scripts/dalkove.py` : 'scripts/dalkove.py pluginu dev-pipeline'}`
 
 // ---------- pomocné ----------
 const cekej = ms => (ms > 0 && typeof setTimeout === 'function') ? new Promise(r => setTimeout(r, ms)) : Promise.resolve()
@@ -477,9 +484,11 @@ const VERIFY = { type: 'object', required: ['typecheck', 'suity', 'selhalo', 'ex
 } }
 const DEPLOY = { type: 'object', required: ['stav', 'commit'], properties: {
   // Odklad nasazení (1.7.0, jako ve stavbě): okno nebo podmínka brání víc než ~60 min (do 1.11 ~30), kolečko zastaví s časem nejdriv.
-  stav: { type: 'string', enum: ['success', 'failed', 'commit-only', 'odlozeno'] },
+  // bez-slotu (projekt se zkušebním slotem, jako ve stavbě): žádný slot není volný, kolečko zastaví s fází ceka-na-slot.
+  stav: { type: 'string', enum: ['success', 'failed', 'commit-only', 'odlozeno', 'bez-slotu'] },
+  slot: str('jen při nasazení na zkušební slot: jméno slotu z řádku „slot: <jméno> …“ příkazu ze zadání; jinak prázdné'),
   nejdriv: str('jen při odlozeno: nejdřívější čas, kdy nasazení smí proběhnout, ISO 8601 s časovou zónou'),
-  duvod: str('při failed nebo odlozeno: přesná chyba nebo důvod odkladu'),
+  duvod: str('při failed, odlozeno nebo bez-slotu: přesná chyba, důvod odkladu nebo řádek o slotu'),
   security_radkem: str('hash commitu, do jehož zprávy jsi dal řádek fix(security) (bezpečnostní oprava bez samostatného commitu); jinak prázdné'),
   commit: str('40 znaků: git rev-parse HEAD hned po vytvoření commitu (při stromu beze změn hash HEAD); nikdy dopočítaný ani zkrácený; prázdný jen při odkladu před commitem'),
   infra: { type: 'boolean', description: 'true = selhání mimo kód: přihlášení nebo účet CLI, oprávnění, výpadek platformy' },
@@ -491,7 +500,7 @@ const DEPLOY = { type: 'object', required: ['stav', 'commit'], properties: {
   // Doslovné příkazy nasazení po cílech (1.13.0, spec E5) a výsledek zkoušky kritických cest, kterou pouští nasazovací příkaz projektu
   // (spec A5): agent ji nepouští, jen opisuje z výstupu příkazu.
   prikazy: { type: 'array', items: { type: 'object', required: ['cil', 'prikaz'], properties: { cil: str('cíl nasazení podle runbooku'), prikaz: str('příkaz nasazení doslova, jak jsi ho spustil; hodnotu tajemství nahraď jménem proměnné') } }, description: 'jen při nasazení: za každý nasazený cíl jeho příkaz, stejně jako v zápisu nasazení' },
-  kriticke_cesty: { type: 'object', required: ['stav'], properties: { stav: { type: 'string', enum: ['prosly', 'selhaly', 'projekt-nema'] }, detail: str('počet cest a první selhaná, opsáno z výstupu nasazovacího příkazu; u projekt-nema, co ve výstupu chybí') }, description: 'jen při nasazení: výsledek zkoušky kritických cest z výstupu nasazovacího příkazu; zkoušku sám nepouštěj; selhaly jen se stavem failed bez infra' },
+  kriticke_cesty: { type: 'object', required: ['stav'], properties: { stav: { type: 'string', enum: ['prosly', 'selhaly', 'neuplne', 'projekt-nema'] }, detail: str('počet cest a první selhaná nebo nezměřená, opsáno z výstupu nasazovacího příkazu; u projekt-nema, co ve výstupu chybí') }, description: 'jen při nasazení: výsledek zkoušky kritických cest z výstupu nasazovacího příkazu; zkoušku sám nepouštěj; prosly jen když ho řádek zkoušky uvádí; selhaly a neuplne jen se stavem failed bez infra' },
   // Dveře a dosah nasazení (§ 2.9), jako ve stavbě.
   dvere: { type: 'string', enum: ['jednosměrné', 'obousměrné'], description: 'jednosměrné, když nasazení nese migraci, zápis podle Povolení, odeslání zprávy, mazání nebo cokoli, co jeden revert nevrátí; jinak obousměrné' },
   dosah: str('jedno slovo: web | admin | data | zóna | platforma'),
@@ -518,6 +527,8 @@ const E2E = { type: 'object', required: ['vysledek', 'celkem', 'pass', 'castecne
   // Režim údržby (spec B2): kritérium, které by potřebovalo zápis mimo stálé Povolení, verifikátor nevrací jako vadné (šlo by majiteli
   // jako otázka), ale ve vlastním poli; schéma mimo údržbu pole nenese.
   ...(udrzba ? { jen_testem: arr('kritéria, která jsi živě neměřil, protože by potřebovala zápis mimo účel nebo hranice Povolení a zbytek nedokládá žádný test: kritérium a který zápis Povolení nepokrývá, jednou větou; do jiného seznamu je nedávej') } : {}),
+  // Snímky pro hlášení (projekt se slotem, jako ve stavbě): „před“ z produkce a „po“ ze slotu; schéma mimo projekt se slotem pole nenese.
+  ...(maSlot ? { snimky: { type: 'array', items: { type: 'object', required: ['cesta', 'strana', 'zarizeni'], properties: { cesta: str('cesta k souboru snímku od kořene projektu'), popis: str('která stránka a co na ní kolečko mění, jednou větou'), strana: { type: 'string', enum: ['pred', 'po'], description: 'pred = produkce před změnou, po = slot se změnou' }, zarizeni: { type: 'string', enum: ['desktop', 'mobil'] } } }, description: 'snímky pro hlášení pořízené podle zadání; prázdné, když kolečko nic viditelně nemění' } } : {}),
   predavka: PREDAVKA,
 } }
 // Verdikty minulého kola pro obnovu s jen_kriteria (spec G2).
@@ -542,6 +553,8 @@ const st = {
   // otevřených položek (várky vypnuté, fáze přeskočená, sběr bez výsledku): nula by tvrdila, že ve follow-ups nic nezbývá (review B4).
   dluh: { polozek: 0, opraveno: 0, odmitnuto: 0, uz_vyreseno: 0, varek: 0, citelnost: { polozek: 0, opraveno: 0, zbyva: null }, bez_testu: 0 }, dluhOpravene: [], dluhUzVyresene: [], kandidati: [], prostredi: [],
   prikazy: [], kritickeCesty: null, kontrolyDocs: [], jenTestem: [], reviewVarek: { varek: 0, nalezu: 0, blokujicich: 0 },
+  // Projekt se slotem: jméno drženého slotu z návratu nasazení a snímky E2E pro hlášení podle cesty (pozdější návrat vyhrává).
+  slot: '', snimky: new Map(),
 }
 // Odmítnutý nález BLOKUJE nese značku, ať ho journal odliší od pohodlného odmítnutí drobnosti (třída H).
 // Změny od opravy po E2E včetně review a brány: podle nich se v kole 2 přenášejí skupiny sekcí.
@@ -568,27 +581,75 @@ const zasahOpravy = f => {
 }
 // Doklady nasazení (1.13.0): doslovné příkazy po cílech (spec E5) jdou do souboru výsledku, výsledek zkoušky kritických cest (spec A5)
 // i do návratu. Zkouška, která selhala, je nasazení failed bez infra, i když agent vrátil jiný stav: náprava je v kódu, ne u člověka.
-const KRITICKE_STAVY = ['prosly', 'selhaly', 'projekt-nema']
+// Neúplná zkouška (neuplne: nástroj neprošel všechny cesty) není průchod a platí pro ni totéž co pro selhanou; hláška říká „neúplná“.
+const KRITICKE_STAVY = ['prosly', 'selhaly', 'neuplne', 'projekt-nema']
 const kritickeZ = d => {
   const k = d && d.kriticke_cesty && typeof d.kriticke_cesty === 'object' ? d.kriticke_cesty : null
   const stav = k ? bezDiakritiky(k.stav) : ''
   return KRITICKE_STAVY.includes(stav) ? { stav, detail: S(k.detail).trim().slice(0, 300) } : null
 }
+// Stav bez-slotu má smysl jen u nasazení v projektu se slotem (jako ve stavbě). Jinde (projekt bez slotu, commit bez nasazení) ho agent
+// vybral z výčtu schématu bez opory v zadání: čekání na slot to není, je to selhání bez infra a obnova jde od fáze, která selhala.
+const bezSlotuJakoSelhani = (d, bereSlot) => {
+  if (!d || d.stav !== 'bez-slotu' || bereSlot) return d
+  const kde = maSlot ? 'u commitu bez nasazení' : 'v projektu bez zkušebního slotu'
+  log(`deploy: agent vrátil stav bez-slotu ${kde}; platí failed bez infra`)
+  const puvodni = S(d.duvod).trim()
+  d.stav = 'failed'
+  d.infra = false
+  delete d.infra_trida
+  d.duvod = `agent nasazení vrátil stav bez-slotu ${kde}${puvodni ? `: ${puvodni}` : ''}`
+  return d
+}
+// Jméno slotu z návratu nasazení: jen v projektu se slotem a jen když agent slot opravdu vzal (bez-slotu žádný nenese).
+const slotZ = d => maSlot && d && d.stav !== 'bez-slotu' ? S(d.slot).trim().slice(0, 80) : ''
+// Snímky pro hlášení z E2E (projekt se slotem, jako ve stavbě): cesta od kořene projektu, stejná cesta jednou a pozdější návrat vyhrává;
+// snímek mimo projekt hlášení nepřiloží, proto se nebere. Stranu a zařízení, které návrat nenese, blok dočte ze jména souboru.
+const MAX_SNIMKU = 40
+const snimekZ = x => {
+  if (!x || typeof x !== 'object') return null
+  const cesta = norm(S(x.cesta).trim()).replace(/^\.\//, '')
+  if (!cesta || cesta.startsWith('/') || cesta.startsWith('..')) return null
+  const zeJmena = /-(pred|po)-(desktop|mobil)\.[A-Za-z0-9]+$/.exec(cesta) || []
+  const strana = ['pred', 'po'].find(y => y === bezDiakritiky(x.strana)) || zeJmena[1], zarizeni = ['desktop', 'mobil'].find(y => y === bezDiakritiky(x.zarizeni)) || zeJmena[2]
+  return strana && zarizeni ? { cesta, popis: S(x.popis).trim().slice(0, 200), strana, zarizeni } : null
+}
+const sberSnimku = (r, kdo) => {
+  if (!maSlot || !r) return r
+  const vse = Array.isArray(r.snimky) ? r.snimky : [], platne = vse.map(snimekZ).filter(Boolean)
+  if (platne.length < vse.length) log(`${kdo}: ${vse.length - platne.length} snímků vynecháno (cesta mimo projekt, nebo bez strany a zařízení)`)
+  const nadStrop = platne.filter(y => !st.snimky.has(y.cesta)).slice(Math.max(0, MAX_SNIMKU - st.snimky.size))
+  if (nadStrop.length) log(`${kdo}: ${nadStrop.length} snímků nad strop ${MAX_SNIMKU} vynecháno: ${nadStrop.map(y => y.cesta).join(', ').slice(0, 400)}`)
+  for (const y of platne) if (!nadStrop.includes(y)) st.snimky.set(y.cesta, y)
+  return r
+}
+// Pořadí pro hlášení: po stránkách, desktop před mobilem, „před“ před „po“.
+const snimkySeznam = () => {
+  const kmen = y => y.cesta.replace(/-(pred|po)-(desktop|mobil)(\.[A-Za-z0-9]+)$/, '$3')
+  const rad = y => (y.zarizeni === 'mobil' ? 2 : 0) + (y.strana === 'po' ? 1 : 0)
+  return [...st.snimky.values()].sort((x, y) => kmen(x) < kmen(y) ? -1 : kmen(x) > kmen(y) ? 1 : rad(x) - rad(y))
+}
 const normDeploy = d => {
   if (!d) return d
+  bezSlotuJakoSelhani(d, maSlot)
   for (const p of (Array.isArray(d.prikazy) ? d.prikazy : [])) {
     const z = p && typeof p === 'object' ? { cil: S(p.cil).trim().slice(0, 200), prikaz: S(p.prikaz).trim().slice(0, 1500) } : null
     if (z && z.cil && z.prikaz && !st.prikazy.some(x => x.cil === z.cil && x.prikaz === z.prikaz)) st.prikazy.push(z)
   }
   const kc = kritickeZ(d)
-  if (kc && kc.stav === 'selhaly' && (d.stav !== 'failed' || d.infra)) {
-    log(`deploy: zkouška kritických cest selhala (${kc.detail.slice(0, 160) || 'bez detailu'}), agent vrátil stav ${S(d.stav)}${d.infra ? ' s infra' : ''}; platí failed bez infra`)
+  const neuplna = !!kc && kc.stav === 'neuplne'
+  if (kc && (kc.stav === 'selhaly' || neuplna) && (d.stav !== 'failed' || d.infra || neuplna)) {
+    const jak = neuplna ? 'neúplná' : 'selhala'
+    if (d.stav !== 'failed' || d.infra) log(`deploy: zkouška kritických cest ${jak} (${kc.detail.slice(0, 160) || 'bez detailu'}), agent vrátil stav ${S(d.stav)}${d.infra ? ' s infra' : ''}; platí failed bez infra`)
     const puvodni = S(d.duvod).trim()
     d.stav = 'failed'
     d.infra = false
     delete d.infra_trida
-    d.duvod = `zkouška kritických cest selhala: ${kc.detail || 'bez detailu'}${puvodni ? ` (${puvodni})` : ''}`
+    d.duvod = `zkouška kritických cest ${jak}: ${kc.detail || 'bez detailu'}${puvodni ? ` (${puvodni})` : ''}`
   }
+  // Slot z návratu nasazení (projekt se slotem): agent ho vzal jako první krok a běh ho drží, i když nasazení potom selhalo.
+  if (slotZ(d)) st.slot = slotZ(d)
+  else if (maSlot && d.stav === 'success') log(`deploy: projekt má zkušební slot a nasazení jméno slotu nevrátilo${st.slot ? ` (platí ${st.slot} z dřívějšího nasazení)` : ''}`)
   // Návrat nese výsledek zkoušky z posledního nasazení: úspěšné nasazení bez dokladu starší výsledek ruší (nic nedokládá), selhané
   // nebo odložené bez dokladu ho nechává.
   if (kc || d.stav === 'success') st.kritickeCesty = kc
@@ -629,7 +690,7 @@ const doLimitu = r => {
   if (delka() <= LIMIT_NAVRATU) return r
   const e2eSez = k => ({ get: () => r.e2e && Array.isArray(r.e2e[k]) ? r.e2e[k] : null, set: v => { r.e2e = { ...r.e2e, [k]: v } } })
   const SEZ = [
-    ...['reports', 'odmitnute', 'spory'].map(k => [k, { get: () => Array.isArray(r[k]) ? r[k] : null, set: v => { r[k] = v } }]),
+    ...['snimky', 'reports', 'odmitnute', 'spory'].map(k => [k, { get: () => Array.isArray(r[k]) ? r[k] : null, set: v => { r[k] = v } }]),
     ['e2e.castecna_kriteria', e2eSez('castecna_kriteria')], ['e2e.citelnost', e2eSez('citelnost')], ['e2e.prenesene_sekce', e2eSez('prenesene_sekce')], ['e2e.vadna_kriteria', e2eSez('vadna_kriteria')],
     ...['kandidati_minirezu', 'follow_ups', 'jen_testem', 'kontroly_docs', 'rozhodnuti'].map(k => [k, { get: () => Array.isArray(r[k]) ? r[k] : null, set: v => { r[k] = v } }]),
   ]
@@ -684,6 +745,10 @@ const navrat = (vysledek, faze, detail, x = {}) => agentiDole && faze !== 'agent
   ...(st.security.radkem.length ? { security_radkem: cisty(st.security.radkem) } : {}),
   verify: st.verify, deploy: st.deploy, e2e: st.e2e,
   ...(st.kritickeCesty ? { kriticke_cesty: st.kritickeCesty } : {}),
+  // Projekt se slotem: držený slot a počet snímků pro hlášení. Hotové kolečko je nese vždy, jiný návrat jen když jsou; celý seznam
+  // snímků nese soubor výsledku a návrat jen tehdy, když ho závěr nezapsal.
+  ...(maSlot && (vysledek === 'hotovo' || st.slot) ? { slot: st.slot } : {}),
+  ...(maSlot && faze !== 'agenti' && (vysledek === 'hotovo' || st.snimky.size) ? { snimky_pocet: st.snimky.size, ...(st.vysledekSoubor || !st.snimky.size ? {} : { snimky: snimkySeznam() }) } : {}),
   // Porušení kontrol projektu nad docs, která závěr nezpůsobil (spec B4): jen když nějaká zůstala.
   ...(st.kontrolyDocs.length && faze !== 'agenti' ? { kontroly_docs: st.kontrolyDocs } : {}),
   // Kritéria E2E, která údržbový běh neměřil živě, protože by potřebovala zápis mimo stálé Povolení (spec B2): jen když nějaká jsou.
@@ -705,8 +770,17 @@ const zastaveniAgenti = () => {
 const selhani = (faze, detail, x = {}) => { if (agentiDole) return zastaveniAgenti(); log(`kolečko selhalo ve fázi ${faze}: ${S(detail).slice(0, 200)}`); return navrat('selhalo', faze, detail, x) }
 // Selhání deploye mimo kód (přihlášení CLI, oprávnění, výpadek platformy) zastaví běh jako deploy-infra: oprava kódu nepomůže, čeká se na člověka.
 // Odklad nasazení (1.7.0) není selhání: kolečko zastaví s časem nejdriv a orchestrátor ho na nejdriv obnoví od fáze deploy.
+const nenasazeno = d => !!d && ['failed', 'odlozeno', 'bez-slotu'].includes(d.stav)
 const selhaniDeploye = (d, k, pred = '') => {
   sberSecurity(d)
+  // Žádný volný slot (projekt se slotem, jako ve stavbě): kolečko zastaví s fází ceka-na-slot, bez infra a bez nejdriv. Kdy se slot
+  // uvolní, blok neví; čekání a obnovu od fáze deploy řeší orchestrátor nebo člověk. Mimo projekt se slotem sem stav bez-slotu nedojde
+  // (normDeploy ho vede jako failed).
+  if (d && d.stav === 'bez-slotu') {
+    const duvod = S(d.duvod).trim() || 'žádný volný slot'
+    log(`kolečko zastaveno: čeká na slot (${duvod.slice(0, 160)}); čeká na obnovu od fáze deploy`)
+    return navrat('zastaveno', 'ceka-na-slot', `${pred}${duvod}`)
+  }
   // Odklad bez platného času nejdriv (revize 1.7.0, jako ve stavbě) nemá na kdy naplánovat obnovu: zastaví jako infra selhání.
   if (d && d.stav === 'odlozeno' && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(S(d.nejdriv).trim())) {
     log(`deploy kolečka vrátil odklad bez platného nejdriv („${S(d.nejdriv).trim()}“): zastaví jako infra selhání, obnovu nemá na kdy naplánovat`)
@@ -938,7 +1012,7 @@ const bezpecnostniOpravy = xs => (xs || []).length ? ` Bezpečnostní opravy: ${
 const commit = (faze, zprava, ph, secOpravy) => runSePredavkou(`${ramec}
 
 Úkol: commit změn kolečka po fázi „${faze}“, režim commit-only.${bezpecnostniOpravy(secOpravy)} Jeden commit na vize větvi se zprávou „${zprava}“ se zbylými změnami kolečka (kód, testy, docs/e2e/kolecko.md, docs/journal.md, docs/follow-ups.md, docs/vize-spory.md). docs/reviews/ a markery jsou gitignorované. Když pracovní strom nemá co commitnout, necommituj a vrať stav commit-only, hash HEAD a duvod „beze změn“. Nenasazuj. Po commitu zkontroluj git status a netrackované soubory kolečka jmenuj v návratu.${obnovaVeta(ph, true)}`,
-  { label: `commit:kolečko:${faze}`, phase: ph, agentType: 'dev-pipeline:deploy', schema: DEPLOY, ...M.sonM })
+  { label: `commit:kolečko:${faze}`, phase: ph, agentType: 'dev-pipeline:deploy', schema: DEPLOY, ...M.sonM }).then(d => bezSlotuJakoSelhani(d, false))
 
 // Kolečko zapisuje nasazení jako stavba (1.6.0): bez zápisu bral další deploy bázi diffu z posledního zápisu řezu a řez 11 v běhu
 // web-rijen nasadil API a admin znovu.
@@ -948,9 +1022,14 @@ const zapisNasazeni = `${cwd}/docs/e2e/kolecko-nasazeni.md`
 const ODKLAD = 'Zakázané okno, runbook a pokyny majitele přečti jako první, před commitem. Když podle nich nasazení nesmí proběhnout dřív než za ~60 minut (včetně rezervy okna), nic necommituj ani nenasazuj a vrať stav odlozeno s nejdriv (ISO 8601 s časovou zónou) a duvod; commit vrať, jen když už existuje. Odklad není infra selhání; okno nebo podmínku, které i s rezervou skončí do ~60 minut, přečkej čekací smyčkou.'
 // Jediná cesta k build verzi po bráně (1.11.0, spec A2, jako ve stavbě): sed měnil strom a marker přestal sedět, git commit pak pustil plnou suitu znovu.
 const ZVEDNI = `Build verzi zvedni jen příkazem \`bash ${a.plugin_root ? `${a.plugin_root}/scripts/verify-marker.sh` : 'scripts/verify-marker.sh pluginu dev-pipeline'} --zvedni ${cwd} <soubor> <stará> <nová>\`, nikdy sedem: přenese marker zelené brány.`
+// Nasazení na zkušební slot (projekt se slotem, jen když kolečko opravdu nasazuje): slot si agent bere jako první krok skriptem
+// dalkove.py, jediným místem volby slotu; po nasazeních staveb hlásí nástroj projektu slot jako obsazený tímto během a skript ho pozná
+// jako náš. Brána nasazení projektu chce čistý strom a počítá i nesledované soubory, proto commit kolečka bere celé docs/.
+const SLOT_VEZMI = ` V projektu se zkušebním slotem jde nasazení kolečka na slot: produkce se nedotýkej, větev do ${base} neslučuj a příkaz nasazení z runbooku spouštěj výhradně s prostředím slotu. Dřív než cokoli jiného (před oknem i commitem) pusť mimo sandbox \`${dalkove} slot vezmi ${cwd}\`. Při kódu 0 vypíše řádek „slot: <jméno> …“ a adresy slotu: slot patří tomuto běhu, i když ho nástroj projektu vede jako obsazený (obsadily ho stavby téhož běhu), a jeho jméno vrať v poli slot. Při kódu 4 běh slot nemá (žádný volný, nebo držený slot nese cizí commit): necommituj, nenasazuj a vrať stav bez-slotu s posledním řádkem výstupu v duvod. Při kódu 2 (stav slotu nejde přečíst), při jakémkoli jiném kódu, pádu skriptu nebo výstupu bez řádku „slot:“ necommituj, nenasazuj a vrať failed s infra: true, infra_trida: clovek a výstupem příkazu v duvod.`
+const SLOT_STROM = ' Brána nasazení na slot počítá i nesledované soubory a strom musí zůstat čistý po celé nasazení: do commitu kolečka vezmi celé docs/ včetně rozpracovaných dokumentů řezů a před příkazem nasazení ověř prázdný `git status --porcelain`. Dokud nasazení běží, do stromu nepiš a zápis nasazení napiš až po posledním příkazu nasazení. Když příkaz nasazení skončí na změně stromu, která je jen v docs/, commitni ji zprávou „docs: dokumenty běhu“ a nasazení pusť znovu, nejvýš dvakrát. Poslední řádek příkazu nasazení a řádek zkoušky kritických cest opiš do zápisu nasazení doslova.'
 const deploy = (k, pozn, secOpravy, noveKroky = []) => runSePredavkou(`${ramec}
 
-Úkol: nasazení kolečka (běh ${k}).${bezpecnostniOpravy(secOpravy)} Po kontrole okna (níž) commit zbylých změn na vize větvi, když nějaké jsou: „kolecko: ${pozn}“. ${ZVEDNI} ${!runtimeDopad ? 'Projekt nasazuje uživatel: skonči commitem (nebo hashem HEAD při stromu beze změn), stav commit-only.' : `Deploy podle deploy konfigurace projektu${runbook ? ` (runbook: ${runbook})` : ' (sekce Deploy v CLAUDE.md projektu nebo docs/deploy.md)'}: marker docs/.deploy-unlocked vytvoř samostatným příkazem před deployem, počkej na terminální stav platformy (SUCCESS/FAILED/CRASHED) a vrať dva nezávislé doklady, že běží. Cíle nasazení urči podle mapy cesta → cíl z runbooku nad změnami od báze (git diff --name-only <báze>..HEAD), nikdy podle diffu jednoho commitu: báze je poslední commit se zprávou „zápis nasazení“ (git log --grep 'zápis nasazení' -1 --format=%H), když žádný není, git merge-base HEAD ${base}. Pravidlo git diff --stat <báze>..HEAD -- apps packages s importy změněných balíčků je jen záloha pro runbook bez mapy. Do cílů zahrň i ty, které nasadily stavby tohoto běhu (zápisy nasazení řezů ${cwd}/docs/e2e/rez-*-nasazeni*.md, řádky „příkaz:“): cíl ze zápisu, jehož cest se diff od báze dotkl, nasaď taky. Nasaď každý cíl, kterého se diff dotkl (i ten, který řez nenasadil), příkazem z runbooku i s prostředím a přepínači, které předepisuje, a pole health začni řádkem „aplikace: <app>@<verze nebo deployment id> nasazeno | <app> nenasazeno (<důvod z diffu>) | …“. Po nasazení pořiď u každého cíle doklad prostředí, který předepisuje runbook (cíl běží v prostředí, které runbook jmenuje), a uveď ho v health; doklad, který nesedí, je failed s důvodem. Zkoušku kritických cest pouští nasazovací příkaz projektu sám před přepnutím provozu: sám ji nepouštěj, její výsledek opiš z výstupu příkazu podle runbooku do kriticke_cesty (stav prosly nebo selhaly, v detail počet cest a první selhaná) a do zápisu nasazení řádkem „Kritické cesty: prošly | selhaly | projekt nemá“ s detailem. Když projekt zkoušku nemá nebo ji nasazovací příkaz nepustil, vrať stav projekt-nema a v detail napiš, co ve výstupu chybí. Zkouška, která selhala, je failed bez infra.${kritickeSeznam ? ` Seznam kritických cest projektu: ${kritickeSeznam}.` : ''} Zápis nasazení kolečka (čas, commit, co se nasadilo, u každého cíle řádek „příkaz: <příkaz doslova, jak jsi ho spustil>“ s hodnotou tajemství nahrazenou jménem proměnné, řádek kritických cest, doklady; další nasazení kolečka připiš pod předchozí) zapiš do ${zapisNasazeni} a commitni ho samostatně zprávou „kolecko: zápis nasazení“ až po commitu kolečka; vrať report_path, commit_zapisu a příkazy po cílech v prikazy. Do zápisu přidej řádek „Dveře: jednosměrné | obousměrné · Dosah: <web | admin | data | zóna | platforma>“ (jednosměrné, když nasazení nese migraci, zápis podle Povolení, odeslání zprávy, mazání nebo cokoli, co jeden revert nevrátí) a totéž vrať v dvere a dosah.${noveKroky.length ? ` Oprava po E2E vyžaduje nový krok po nasazení s oporou v Povolení: ${noveKroky.map(kr => `${kr.krok} (důvod: ${kr.duvod}; opora: ${kr.opora})`).join(' | ').slice(0, 1200)}; proveď ho po nasazení v účelu a hranicích citované opory a uveď ho v zápisu nasazení.` : ''} ${CERSTVA_ROZHODNUTI} Pole commit je commit kolečka, ne commit zápisu. Selhání mimo kód kolečka vrať jako failed s infra: true a infra_trida: clovek (přihlášení nebo účet CLI, oprávnění, token, limit tarifu) nebo platforma (pauza nasazení, 5xx, incident na status stránce platformy; důkaz citací v duvod). ${deployOkno ? `Zakázané okno nasazení: ${deployOkno}; když do něj spadáš, počkej do jeho konce a ještě 10 minut rezervy, jen když to celé trvá nejvýš ~60 minut; jinak odklad (níže).` : 'Zakázané okno nasazení z runbooku respektuj s rezervou deseti minut.'} ${ODKLAD}${appPristup ? ` Pokyny majitele k prostředí a nasazení jsou závazné a mají přednost před skripty repa (skript, který nasazuje jinam nebo jinak, než pokyny říkají, nepoužij nebo doplň o správné parametry): ${appPristup}.` : ''}${hypNasazeni ? ` Pokyny orchestrátora k tomuto nasazení, doslova: „${hypNasazeni}“. Proveď je spolu s runbookem; když odporují runbooku nebo pokynům majitele, mezi nimi nevybírej: nic nenasazuj a vrať failed s infra: true, infra_trida: clovek a důvodem, který jmenuje pokyn i místo, se kterým se rozchází.` : ''}`} Formátovací kontrolu pouštěj jen nad soubory, které commituješ. Nikdy si nedomýšlej postup, který projekt nedokumentuje.${obnovaVeta('Deploy a E2E', true)}`,
+Úkol: nasazení kolečka (běh ${k}).${maSlot ? SLOT_VEZMI : ''}${bezpecnostniOpravy(secOpravy)} Po kontrole okna (níž) commit zbylých změn na vize větvi, když nějaké jsou: „kolecko: ${pozn}“. ${ZVEDNI} ${!runtimeDopad ? 'Projekt nasazuje uživatel: skonči commitem (nebo hashem HEAD při stromu beze změn), stav commit-only.' : `Deploy podle deploy konfigurace projektu${runbook ? ` (runbook: ${runbook})` : ' (sekce Deploy v CLAUDE.md projektu nebo docs/deploy.md)'}: marker docs/.deploy-unlocked vytvoř samostatným příkazem před deployem, počkej na terminální stav platformy (SUCCESS/FAILED/CRASHED) a vrať dva nezávislé doklady, že běží.${maSlot ? SLOT_STROM : ''} Cíle nasazení urči podle mapy cesta → cíl z runbooku nad změnami od báze (git diff --name-only <báze>..HEAD), nikdy podle diffu jednoho commitu: báze je poslední commit se zprávou „zápis nasazení“ (git log --grep 'zápis nasazení' -1 --format=%H), když žádný není, git merge-base HEAD ${base}. Pravidlo git diff --stat <báze>..HEAD -- apps packages s importy změněných balíčků je jen záloha pro runbook bez mapy. Do cílů zahrň i ty, které nasadily stavby tohoto běhu (zápisy nasazení řezů ${cwd}/docs/e2e/rez-*-nasazeni*.md, řádky „příkaz:“): cíl ze zápisu, jehož cest se diff od báze dotkl, nasaď taky. Nasaď každý cíl, kterého se diff dotkl (i ten, který řez nenasadil), příkazem z runbooku i s prostředím a přepínači, které předepisuje, a pole health začni řádkem „aplikace: <app>@<verze nebo deployment id> nasazeno | <app> nenasazeno (<důvod z diffu>) | …“. Po nasazení pořiď u každého cíle doklad prostředí, který předepisuje runbook (cíl běží v prostředí, které runbook jmenuje), a uveď ho v health; doklad, který nesedí, je failed s důvodem. Zkoušku kritických cest pouští nasazovací příkaz projektu sám před přepnutím provozu: sám ji nepouštěj, její výsledek opiš z výstupu příkazu podle runbooku do kriticke_cesty (stav prosly, selhaly nebo neuplne, v detail počet cest a první selhaná nebo nezměřená) a do zápisu nasazení řádkem „Kritické cesty: prošly | selhaly | neúplné | projekt nemá“ s detailem. Stav prosly vrať jen tehdy, když ho řádek zkoušky ve výstupu příkazu uvádí; neuplne znamená, že zkouška neprošla všechny cesty. Když projekt zkoušku nemá nebo ji nasazovací příkaz nepustil, vrať stav projekt-nema a v detail napiš, co ve výstupu chybí. Zkouška, která selhala nebo je neúplná, je failed bez infra.${kritickeSeznam ? ` Seznam kritických cest projektu: ${kritickeSeznam}.` : ''} Zápis nasazení kolečka (čas, commit, co se nasadilo, u každého cíle řádek „příkaz: <příkaz doslova, jak jsi ho spustil>“ s hodnotou tajemství nahrazenou jménem proměnné, řádek kritických cest, doklady; další nasazení kolečka připiš pod předchozí) zapiš do ${zapisNasazeni} a commitni ho samostatně zprávou „kolecko: zápis nasazení“ až po commitu kolečka; vrať report_path, commit_zapisu a příkazy po cílech v prikazy. Do zápisu přidej řádek „Dveře: jednosměrné | obousměrné · Dosah: <web | admin | data | zóna | platforma>“ (jednosměrné, když nasazení nese migraci, zápis podle Povolení, odeslání zprávy, mazání nebo cokoli, co jeden revert nevrátí) a totéž vrať v dvere a dosah.${noveKroky.length ? ` Oprava po E2E vyžaduje nový krok po nasazení s oporou v Povolení: ${noveKroky.map(kr => `${kr.krok} (důvod: ${kr.duvod}; opora: ${kr.opora})`).join(' | ').slice(0, 1200)}; proveď ho po nasazení v účelu a hranicích citované opory a uveď ho v zápisu nasazení.` : ''} ${CERSTVA_ROZHODNUTI} Pole commit je commit kolečka, ne commit zápisu. Selhání mimo kód kolečka vrať jako failed s infra: true a infra_trida: clovek (přihlášení nebo účet CLI, oprávnění, token, limit tarifu) nebo platforma (pauza nasazení, 5xx, incident na status stránce platformy; důkaz citací v duvod). ${deployOkno ? `Zakázané okno nasazení: ${deployOkno}; když do něj spadáš, počkej do jeho konce a ještě 10 minut rezervy, jen když to celé trvá nejvýš ~60 minut; jinak odklad (níže).` : 'Zakázané okno nasazení z runbooku respektuj s rezervou deseti minut.'} ${ODKLAD}${appPristup ? ` Pokyny majitele k prostředí a nasazení jsou závazné a mají přednost před skripty repa (skript, který nasazuje jinam nebo jinak, než pokyny říkají, nepoužij nebo doplň o správné parametry): ${appPristup}.` : ''}${hypNasazeni ? ` Pokyny orchestrátora k tomuto nasazení, doslova: „${hypNasazeni}“. Proveď je spolu s runbookem; když odporují runbooku nebo pokynům majitele, mezi nimi nevybírej: nic nenasazuj a vrať failed s infra: true, infra_trida: clovek a důvodem, který jmenuje pokyn i místo, se kterým se rozchází.` : ''}`} Formátovací kontrolu pouštěj jen nad soubory, které commituješ. Nikdy si nedomýšlej postup, který projekt nedokumentuje.${obnovaVeta('Deploy a E2E', true)}`,
   { label: `deploy:kolečko:${k}`, phase: 'Deploy a E2E', agentType: 'dev-pipeline:deploy', schema: DEPLOY, ...M.sonM }).then(normDeploy)
 
 // Živý systém (1.12.0, spec A6, jako ve stavbě): Povolení se dává na účel a hranice, ne na počet zápisů; zápis mimo ně verifikátor neprovede
@@ -967,7 +1046,7 @@ const PASTI_CTI = `Stránku pastí ověřování ${cwd}/docs/e2e/pasti.md, když
 const CEKANI_NA_CAS = '**Čekání na čas.** Kritérium, krok nebo scénář, který potřebuje data vznikající časem (provoz, plánované úlohy, činnost uživatelů, den, noc), změří běh nad daty, která sám vyrobí podle Povolení vize (ruční spuštění, testovací data, kratší okno), hned po nasazení. Na organický čas běh čeká jen tam, kde to vize výslovně vede jako rozhodnutí majitele s odhadem, o kolik hodin se běh prodlouží. Když Povolení výrobu dat nepokrývá, kritérium není „nesplnitelné v prostředí E2E“: je to otázka pro majitele (rozšířit Povolení, nebo čekat).'
 const sestavE2E = () => runSePredavkou(`${ramec}
 
-Úkol: ${jenKriteria.length ? `obnova přeměřuje jen vybraná kritéria podle značek, scénáře z minulého kola platí: soubor ${e2ePath} nepřepisuj ani nepřečíslovávej, jen z něj vrať kriterii a e2e_sekce. Když soubor chybí, ` : ''}sestav E2E scénáře kolečka do ${e2ePath}. Zdroje: commity kolečka (\`git log ${base}..HEAD --oneline\`, commity se zprávou „kolecko:“ a „fix(security):“ od začátku kolečka) s jejich \`--stat\`, reporty ${cisty(st.reports).slice(-8).join(', ') || 'kolečka'} (jen sekce opravených nálezů) a tail docs/journal.md. Pravidla kritérií podle ${a.plugin_root ? `${a.plugin_root}/agents/prd.md` : 'agenta prd pluginu dev-pipeline'} (sekce Akceptační kritéria a E2E scénáře): každé kritérium na viditelném chování, záporné kritérium jmenuje šev, u čísel dotaz k přepočtu místo holé hodnoty, žádné výčty jmen souborů ani opsaná čísla, žádné kritérium závislé na commitu. Pokryj: každou opravu kolečka s dopadem na uživatele nebo data (regrese) a smoke průchod ploch, ${udrzba ? 'kterých se dotkly opravy tohoto běhu (commity kolečka)' : 'kterých se vize dotkla (z journalu)'}, nejvýš 20 kritérií. Když kolečko nezměnilo kód, napiš jen smoke průchod do 5 kritérií. Kritéria čísluj AK1, AK2 … (nikdy K: K jsou části řezu) a každé začni názvem do 6 slov: „**AKn Název.** …“. Rozděl je do sekcí nadpisem ## po plochách a sekce vrať v e2e_sekce s počtem kritérií a odhadem doba_min, u sekce s čekáním i cekani_min, u sekce, kterou nejde měřit souběžně, bez_soubehu, a oblasti. ${CEKANI_NA_CAS} Povolení si přečti ze sekce „Mantinely a Povolení“ vize ${a.vize}. ${ZIVY_SCENARE} Kritérium nad populací, která vzniká časem (běhy plánovaných úloh, provoz, činnost uživatelů), buď vyrobí ve scénáři přípravný krok po nasazení kolečka ručním během podle Povolení (citace Povolení, počet běhů, odhad doby), nebo ho nenapiš a vrať ${udrzba ? 'v jen_testem' : 'v rozhodnuti s důvodem'}; za neměřitelné ho nikdy nepiš.${udrzba ? ' Údržbový běh Povolení nerozšiřuje a majitele se na ně neptá, proto tu otázka pro majitele neplatí: kritérium, jehož živé změření by potřebovalo zápis nebo výrobu dat mimo Povolení dokumentu údržby, do scénářů nepiš, nevracej ho v rozhodnuti a vrať ho v jen_testem (kritérium a proč, jednou větou); jeho opravu dokládá jen test.' : ''} Nic jiného needituj.`,
+Úkol: ${jenKriteria.length ? `obnova přeměřuje jen vybraná kritéria podle značek, scénáře z minulého kola platí: soubor ${e2ePath} nepřepisuj ani nepřečíslovávej, jen z něj vrať kriterii a e2e_sekce. Když soubor chybí, ` : ''}sestav E2E scénáře kolečka do ${e2ePath}. Zdroje: commity kolečka (\`git log ${base}..HEAD --oneline\`, commity se zprávou „kolecko:“ a „fix(security):“ od začátku kolečka) s jejich \`--stat\`, reporty ${cisty(st.reports).slice(-8).join(', ') || 'kolečka'} (jen sekce opravených nálezů) a tail docs/journal.md. Pravidla kritérií podle ${a.plugin_root ? `${a.plugin_root}/agents/prd.md` : 'agenta prd pluginu dev-pipeline'} (sekce Akceptační kritéria a E2E scénáře): každé kritérium na viditelném chování, záporné kritérium jmenuje šev, u čísel dotaz k přepočtu místo holé hodnoty, žádné výčty jmen souborů ani opsaná čísla, žádné kritérium závislé na commitu. Pokryj: každou opravu kolečka s dopadem na uživatele nebo data (regrese) a smoke průchod ploch, ${udrzba ? 'kterých se dotkly opravy tohoto běhu (commity kolečka)' : 'kterých se vize dotkla (z journalu)'}, nejvýš 20 kritérií. Když kolečko nezměnilo kód, napiš jen smoke průchod do 5 kritérií. Kritéria čísluj AK1, AK2 … (nikdy K: K jsou části řezu) a každé začni názvem do 6 slov: „**AKn Název.** …“. Rozděl je do sekcí nadpisem ## po plochách a sekce vrať v e2e_sekce s počtem kritérií a odhadem doba_min, u sekce s čekáním i cekani_min, u sekce, kterou nejde měřit souběžně, bez_soubehu, a oblasti. ${CEKANI_NA_CAS} Povolení si přečti ze sekce „Mantinely a Povolení“ vize ${a.vize}. ${ZIVY_SCENARE} Kritérium nad populací, která vzniká časem (běhy plánovaných úloh, provoz, činnost uživatelů), buď vyrobí ve scénáři přípravný krok po nasazení kolečka ručním během podle Povolení (citace Povolení, počet běhů, odhad doby), nebo ho nenapiš a vrať ${udrzba ? 'v jen_testem' : 'v rozhodnuti s důvodem'}; za neměřitelné ho nikdy nepiš.${maSlot ? ' Nasazeno je na zkušebním slotu, ne na produkci: scénáře piš proti slotu a jeho adresu do nich nepiš napevno (verifikátor si ji zjistí); krok, který smí proběhnout až na produkci, do scénářů nepatří.' : ''}${udrzba ? ' Údržbový běh Povolení nerozšiřuje a majitele se na ně neptá, proto tu otázka pro majitele neplatí: kritérium, jehož živé změření by potřebovalo zápis nebo výrobu dat mimo Povolení dokumentu údržby, do scénářů nepiš, nevracej ho v rozhodnuti a vrať ho v jen_testem (kritérium a proč, jednou větou); jeho opravu dokládá jen test.' : ''} Nic jiného needituj.`,
   { label: 'e2e-scénáře:kolečko', phase: 'Deploy a E2E', agentType: 'general-purpose', schema: SESTAV, ...M.opusM })
 
 // Skupiny sekcí (1.11.0, spec G1, jako ve stavbě): sekce s odhadem doby od nejdelší do skupin s cílem ~20 min a nejvýš 12 kritérii; sekce bez
@@ -1108,10 +1187,13 @@ const e2e = async (k, o = {}) => {
   return e2eProhlizec(k, { ...o, report: o.report || rep('e2e', k) })
 }
 const e2eNic = (x, k) => x && !x.chybi ? '' : x ? x.chybi : nic(`${runtimeDopad ? 'e2e' : 'kriteria'}:kolečko:${k}`, 'verifikátor')
+// E2E v projektu se slotem (jako ve stavbě): měří se proti adresám slotu, které vypíše skript dalkove.py, a verifikátor pořizuje snímky
+// „před“ (produkce) a „po“ (slot) do gitignorované složky projektu; hlášení přikládá jen soubory uvnitř projektu.
+const slotE2E = o => !maSlot ? '' : ` Nasazeno je na zkušebním slotu, ne na produkci: scénáře měř proti adresám slotu. Který slot běh drží a jeho adresy řekne \`${dalkove} slot stav ${cwd}\`; přístupovou bránou slotu projdeš podle CLAUDE.md projektu a pokynů k přístupu v tomto zadání. Pro hlášení pořiď snímky: u každé stránky${o.sekce ? ' svých sekcí' : ''}, kterou opravy kolečka viditelně mění, snímek „před“ z produkce (jen čtení, nic tam neměň) a „po“ ze slotu; desktop vždy, mobil jen kde se vzhled mění. Soubory PNG ulož do ${cwd}/docs/.dalkove/snimky/kolecko/ se jménem <stránka>-<pred|po>-<desktop|mobil>.png (sem, ne do scratchpadu) a vrať je v snimky (cesta od kořene projektu, popis, strana, zarizeni). Bez viditelné změny snímky nepořizuj.${o.fail ? ' V kole 2 foť znovu jen „po“ u stránek, které přeměřuješ; ostatní snímky kola 1 platí.' : ''}`
 const e2eProhlizec = (k, o) => runSePredavkou(`${ramec}
 
-Úkol: E2E verifikace kolečka, kolo ${k}${o.sekce ? ` (verifikátor ${o.cast} z ${o.pocet}${o.samostatne ? '' : ' souběžných'})` : ''}: projdi scénáře z ${e2ePath} proti běžící aplikaci${appPristup ? ` (přístup: ${appPristup})` : ' (přístup podle CLAUDE.md projektu)'}${o.sekce ? `, ale VÝHRADNĚ sekce: ${o.sekce.join(' | ')}; ${o.samostatne ? 'ostatní sekce už ověřili ostatní verifikátoři a nad aplikací teď běžíš sám' : 'ostatní verifikátoři souběžně ověřují ostatní sekce nad touž aplikací'}, do jejich dat nesahej` : ''}${o.jen ? `. Obnova: přeměř VÝHRADNĚ tato kritéria: ${o.jen.join(' | ')}; ostatní verdikty se přebírají z minulého kola, jejich plochy neměř a do seznamů kritérií dej jen přeměřená` : ''}${o.fail ? `. Kolo 2 po opravě: přeměř VÝHRADNĚ kritéria, která v kole 1 selhala: ${o.fail.join(' | ')}; u ostatních jen ověř, že se jejich plocha načte bez chyby (smoke), verdikty z kola 1 nepřeměřuj a do seznamů kritérií dej jen přeměřená; smoke selhání vrať ve fail_kriteria s předponou „smoke:“` : ''}, verdikt per kritérium PASS / PASS-částečně / FAIL s důkazy do reportu ${o.report}. ${PASTI_CTI} Neověřuješ kód: nezakládej worktree, nic neinstaluj, nespouštěj testy ani typecheck. Prohlížeč bez okna (bez --headed), na konci agent-browser close. Nasazení není tvoje fáze: nic nenasazuješ a handoff nečteš; když nasazená revize není commit kolečka (shodu uznej i u pozdějšího commitu, který od něj mění jen docs/) nebo přihlášení nefunguje, vrať to v prostredi_nasazeni a kritéria neměř. Čísla přepočítej sám dotazem ze scénáře, nikdy je nepřebírej z journalu ani z reportů. Kritérium, které nejde poctivě vyhodnotit (nesplnitelné v prostředí E2E, koliduje s jiným kritériem nebo Ne-cílem vize, nález je předřezový a mimo rozsah), dej do vadna_kriteria s dokladem druhu; do fail ho nepočítej. Kritérium, jehož měření nejde provést kvůli prostředí (nestálá síť, chyba cizí služby, měřicí stanoviště je tento stroj proti produkci), vrať hned v tomto kole v prostredi s důkazem a návrhem (odkud měřit, nebo přijmout), ne jako FAIL. Vadu čitelnosti, která kritérium neshazuje, vrať v citelnost, ne jako FAIL. Každé změřené kritérium vrať v právě jednom seznamu (pass_kriteria jen značky, částečná, FAIL, vadná, prostředí), počty z nich skládá blok; závažné nálezy mimo kritéria (bezpečnost, data) vrať zvlášť od kosmetických. ${ZIVY_E2E}${udrzba ? ZIVY_UDRZBA : ''} ${CERSTVA_ROZHODNUTI} Testovací data s prefixem ${o.sekce ? `[E2E-${o.cast}]` : '[E2E]'}, po sobě ukliď.${obnovaVeta('Deploy a E2E')}`,
-  { label: `e2e:kolečko:${k}${o.sekce ? `:${o.cast}` : ''}`, phase: 'Deploy a E2E', agentType: 'dev-pipeline:e2e-verifier', schema: E2E, ...M.opusM }).then(sberJenTestem)
+Úkol: E2E verifikace kolečka, kolo ${k}${o.sekce ? ` (verifikátor ${o.cast} z ${o.pocet}${o.samostatne ? '' : ' souběžných'})` : ''}: projdi scénáře z ${e2ePath} proti běžící aplikaci${appPristup ? ` (přístup: ${appPristup})` : ' (přístup podle CLAUDE.md projektu)'}${o.sekce ? `, ale VÝHRADNĚ sekce: ${o.sekce.join(' | ')}; ${o.samostatne ? 'ostatní sekce už ověřili ostatní verifikátoři a nad aplikací teď běžíš sám' : 'ostatní verifikátoři souběžně ověřují ostatní sekce nad touž aplikací'}, do jejich dat nesahej` : ''}${o.jen ? `. Obnova: přeměř VÝHRADNĚ tato kritéria: ${o.jen.join(' | ')}; ostatní verdikty se přebírají z minulého kola, jejich plochy neměř a do seznamů kritérií dej jen přeměřená` : ''}${o.fail ? `. Kolo 2 po opravě: přeměř VÝHRADNĚ kritéria, která v kole 1 selhala: ${o.fail.join(' | ')}; u ostatních jen ověř, že se jejich plocha načte bez chyby (smoke), verdikty z kola 1 nepřeměřuj a do seznamů kritérií dej jen přeměřená; smoke selhání vrať ve fail_kriteria s předponou „smoke:“` : ''}, verdikt per kritérium PASS / PASS-částečně / FAIL s důkazy do reportu ${o.report}. ${PASTI_CTI}${slotE2E(o)} Neověřuješ kód: nezakládej worktree, nic neinstaluj, nespouštěj testy ani typecheck. Prohlížeč bez okna (bez --headed), na konci agent-browser close. Nasazení není tvoje fáze: nic nenasazuješ a handoff nečteš; když nasazená revize není commit kolečka (shodu uznej i u pozdějšího commitu, který od něj mění jen docs/) nebo přihlášení nefunguje, vrať to v prostredi_nasazeni a kritéria neměř. Čísla přepočítej sám dotazem ze scénáře, nikdy je nepřebírej z journalu ani z reportů. Kritérium, které nejde poctivě vyhodnotit (nesplnitelné v prostředí E2E, koliduje s jiným kritériem nebo Ne-cílem vize, nález je předřezový a mimo rozsah), dej do vadna_kriteria s dokladem druhu; do fail ho nepočítej. Kritérium, jehož měření nejde provést kvůli prostředí (nestálá síť, chyba cizí služby, měřicí stanoviště je tento stroj proti produkci), vrať hned v tomto kole v prostredi s důkazem a návrhem (odkud měřit, nebo přijmout), ne jako FAIL. Vadu čitelnosti, která kritérium neshazuje, vrať v citelnost, ne jako FAIL. Každé změřené kritérium vrať v právě jednom seznamu (pass_kriteria jen značky, částečná, FAIL, vadná, prostředí), počty z nich skládá blok; závažné nálezy mimo kritéria (bezpečnost, data) vrať zvlášť od kosmetických. ${ZIVY_E2E}${udrzba ? ZIVY_UDRZBA : ''} ${CERSTVA_ROZHODNUTI} Testovací data s prefixem ${o.sekce ? `[E2E-${o.cast}]` : '[E2E]'}, po sobě ukliď.${obnovaVeta('Deploy a E2E')}`,
+  { label: `e2e:kolečko:${k}${o.sekce ? `:${o.cast}` : ''}`, phase: 'Deploy a E2E', agentType: 'dev-pipeline:e2e-verifier', schema: E2E, ...M.opusM }).then(sberJenTestem).then(r => sberSnimku(r, `E2E ${k}${o.sekce ? ` verifikátor ${o.cast}` : ''}`))
 const e2eKriteriaKolecka = k => runSePredavkou(`${ramec}
 
 Úkol: kolečko nemá runtime dopad (projekt nasazuje uživatel). Projdi kritéria z ${e2ePath} bod po bodu a každé dolož konkrétním důkazem (výstup příkazu, existence a obsah souboru, spuštěný test), verdikt per kritérium do ${rep('e2e', k)}. Kritérium, které nejde poctivě vyhodnotit, dej do vadna_kriteria s dokladem druhu, do fail ho nepočítej. Dočasné artefakty po sobě ukliď, pracovní strom nech čistý. Každé kritérium vrať v právě jednom seznamu (pass_kriteria jen značky, částečná, FAIL, vadná), počty z nich skládá blok.${obnovaVeta('Deploy a E2E')}`,
@@ -1179,7 +1261,7 @@ const celySeznam = xs => JSON.stringify((xs || []).map(x => { const t = typeof x
 // Závěr ověří hashe bezpečnostních commitů: v bez-dluhu fix agent hlásil commit, který nevznikl, a blok to nepoznal (řez 23).
 const close = souhrn => runSePredavkou(`${ramec}
 
-Úkol: závěr kolečka.${souhrn.security.length ? ` (0) Ověř bezpečnostní commity kolečka ${souhrn.security.join(', ')}: git cat-file -t <hash> musí vrátit commit; který ho nevrátí, vrať v chybejici_commity a v journalu ho uveď jako chybějící; hash nikdy nedopočítávej.` : ''} (1) Připoj do docs/journal.md heredocem záznam „Review kolečko“: datum, nálezy per kolo (${souhrn.kola}), co zásadního se změnilo (commity ${souhrn.commity.join(', ') || 'žádné'}), kolik přinesla která bezpečnostní metodika (${souhrn.metodiky}), odmítnuté nálezy s důvodem: ${celySeznam(souhrn.odmitnute)}${souhrn.jinak.length ? `, opravy jinak, než nález tvrdil: ${celySeznam(souhrn.jinak)}` : ''}, sporné položky a vadná kritéria k rozhodnutí uživatele: ${celySeznam(souhrn.rozhodnuti)}, E2E ${souhrn.e2e}. (2) Připoj do docs/follow-ups.md pod nadpis „## Kolečko“ tyto položky (jedna odrážka = jedna, s kontextem, bez duplicit proti existujícím; každá začíná značkami „[kolečko · <oblast>] [<osud>]“, které položky už nesou: oblast „obecné“ nebo „review“ nahraď modulem nebo plochou ze slovníku projektu, osud (rozhodnutí | oprava | nápad | obsah) nech, chybí-li, doplň, a text položky s osudem rozhodnutí začni „rozhodne majitel:“ (Cíl, Ne-cíl, Rozhodnutí, Povolení, právní nebo obsahová věc) nebo „rozhodne orchestrátor:“ (ostatní), když ho nenese, obojí podle ${tvar}, sekce Follow-ups): ${celySeznam(souhrn.follow_ups)}. Položku „zlevnit stráž: <test>“ vynech, když ji follow-ups pro tentýž test už otevřenou nesou.${souhrn.dluh.length ? ` (2b) Položky dluhu opravené vlnou kolečka přeškrtni ve follow-ups tvarem ~~…~~ VYŘEŠENO <dnešní datum>: kolečko (hledej je podle textu): ${celySeznam(souhrn.dluh)}.` : ''}${souhrn.dluhUz.length ? ` (2c) Položky dluhu, které vlna ověřila jako už vyřešené nebo bezpředmětné, přeškrtni tvarem ~~…~~ VYŘEŠENO <dnešní datum>: už vyřešeno (ověřilo kolečko) (hledej je podle textu): ${celySeznam(souhrn.dluhUz)}.` : ''} (3) Pusť formátovač projektu na dotčené docs/*.md, když ho projekt má. (3b) Pusť kontroly projektu, které míří na dokumenty běhu v docs/ (follow-ups, journal, stráže nad textem; brána je vynechává): které to jsou a jak se pouštějí, přečti z pre-commit hooku projektu a z CLAUDE.md nebo runbooku. Porušení, které způsobil tvůj zápis z kroků (1) až (2c), oprav a formátovač i kontrolu pusť znovu; ostatní porušení neopravuj a vrať je v kontroly_docs, jedno na položku (kontrola, soubor a řádek, co hlásí). Když projekt takové kontroly nemá, vrať kontroly_docs prázdné. (4) Vytvoř marker \`touch ${cwd}/docs/.review-passed\` a ověř, že existuje. (5) Smaž docs/.deploy-unlocked, když existuje. (6) Zapiš do ${cwd}/docs/.vysledek-kolecko.json (soubor celý přepiš) přesně tento JSON, beze změny a bez zkracování: ${JSON.stringify({ follow_ups: souhrn.follow_ups, odmitnute: souhrn.odmitnute, reports: souhrn.reports, dluh_opraveno: souhrn.dluh, dluh_uz_vyreseno: souhrn.dluhUz, kandidati_minirezu: st.kandidati, prostredi: dedupR(st.prostredi), rozhodnuti: souhrn.rozhodnuti, spory: cisty(st.spory), prikazy: st.prikazy, kriticke_cesty: st.kritickeCesty, dluh: st.dluh, jen_testem: cisty(st.jenTestem) })}; cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné). Necommituj (commituje další krok), do kódu nesahej.`,
+Úkol: závěr kolečka.${souhrn.security.length ? ` (0) Ověř bezpečnostní commity kolečka ${souhrn.security.join(', ')}: git cat-file -t <hash> musí vrátit commit; který ho nevrátí, vrať v chybejici_commity a v journalu ho uveď jako chybějící; hash nikdy nedopočítávej.` : ''} (1) Připoj do docs/journal.md heredocem záznam „Review kolečko“: datum, nálezy per kolo (${souhrn.kola}), co zásadního se změnilo (commity ${souhrn.commity.join(', ') || 'žádné'}), kolik přinesla která bezpečnostní metodika (${souhrn.metodiky}), odmítnuté nálezy s důvodem: ${celySeznam(souhrn.odmitnute)}${souhrn.jinak.length ? `, opravy jinak, než nález tvrdil: ${celySeznam(souhrn.jinak)}` : ''}, sporné položky a vadná kritéria k rozhodnutí uživatele: ${celySeznam(souhrn.rozhodnuti)}, E2E ${souhrn.e2e}. (2) Připoj do docs/follow-ups.md pod nadpis „## Kolečko“ tyto položky (jedna odrážka = jedna, s kontextem, bez duplicit proti existujícím; každá začíná značkami „[kolečko · <oblast>] [<osud>]“, které položky už nesou: oblast „obecné“ nebo „review“ nahraď modulem nebo plochou ze slovníku projektu, osud (rozhodnutí | oprava | nápad | obsah) nech, chybí-li, doplň, a text položky s osudem rozhodnutí začni „rozhodne majitel:“ (Cíl, Ne-cíl, Rozhodnutí, Povolení, právní nebo obsahová věc) nebo „rozhodne orchestrátor:“ (ostatní), když ho nenese, obojí podle ${tvar}, sekce Follow-ups): ${celySeznam(souhrn.follow_ups)}. Položku „zlevnit stráž: <test>“ vynech, když ji follow-ups pro tentýž test už otevřenou nesou.${souhrn.dluh.length ? ` (2b) Položky dluhu opravené vlnou kolečka přeškrtni ve follow-ups tvarem ~~…~~ VYŘEŠENO <dnešní datum>: kolečko (hledej je podle textu): ${celySeznam(souhrn.dluh)}.` : ''}${souhrn.dluhUz.length ? ` (2c) Položky dluhu, které vlna ověřila jako už vyřešené nebo bezpředmětné, přeškrtni tvarem ~~…~~ VYŘEŠENO <dnešní datum>: už vyřešeno (ověřilo kolečko) (hledej je podle textu): ${celySeznam(souhrn.dluhUz)}.` : ''} (3) Pusť formátovač projektu na dotčené docs/*.md, když ho projekt má. (3b) Pusť kontroly projektu, které míří na dokumenty běhu v docs/ (follow-ups, journal, stráže nad textem; brána je vynechává): které to jsou a jak se pouštějí, přečti z pre-commit hooku projektu a z CLAUDE.md nebo runbooku. Porušení, které způsobil tvůj zápis z kroků (1) až (2c), oprav a formátovač i kontrolu pusť znovu; ostatní porušení neopravuj a vrať je v kontroly_docs, jedno na položku (kontrola, soubor a řádek, co hlásí). Když projekt takové kontroly nemá, vrať kontroly_docs prázdné. (4) Vytvoř marker \`touch ${cwd}/docs/.review-passed\` a ověř, že existuje. (5) Smaž docs/.deploy-unlocked, když existuje. (6) Zapiš do ${cwd}/docs/.vysledek-kolecko.json (soubor celý přepiš) přesně tento JSON, beze změny a bez zkracování: ${JSON.stringify({ follow_ups: souhrn.follow_ups, odmitnute: souhrn.odmitnute, reports: souhrn.reports, dluh_opraveno: souhrn.dluh, dluh_uz_vyreseno: souhrn.dluhUz, kandidati_minirezu: st.kandidati, prostredi: dedupR(st.prostredi), rozhodnuti: souhrn.rozhodnuti, spory: cisty(st.spory), prikazy: st.prikazy, kriticke_cesty: st.kritickeCesty, dluh: st.dluh, jen_testem: cisty(st.jenTestem), ...(maSlot ? { slot: st.slot, snimky: snimkySeznam() } : {}) })}; cestu vrať ve vysledek_soubor (když zápis selže, nech pole prázdné). Necommituj (commituje další krok), do kódu nesahej.`,
   { label: 'závěr:kolečko', phase: 'Závěr', agentType: 'general-purpose', schema: CLOSE, ...M.sonM })
 
 // ---------- opravná vlna: opravy → brána → commit ----------
@@ -1682,7 +1764,7 @@ if (branaPlati) log(`brána před nasazením: poslední brána (po fázi ${zelen
 else { const bd = await brana('před nasazením', 'Deploy a E2E'); if (!bd.ok) return selhani('deploy', bd.detail) }
 let d = await deploy(1, 'nasazení oprav')
 if (!d) return selhaniDeploye(d, 1)
-if (d.stav === 'failed' || d.stav === 'odlozeno') { st.deploy = zapisDeploy(d); return selhaniDeploye(d, 1) }
+if (nenasazeno(d)) { st.deploy = zapisDeploy(d); return selhaniDeploye(d, 1) }
 sberCommit(d)
 st.deploy = zapisDeploy(d)
 log(`deploy: ${d.stav}, commit ${d.commit}`)
@@ -1812,7 +1894,7 @@ if (verdikt(e) === 'fail') {
   const nasadit = sOporou.length ? 'kod' : zasah
   if (nasadit === 'kod') {
     if (zasah === 'kod' || zasah === 'mimo') { const bo = await brana('oprava po E2E', 'Deploy a E2E'); if (!bo.ok) return selhani('e2e', `oprava po E2E neprošla bránou: ${bo.detail}`) }
-    const d2 = await deploy(2, 'oprava po E2E', secPoE2E, sOporou); if (!d2 || d2.stav === 'failed' || d2.stav === 'odlozeno') return selhaniDeploye(d2, 2)
+    const d2 = await deploy(2, 'oprava po E2E', secPoE2E, sOporou); if (!d2 || nenasazeno(d2)) return selhaniDeploye(d2, 2)
     sberCommit(d2); secPoE2E.length = 0
     d = d2; st.deploy = zapisDeploy(d)
   } else if (nasadit === 'mimo' || nasadit === 'docs') {
@@ -1888,7 +1970,7 @@ if ((e.zavazne_mimo_ak || []).length) {
     const d3 = await deploy(3, 'bezpečnostní oprava po E2E', [{ soubory: cestyZ(fs.zmenena_mista), popis: `závažné nálezy E2E mimo kritéria: ${e.zavazne_mimo_ak.join(' | ').slice(0, 600)}; oprava: ${cisty(fs.zmenena_mista).join('; ').slice(0, 400)}` }, ...secPoE2E])
     // Selhaný deploy bezpečnostní opravy je selhání kolečka i mimo infra: review_passed nesmí vzniknout a commit závěru by opravu
     // smetl do „kolecko: závěr“ bez fix(security) a bez nasazení (revize 1.4.0).
-    if (!d3 || d3.stav === 'failed' || d3.stav === 'odlozeno') { neopraveno(d3 && d3.stav === 'odlozeno' ? `nasazení opravy odloženo${S(d3.nejdriv).trim() ? ` do ${S(d3.nejdriv).trim()}` : ''}` : 'oprava je v pracovním stromě necommitnutá a nenasazená'); return selhaniDeploye(d3, 3, 'deploy bezpečnostní opravy po E2E: ') }
+    if (!d3 || nenasazeno(d3)) { neopraveno(d3 && d3.stav === 'odlozeno' ? `nasazení opravy odloženo${S(d3.nejdriv).trim() ? ` do ${S(d3.nejdriv).trim()}` : ''}` : d3 && d3.stav === 'bez-slotu' ? 'nasazení opravy čeká na volný slot' : 'oprava je v pracovním stromě necommitnutá a nenasazená'); return selhaniDeploye(d3, 3, 'deploy bezpečnostní opravy po E2E: ') }
     sberCommit(d3); d = d3; st.deploy = zapisDeploy(d)
   } else log('E2E: bezpečnostní oprava nic nezměnila, nálezy zůstávají jako follow-up')
 }

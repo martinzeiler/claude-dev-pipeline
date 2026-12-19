@@ -4,7 +4,8 @@
 # v --doplnit (s návodem na pokus), vynechání prázdných hodnot, _pole, podpříkaz rozhodnuti, odmítnutí args pro řez, jehož blok
 # běží (kód 6, --i-kdyz-bezi), stálá pole .run-args.json v souboru bloku a bez_review kolečka z výsledků stavby. 1.13.0: dluh
 # a od_commitu kolečka z markeru, faze, hypotezy.nasazeni, kriticke_cesty_seznam, bezpecnostni_dosah, zúžené puvodni,
-# podpříkaz prepocet, varování na zpětné lomítko a args kolečka údržbového běhu. Spusť: dev-pipeline/tests/skripty/args-bloku.sh
+# podpříkaz prepocet, varování na zpětné lomítko a args kolečka údržbového běhu. Stálé pole slot (projekt se zkušebním
+# slotem): do souboru všech tří bloků, tvar. Spusť: dev-pipeline/tests/skripty/args-bloku.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/args-bloku-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -467,6 +468,61 @@ o=$(ab kolecko "$proj" --doplnit '{"base":"main"}'); [ "$(j '[.dluh, has("rezim"
 o=$(ab kolecko "$proj" --doplnit '{"base":"main","rezim":"udrzba","dluh":"vse","faze":["dluh","bezpecnost"],"varky_dluhu":1}'); rc=$?
 [ $rc -eq 0 ] && [ "$(j '[.rezim, .dluh, .varky_dluhu]' "$kf")" = '["udrzba","vse",1]' ] && ok || ko "rezim-rucne: rc=$rc $o"
 rm -f "$proj/docs/.orchestrator-run" "$proj/docs/udrzba.md"
+
+# ---------- řízení na dálku: stálé pole slot ----------
+# Projekt se zkušebním slotem nese v docs/.run-args.json stálé pole slot {tabulka, stav, doklad, jmeno}: jde do souboru všech
+# tří bloků (i do _pole a _delky), hodnotu z výsledku PRD stavba nebere (mohla zastarat), --doplnit má přednost a nahrazuje
+# celý objekt. Jiný tvar (není objekt, chybí nebo je prázdná tabulka či stav, doklad nebo jmeno není řetězec, neznámý klíč)
+# končí kódem 2 a soubor bloku se nepřepíše; platí pro docs/.run-args.json, --doplnit i prepocet
+SLOT='{"tabulka":"packages/shared/src/sloty.json","stav":"node scripts/slot/slot.mjs stav","doklad":".cache/nasazeni/slot-<slot>-*.json","jmeno":"zk1"}'
+ra_slot() { jq -n --argjson s "$1" '{vize:"/p/docs/vize/v.md", slot:$s}' > "$proj/docs/.run-args.json"; }
+ra_slot "$SLOT"
+jq -n '{status:"completed", workflowName:"blok-prd", result:{ok:true, rez:"05", stavba:{rez:"05", prd_path:"/p/z.md", slot:{tabulka:"stara/tabulka.json", stav:"stary prikaz"}}}}' > "$wfd/wf_slot-13.json"
+o=$(ab stavba "$proj" 5 --prd-run wf_slot-13); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.slot, (._pole | index("slot") != null)]' "$sf")" = "[$SLOT,true]" ] && [ "$(shoda "$sf")" = 'true' ] && ok || ko "slot-stavba: rc=$rc $o $(j '.slot' "$sf")"
+o=$(ab prd "$proj" 5 --doplnit "{\"plan_row\":$ROW}"); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.slot.tabulka, .slot.jmeno, (._pole | index("slot") != null)]' "$proj/docs/.prd-05.json")" = '["packages/shared/src/sloty.json","zk1",true]' ] && ok || ko "slot-prd: rc=$rc $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse"}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '.slot' "$kf")" = "$SLOT" ] && [ "$(shoda "$kf")" = 'true' ] && ok || ko "slot-kolecko: rc=$rc $o"
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2 --doplnit '{"slot":{"tabulka":"t.json","stav":"s"}}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '.slot' "$sf")" = '{"tabulka":"t.json","stav":"s"}' ] && ok || ko "slot-doplnit-prednost: rc=$rc $o $(j '.slot' "$sf")"
+# jen povinné klíče a prázdný volitelný řetězec projdou; null je projekt bez slotu (pole se nepíše)
+ra_slot '{"tabulka":"sloty.json","stav":"node slot.mjs stav","jmeno":""}'
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?
+[ $rc -eq 0 ] && [ "$(j '.slot' "$sf")" = '{"tabulka":"sloty.json","stav":"node slot.mjs stav","jmeno":""}' ] && ok || ko "slot-jen-povinne: rc=$rc $o"
+ra_slot 'null'
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[has("slot"), (._pole | index("slot"))]' "$sf")" = '[false,null]' ] && ok || ko "slot-null-bez-slotu: rc=$rc $o"
+pred=$(cat "$sf")
+# vada_slotu <hodnota slot v .run-args.json> <očekávaný úryvek hlášky>
+vada_slotu() {
+  ra_slot "$1"; local o rc; o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?
+  [ $rc -eq 2 ] && printf '%s' "$o" | grep -qF -- "args-bloku: docs/.run-args.json: $2" && [ "$(cat "$sf")" = "$pred" ] && ok || ko "slot-vada $1: rc=$rc $o"
+}
+vada_slotu '"zk1"' 'slot musí být objekt {tabulka, stav, doklad, jmeno} (tabulka slotů projektu a příkaz stavu slotu), ne "zk1"; projekt bez slotu pole nemá'
+vada_slotu '["zk1"]' 'slot musí být objekt {tabulka, stav, doklad, jmeno}'
+vada_slotu 'true' 'slot musí být objekt {tabulka, stav, doklad, jmeno}'
+vada_slotu '{}' 'slot.tabulka musí být neprázdný řetězec'
+vada_slotu '{"stav":"s"}' 'slot.tabulka musí být neprázdný řetězec'
+vada_slotu '{"tabulka":"t.json"}' 'slot.stav musí být neprázdný řetězec'
+vada_slotu '{"tabulka":"t.json","stav":"  "}' 'slot.stav musí být neprázdný řetězec'
+vada_slotu '{"tabulka":["t.json"],"stav":"s"}' 'slot.tabulka musí být neprázdný řetězec'
+vada_slotu '{"tabulka":"t.json","stav":"s","doklad":null}' 'slot.doklad musí být řetězec'
+vada_slotu '{"tabulka":"t.json","stav":"s","jmeno":1}' 'slot.jmeno musí být řetězec'
+vada_slotu '{"tabulka":"t.json","stav":"s","adresy":{"web":"x"},"vetev":"v"}' 'slot nese neznámé klíče adresy, vetev; povolené: tabulka, stav, doklad, jmeno'
+# vadný slot zastaví i blok PRD a kolečko; v --doplnit a při prepocet hláška jmenuje svůj zdroj
+ra_slot '"zk1"'
+o=$(ab prd "$proj" 5 --doplnit "{\"plan_row\":$ROW}"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'docs/.run-args.json: slot musí být objekt' && ok || ko "slot-vada-prd: $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse"}'); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'docs/.run-args.json: slot musí být objekt' && ok || ko "slot-vada-kolecko: $o"
+ra_slot "$SLOT"
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2 --doplnit '{"slot":{"jmeno":"zk2"}}'); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF -- 'args-bloku: --doplnit: slot.tabulka musí být neprázdný řetězec' && [ "$(cat "$sf")" = "$pred" ] && ok || ko "slot-vada-doplnit: rc=$rc $o"
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); jq '.slot.stav = ""' "$sf" > "$tmp/s.json" && mv "$tmp/s.json" "$sf"; pred=$(cat "$sf")
+o=$(ab prepocet "$sf"); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -qF -- "args-bloku: $sf: slot.stav musí být neprázdný řetězec" && [ "$(cat "$sf")" = "$pred" ] && ok || ko "slot-vada-prepocet: rc=$rc $o"
+jq '.slot.stav = "node slot.mjs stav" | .slot.jmeno = "zk2"' "$sf" > "$tmp/s.json" && mv "$tmp/s.json" "$sf"
+o=$(ab prepocet "$sf"); rc=$?; [ $rc -eq 0 ] && [ "$(shoda "$sf")" = 'true' ] && [ "$(j '.slot.jmeno' "$sf")" = '"zk2"' ] && ok || ko "slot-prepocet: rc=$rc $o"
+o=$(ab --help); printf '%s' "$o" | grep -q 'Stálé pole `slot`' && ok || ko "help-slot"
+jq -n '{vize:"/p/v.md"}' > "$proj/docs/.run-args.json"
 
 echo "args-bloku: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

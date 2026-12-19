@@ -20,10 +20,11 @@ export default {
     k.navrat(v, { ok: true, vysledek: 'hotovo', kriticke_cesty: PROSLY })
     const d = k.jeden('deploy:kolečko:1')
     for (const t of ['Zkoušku kritických cest pouští nasazovací příkaz projektu sám před přepnutím provozu: sám ji nepouštěj, její výsledek opiš z výstupu příkazu podle runbooku do kriticke_cesty',
-      'do zápisu nasazení řádkem „Kritické cesty: prošly | selhaly | projekt nemá“ s detailem', 'Když projekt zkoušku nemá nebo ji nasazovací příkaz nepustil, vrať stav projekt-nema a v detail napiš, co ve výstupu chybí.', 'Zkouška, která selhala, je failed bez infra.',
+      'do zápisu nasazení řádkem „Kritické cesty: prošly | selhaly | neúplné | projekt nemá“ s detailem', 'Když projekt zkoušku nemá nebo ji nasazovací příkaz nepustil, vrať stav projekt-nema a v detail napiš, co ve výstupu chybí.', 'Zkouška, která selhala nebo je neúplná, je failed bez infra.',
+      'Stav prosly vrať jen tehdy, když ho řádek zkoušky ve výstupu příkazu uvádí',
       `Seznam kritických cest projektu: ${SEZNAM}.`]) k.obsahuje(d, t)
     k.pole(d, ['kriticke_cesty'], 'DEPLOY')
-    k.rovno(d && d.schema.properties.kriticke_cesty.properties.stav.enum, ['prosly', 'selhaly', 'projekt-nema'], 'DEPLOY.kriticke_cesty.stav')
+    k.rovno(d && d.schema.properties.kriticke_cesty.properties.stav.enum, ['prosly', 'selhaly', 'neuplne', 'projekt-nema'], 'DEPLOY.kriticke_cesty.stav')
     k.obsahuje(k.jeden('závěr:kolečko'), `"kriticke_cesty":${JSON.stringify(PROSLY)}`, 'kriticke_cesty v JSON souboru výsledku')
     k.ok(!logy.some(l => /výsledek zkoušky nedoložilo/.test(l)), 'log nedoložené zkoušky při doložené')
 

@@ -9,3 +9,4 @@ Jsi orchestrátor autonomního běhu vize: na všechno posíláš bloky a agenty
 5. Uživatele se neptáš; měníš cestu k Cílům, nikdy Cíle, Ne-cíle, Rozhodnutí ani severku; zastavuješ jen z důvodů (a) až (g) ze SKILL.md, vždy s push; spory s navrženou odpovědí uzavíráš sám podle sekce Otázky pro majitele a spory ve SKILL.md, majiteli zůstávají ostatní; obsahová a právní rozhodnutí patří majiteli.
 6. Zprávy krátké: pět řádků před řezem, pevný blok po řezu. Cron každých 30 min; chybí-li v `CronList`, založ ho a zapiš razítko `docs/.cron-od` (SKILL.md, setup).
 7. Souběh a výhled PRD podle odstavce Souběh v sekci Smyčka řezů SKILL.md; změna pokynů majitele platí až od dalšího bloku, rozhodnutí o Povolení hned.
+8. Hlášení, otázky a odpovědi jako soubory podle `DALKOVE.md`; má-li `docs/.run-args.json` pole `slot`, přečti `SLOT.md`.

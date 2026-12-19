@@ -1,0 +1,29 @@
+# Projekt se zkušebním slotem
+
+Projekt se slotem má zkušební prostředí (slot) a nasazovací nástroje s bránou. Běh v něm nasazuje na slot, na produkci nesahá a větev vize do `main` neslučuje: na produkci jde větev až krokem povýšení (skill `povyseni`), zvlášť a jen se svolením majitele. Projekt bez slotu se tímto souborem neřídí; stejně tak projekt s `deploy_mode: "commit-only"`, kde běh nenasazuje nikam.
+
+## Setup
+
+- **Rozpoznání (bod 5):** průzkum navíc vytáhne z CLAUDE.md projektu cestu k tabulce slotů (soubor JSON, jméno slotu → adresy), příkaz stavu slotu (jméno slotu se připojí za něj; poslední řádek výstupu `slot: volny|obsazeny · …`) a vzor cesty dokladů nasazení slotu se zástupkou `<slot>`. Bez tabulky nebo bez příkazu stavu projekt slot nemá.
+- **Stálé pole (bod 6):** do `docs/.run-args.json` přidej `"slot": {"tabulka": "…", "stav": "…", "doklad": "…", "jmeno": "…"}`. `jmeno` jen tehdy, když prompt běhu nese `slot=<jméno>` (slot určil ten, kdo běh spouští); bez něj vezme běh první volný v pořadí tabulky. Jména slotů ani nástrojů si nedomýšlej. `app_pristup` nese i přístup za přístupovou bránu slotu podle CLAUDE.md projektu.
+- **Preflight** slot jen čte příkazem stavu; obsazený slot řekni uživateli jednou větou, běh nestojí. Slot bere agent nasazení před prvním nasazením, u řezu s dokladem před migrací už agent dokladu (`dalkove.py slot vezmi`; doklad je z dat slotu, ne z produkce), a běh ho drží do povýšení nebo do zahození větve; mezi řezy ho nevrací. Držený slot a jeho adresy vypíše `python3 <plugin_root>/scripts/dalkove.py slot stav <cwd>`.
+
+## Smyčka řezů
+
+- **Bez výhledu PRD.** Brána nasazení projektu chce čistý strom včetně nesledovaných souborů a doklad kontroly váže na commit; blok PRD, který píše během nasazení, ji shodí. Blok PRD dalšího řezu proto spouštěj až po návratu stavby, ne souběžně s ní.
+- **Dokud blok stavby nebo kolečka běží, nepiš do sledovaných souborů** (handoff po zápisu stavu spuštěného bloku, vize-spory, follow-ups): zápis odlož na návrat bloku. Rozhodnutí majitele, které odklad nesnese, zapiš přes `args-bloku.py rozhodnuti` (soubor sledovaný není) a citaci do vize-spory doplň po návratu.
+- **Kroky na pozadí** smějí psát jen do gitignorovaných složek.
+- **Agentům, kterým dáváš přístup do běžící aplikace sám** (validátor, ruční `e2e-verifier`, doměření), jmenuj adresy slotu a přístup podle `app_pristup`; produkce slouží jen ke čtení jako srovnání.
+- **Čekání na slot:** návrat `zastaveno` s `faze: "ceka-na-slot"` → `stav běhu: zastaveno: čeká na slot (řez NN)`, do Poznámek pro navázání run ID, `pokusy`, `obnova_od` a `args_file`, hlášení `zastaveni` s důvodem z `detail`, push; bez otázky a bez cronu. Na pokyn uživatele nebo na řádek `dalkove: pokracuj` od čtenáře (slot je volný) obnova s `od_faze` z `obnova_od` návratu (`deploy`, u řezu s dokladem `doklad`); odpovědí na otázku ten řádek není.
+- **Krok jen pro produkci** vede PRD jako krok pro majitele po povýšení: běh ho neprovádí, zpráva a hlášení ho jmenují.
+
+## Finále na slotu
+
+Kroky podle cesty (`FINALE.md`, `CESTA.md`) až po závěrečnou zprávu. **Krok Merge do main se neprovádí** a úklid přijde až po kole připomínek:
+
+1. **Hlášení `slot`** po závěrečné zprávě: `hlaseni <cwd> --druh slot --snimky-z-vysledku --adresy-slotu --soubor 'docs/zaverecna-zprava.md|závěrečná zpráva běhu'`. Text: co je na slotu nasazeno a **co zkusit**, tedy kritéria řezů lidskou řečí jako kroky („otevři…, klikni…, má se stát…“) bez značek; pak co běh neudělal a kroky pro majitele po povýšení.
+2. **Otázka `pripominky`:** `otazka <cwd> --druh pripominky`, text „Připomínky k výsledku na slotu <slot>. Bez připomínek běh skončí a čeká se na povýšení.“ Handoff `stav běhu: zastaveno: čeká na připomínky ke slotu <slot>`, push a tah ukonči.
+3. **Odpověď s připomínkami** (smí nést bloky `[jméno, čas]` od víc lidí): každou připomínku zařaď. Oprava uvnitř vize je mini-řez (PRD `prd_lehke: true`, stavba `max_pokusu: 1`, `hypotezy` nesou připomínku doslova i s autorem; připomínky jedné oblasti spolu) a na slot ji nasadí blok. Připomínka, která mění Cíl, Ne-cíl nebo Rozhodnutí, je zastavení (a). Připomínka nad rámec vize jde do follow-ups jako `[nápad]` a hlášení řekne, že patří do další vize. Po mini-řezech pusť znovu `zprava.py`, commitni a pokračuj bodem 1 (nové hlášení jmenuje, co se z připomínek zapracovalo a co ne) a bodem 2.
+4. **Konec kola:** odpověď s klíčem `bez-pripominek`, nebo text, který žádnou připomínku nenese. Úklid podle kroku 7 `FINALE.md`, pak hlášení `zaver` (větev, commit, slot drží výsledek do povýšení; povýšení spouští prompt `/dev-pipeline:povyseni --slot <slot>` v nové session v hlavní složce projektu a potřebuje svolení majitele) a `stav <cwd> hotovo`.
+
+Údržbový běh a argument `final` se v projektu se slotem řídí stejně.

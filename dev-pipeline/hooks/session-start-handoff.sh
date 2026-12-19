@@ -20,6 +20,10 @@
 # že je orchestrátor a kde má stav (bez /clear v témže procesu hook u source clear mlčí jako u cizí session).
 # Orchestrátorská session: marker dostane claude_pid a config_dir procesu, ve kterém právě běží (po resume je to jiný
 # proces, po restartu hlídačem limitu i jiný účet); při resume navíc věta o preflightu nasazení a cronu.
+# Řízení na dálku: session, která vlastní složku docs/.dalkove/ (scripts/dalkove.py navazani --session), dostane při každém
+# zdroji (startup, resume, compact, clear) souhrn pro navázání: stav, otevřené otázky, poslední přijaté odpovědi, poslední
+# hlášení a držený slot. Připojí se k textu, který hook vkládá, a kde hook jinak mlčí (bez markeru, startup orchestrátora),
+# vloží se sám. Python se pouští jen se složkou, která má relace.json, a až po převzetí běhu; jeho chyba hook nezmění.
 set -uo pipefail
 
 input=$(cat)
@@ -27,10 +31,26 @@ j() { printf '%s' "$input" | jq -r "$1 // empty" 2>/dev/null; }
 src=$(j '.source'); sid=$(j '.session_id'); cwd=$(j '.cwd')
 proj="${CLAUDE_PROJECT_DIR:-$cwd}"
 marker="$proj/docs/.orchestrator-run"
-[ -f "$marker" ] || exit 0
+plugin_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+NL=$'\n'
+nav=""; nav_zjisteno=0
+navazani() {
+  [ "$nav_zjisteno" = 1 ] && return 0
+  nav_zjisteno=1
+  [ -n "$sid" ] && [ -f "$proj/docs/.dalkove/relace.json" ] && [ -z "$(j '.agent_id')" ] || return 0
+  nav=$(python3 -I "$plugin_root/scripts/dalkove.py" navazani "$proj" --session="$sid" 2>/dev/null) || nav=""
+}
+# konec bez vlastního textu hooku: jen souhrn dálkového řízení, když je
+ticho() {
+  navazani
+  [ -n "$nav" ] && jq -n --arg c "dev-pipeline $nav" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'
+  exit 0
+}
+[ -f "$marker" ] || ticho
 
 emit() {
-  jq -n --arg c "$1" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'
+  navazani
+  jq -n --arg c "$1${nav:+$NL${NL}dev-pipeline $nav}" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'
   exit 0
 }
 
@@ -47,7 +67,6 @@ fi
 if [ -z "$msid" ]; then
   emit "dev-pipeline: v projektu leží docs/.orchestrator-run bez session_id (pozůstatek starší verze pluginu nebo spadlého běhu). Tahle session není orchestrátor. Pokud žádná orchestrace neběží, marker smaž."
 fi
-plugin_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 . "$plugin_root/hooks/proces-claude.sh"
 prevzato=""
 if [ "$msid" != "$sid" ]; then
@@ -89,7 +108,7 @@ case "$src" in
     uvod="Pokračuješ v obnovené session."
     po_resume="Po obnovení session zopakuj preflight nasazení a založ cron kontroly stavu (přihlášení nástrojů nasazení i cron mohly zaniknout s procesem); věta „preflight neopakuj“ v postupu níže platí jen po compactu. " ;;
   *) [ -n "$prevzato" ] && emit "dev-pipeline: ${prevzato}Jsi orchestrátor: ${co_bezi}; stav běhu je v docs/handoff.md, postup po ztrátě kontextu v $plugin_root/skills/orchestrate/PO-COMPACTU.md."
-     exit 0 ;;
+     ticho ;;
 esac
 
 handoff="$proj/docs/handoff.md"
@@ -119,12 +138,14 @@ if [ "$udrzba" = 1 ]; then
 else
   role="Jsi orchestrátor běhu vize (${mvize}). "; nadpis="Tabulka plánu z docs/handoff.md:"
 fi
-jq -n --arg uvod "$prevzato$uvod" --arg tabulka "$tabulka" --arg extra "$extra" --arg role "$role" --arg nadpis "$nadpis" --arg resume "$po_resume" '{
+navazani
+jq -n --arg uvod "$prevzato$uvod" --arg tabulka "$tabulka" --arg extra "$extra" --arg role "$role" --arg nadpis "$nadpis" --arg resume "$po_resume" --arg nav "$nav" '{
   hookSpecificOutput: {
     hookEventName: "SessionStart",
     additionalContext: (
       $uvod + " " + $role + $resume + $nadpis + "\n\n"
       + $tabulka
+      + (if $nav == "" then "" else "\n\ndev-pipeline " + $nav end)
       + (if $extra == "" then "" else "\n\n---\n\n" + $extra end)
     )
   }

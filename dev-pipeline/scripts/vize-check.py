@@ -23,20 +23,28 @@ Co kontroluje (tvary popisuje skills/vize/SKILL.md, sekce Tvar řádků):
   Povolení   odrážka Povolení (pod podnadpisem Povolení, nebo se značkou PV1, P1 či slovem Povolení na začátku) s počtem
              zápisů („nejvýš N za běh“, „N zápisů za den“, „nejvýš N reseedů za běh“, „N×“) jen upozorní: Povolení se píše účelem
              a hranicemi; částka s měnou a procenta se nehlásí, ochranné mechanismy (M1 …) se neprohledávají
+  zveřejnění řádky `**Zveřejnění<volitelná značka>:** rovnou | za flag `<jméno flagu>`, zmizet do <datum>` kdekoli ve vizi mimo
+             bloky kódu (i jako odrážka, i s pokračovacími řádky): první slova za dvojtečkou jsou „rovnou“ nebo „za flag“;
+             „za flag“ nese jméno flagu ve zpětných apostrofech a „zmizet do <datum>“ (RRRR-MM-DD nebo D. M. RRRR, platné
+             datum). Tučný štítek `**Zveřejnění…:**` je vyhrazený: jediná dvojtečka stojí na konci tučného, značka ji
+             nenese; štítek s dvojtečkou jinde (za tučným, uvnitř značky) je chyba tvaru, ne ticho. Pokračovací řádek končí
+             i na řádku, který začíná dalším tučným štítkem. Vize bez řádku je v pořádku (projekt bez flagů). Řádky čte
+             funkce zverejneni; stejnou volá scripts/zprava.py pro sekci Zveřejnění závěrečné zprávy
   zpráva     scripts/zprava.py (funkce cile) přečte z vize tutéž množinu Cílů C; jinak by závěrečná zpráva Cíle nevypsala
 
 Výstup: `<řádek>: chyba: <problém>` a `<řádek>: upozornění: <problém>`, na konci jeden řádek souhrnu se součtem odhadů
 a odhadem délky běhu: `odhad délky běhu: řezy ~X h + finální fáze ~Y h (cesta <c>) = ~Z h; do prvního nasazení ~W h; bez
 čekání na čas a stání na limitu`. Řezy: za každý řádek plánu 1,5 h pevné části a 1 h na 1 000 řádků odhadu. Finální fáze:
 lehká cesta 0,5 h (bezpečnostní čtení, které ji prodlouží na ~1 h, vize nepozná), plná 2 h a 1,5 h na jeden mini-řez; vize
-bez řádku Cesta běhu se počítá jako plná. Do prvního nasazení: první řádek plánu.
+bez řádku Cesta běhu se počítá jako plná. Do prvního nasazení: první řádek plánu. Vize s řádky Zveřejnění má na konci
+souhrnu navíc `; funkcí za flagem N, rovnou M`.
 Exit 0 bez chyb (upozornění smí být), 1 s chybami, 2 když soubor nejde číst.
 
 --udrzba: stálý dokument údržbového běhu (docs/udrzba.md) má tvar vize bez plánu. Povinné sekce Cíle (značky C jako ve
 vizi), Ne-cíle, Mantinely a Povolení a Provozní poznámky; v Provozních poznámkách povinně řádek Merge do main po běhu
 a volitelně `**Velikost běhu:** čitelnost <N> várek, opravy <M> várek` (N 0 až 5, M 0 až 3; 0 = ten druh várek se nepouští;
 bez řádku platí 5 a 3). Řádek Velikost běhu v jiném tvaru nebo mimo rozsah je chyba. Plán řezů, Funkční požadavky, řádky
-Cesta běhu a Čekání na čas se nekontrolují a odhad délky se nevypisuje; Cíle, Ne-cíle, Povolení a křížová kontrola se
+Cesta běhu, Čekání na čas a Zveřejnění se nekontrolují a odhad délky se nevypisuje; Cíle, Ne-cíle, Povolení a křížová kontrola se
 zprava.py platí jako u vize. Souhrn: `vize-check: chyb N, upozornění M; údržba: várek čitelnosti nejvýš N, várek oprav
 nejvýš M (…)`. Řádek Velikost běhu čte funkce velikost_behu; stejnou volá scripts/args-bloku.py při skládání args kolečka.
 """
@@ -45,6 +53,7 @@ import os
 import re
 import sys
 import unicodedata
+from datetime import date
 
 MEZ_RADKU = 5000                  # řádek plánu do ~5 k odhadu (skill vize, bod 11)
 DELI_BLOK = 8000 / 1.5            # blok PRD dělí řez, když 1,5 × odhad přesáhne ~8 k
@@ -171,6 +180,73 @@ def velikost_behu(radky):
             return i, None, None, f"řádek Velikost běhu: opravy {o} várek jsou mimo rozsah 0 až {VARKY_DLUHU_MAX}"
         return i, n, o, None
     return None, None, None, None
+
+
+# Zveřejnění funkce: řádek `**Zveřejnění<značka>:** rovnou | za flag `<jméno>`, zmizet do <datum>`. Značka je cokoli mezi
+# slovem Zveřejnění a dvojtečkou (F1, název funkce), smí chybět.
+ZVEREJNENI_RADEK = re.compile(r"\*\*Zveřejnění(?![^\W\d_])([^*:]*):\*\*\s*(.*)$", re.I)
+# Tučný štítek Zveřejnění s dvojtečkou, který tvaru neodpovídá: dvojtečka za tučným, nebo jinde než na jeho konci.
+ZVEREJNENI_MIMO_TVAR = re.compile(r"\*\*Zveřejnění(?![^\W\d_])(?:[^*]*:[^*]*\*\*|[^*]*\*\*\s*:)", re.I)
+ZVEREJNENI_HODNOTA = re.compile(r"(rovnou|za\s+flag)(?![\w-])", re.I)
+ZVEREJNENI_FLAG = re.compile(r"`([^`]+)`")
+_DATUM_ISO = r"(\d{4})-(\d{2})-(\d{2})"
+_DATUM_CS = r"(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4})"
+DATUM = re.compile(rf"(?:{_DATUM_ISO}|{_DATUM_CS})(?!\d)")
+ZMIZET_DO = re.compile(rf"zmizet\s+do\s+({_DATUM_ISO}|{_DATUM_CS})(?!\d)", re.I)
+
+
+def zverejneni(radky):
+    """Řádky `**Zveřejnění<značka>:** …` mimo bloky kódu jako [{radek, znacka, hodnota, flag, datum, vady}]: hodnota je
+    „rovnou“, „za flag“, nebo None (jiná první slova); flag a datum („zmizet do“, jak je ve vizi) jen u „za flag“ a None,
+    když na řádku chybí; vady jsou texty chyb. Řádek se čte i s pokračovacími řádky (do prázdného řádku, další odrážky,
+    nadpisu, tabulky, bloku kódu nebo řádku, který začíná tučným štítkem). Štítek mimo tvar je položka s hodnotou None
+    a vadou. Stejně řádky čte scripts/zprava.py."""
+    out, kod = [], False
+    for i, r in enumerate(radky, 1):
+        if r.lstrip().startswith("```"):
+            kod = not kod
+            continue
+        if kod:
+            continue
+        m = ZVEREJNENI_RADEK.search(r)
+        if not m:
+            if ZVEREJNENI_MIMO_TVAR.search(r):
+                out.append({"radek": i, "znacka": "", "hodnota": None, "flag": None, "datum": None, "vady": [
+                    "řádek Zveřejnění mimo tvar „**Zveřejnění<značka>:** rovnou | za flag `<jméno>`, zmizet do <datum>“ "
+                    "(jediná dvojtečka patří na konec tučného štítku, značka ji nenese)"]})
+            continue
+        text = m.group(2)
+        for d in radky[i:]:
+            t = d.strip()
+            if not t or ODRAZKA.match(t) or t.startswith(("#", "|", "```", "**")) or "**Zveřejnění" in t:
+                break
+            text += " " + t
+        text = " ".join(text.split())
+        z = {"radek": i, "znacka": " ".join(m.group(1).split()), "hodnota": None, "flag": None, "datum": None, "vady": []}
+        out.append(z)
+        h = ZVEREJNENI_HODNOTA.match(text)
+        if not h:
+            z["vady"].append("řádek Zveřejnění: první slova za dvojtečkou musí být „rovnou“ nebo „za flag“ "
+                             f"(je „{' '.join(text.split()[:2])}“)")
+            continue
+        z["hodnota"] = "rovnou" if h.group(1).lower() == "rovnou" else "za flag"
+        if z["hodnota"] == "rovnou":
+            continue
+        zbytek = text[h.end():]
+        z["flag"] = next((f.strip() for f in ZVEREJNENI_FLAG.findall(zbytek) if f.strip() and not DATUM.fullmatch(f.strip())), None)
+        if z["flag"] is None:
+            z["vady"].append("řádek Zveřejnění: „za flag“ bez jména flagu ve zpětných apostrofech (za flag `<jméno flagu>`)")
+        d = ZMIZET_DO.search(re.sub(r"[*_`]", "", zbytek))
+        if not d:
+            z["vady"].append("řádek Zveřejnění: „za flag“ bez „zmizet do <datum>“ (datum RRRR-MM-DD nebo D. M. RRRR)")
+            continue
+        z["datum"] = d.group(1)
+        rok, mesic, den = (d.group(2), d.group(3), d.group(4)) if d.group(2) else (d.group(7), d.group(6), d.group(5))
+        try:
+            date(int(rok), int(mesic), int(den))
+        except ValueError:
+            z["vady"].append(f"řádek Zveřejnění: „zmizet do {z['datum']}“ není platné datum")
+    return out
 
 
 def prah_lehke_cesty():
@@ -491,6 +567,12 @@ def zkontroluj(radky, udrzba=False):
         hodnota = norm(re.sub(r"[*`_]", "", cekani.split(":", 1)[1] if ":" in cekani else "").strip(" .;"))
         if cekani and not (hodnota.startswith("zadn") or hodnota in ("", "-", "–", "—", "ne", "nic")):
             up(k, "cesta lehká a Čekání na čas není „žádné“: lehká cesta nemá čekání ani krok na pozadí, zvaž plnou")
+    # Zveřejnění: funkce jde ven rovnou, nebo za flagem se jménem a datem, do kdy má flag zmizet; vize bez řádku je
+    # projekt bez flagů. Údržbový dokument funkce nemá.
+    zver = [] if udrzba else zverejneni(radky)
+    for z in zver:
+        for vada in z["vady"]:
+            ch(z["radek"], vada)
     # Křížová kontrola se zprava.py: zpráva vypisuje Cíle svými vzory, rozdíl znamená, že by je nepřečetla
     zpravou = cile_zpravy("\n".join(radky))
     if zpravou is None:
@@ -502,7 +584,8 @@ def zkontroluj(radky, udrzba=False):
             k = next((i for i, r in enumerate(radky, 1) if re.search(rf"\*\*C{c}\b|^#{{2,5}}\s*C{c}\b", r)), 1)
             ch(k, f"zpráva by Cíle nepřečetla: čte navíc C{c} mimo odrážky sekce Cíle")
     # cesta pro odhad délky: první čitelný řádek ve vizi (ten čte setup); bez něj None = plná
-    return chyby, upoz, {"soucet": soucet, "odhady": odhady, "cesta": vsechny[0][1] if vsechny else None, "velikost": velikost}
+    return chyby, upoz, {"soucet": soucet, "odhady": odhady, "cesta": vsechny[0][1] if vsechny else None, "velikost": velikost,
+                         "zverejneni": zver}
 
 
 def main(argv):
@@ -530,7 +613,10 @@ def main(argv):
         return 1 if chyby else 0
     # Vize bez čitelného řádku Cesta běhu je plná (stejně ji bere setup).
     delka = odhad_delky([o for _, o in plan["odhady"]], plan["cesta"] or "plná")
-    print(f"vize-check: chyb {len(chyby)}, upozornění {len(upoz)}; součet odhadů {plan['soucet']} ř.; {delka}")
+    zver = plan["zverejneni"]
+    flagy = (f"; funkcí za flagem {sum(1 for z in zver if z['hodnota'] == 'za flag')}, "
+             f"rovnou {sum(1 for z in zver if z['hodnota'] == 'rovnou')}") if zver else ""
+    print(f"vize-check: chyb {len(chyby)}, upozornění {len(upoz)}; součet odhadů {plan['soucet']} ř.; {delka}{flagy}")
     return 1 if chyby else 0
 
 

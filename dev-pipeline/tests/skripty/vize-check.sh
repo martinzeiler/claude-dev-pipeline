@@ -2,7 +2,8 @@
 # Funkční testy scripts/vize-check.py nad syntetickou vizí: správný tvar projde (exit 0, součet odhadů a délka běhu),
 # každá vada dá exit 1 s řádkem problému (i Cíl, který by scripts/zprava.py nepřečetl), upozornění exit nemění
 # (i počet zápisů v Povolení); chybějící soubor exit 2. Řádek Cesta běhu (lehká jen pro jeden řez pod prahem) a odhad délky
-# běhu včetně finální fáze (1.13.0, A1 a C). Režim --udrzba nad stálým dokumentem údržbového běhu (B2).
+# běhu včetně finální fáze (1.13.0, A1 a C). Režim --udrzba nad stálým dokumentem údržbového běhu (B2). Řádky Zveřejnění
+# (rovnou, nebo za flag se jménem flagu a datem „zmizet do“) a počet funkcí za flagem v souhrnu.
 # Spusť: dev-pipeline/tests/skripty/vize-check.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
@@ -313,9 +314,78 @@ o=$(vc "$tmp/udrzba.md"); rc=$?; [ $rc -eq 1 ] && printf '%s' "$o" | grep -q 'ch
 o=$(vu "$tmp/neni.md"); [ $? -eq 2 ] && ok || ko "udrzba-chybi-soubor: $o"
 o=$(python3 -I "$plugin/scripts/vize-check.py" --udrzba 2>&1); [ $? -eq 2 ] && ok || ko "udrzba-bez-souboru: $o"
 
+# 6d. řádky Zveřejnění `**Zveřejnění<volitelná značka>:** rovnou | za flag `<jméno>`, zmizet do <datum>` kdekoli ve vizi mimo
+# bloky kódu: jiná první slova, „za flag“ bez jména flagu ve zpětných apostrofech nebo bez „zmizet do <datum>“ (RRRR-MM-DD,
+# D. M. RRRR) a neplatné datum jsou chyba; vize bez řádku je v pořádku (souhrn se nemění); souhrn nese počet funkcí za flagem
+MERGE='- **Merge do main po běhu:** ano'
+SOUHRN='vize-check: chyb 0, upozornění 0; součet odhadů 10000 ř.; odhad délky běhu: řezy ~14,5 h + finální fáze ~3,5 h (cesta plná) = ~18,0 h; do prvního nasazení ~4,5 h; bez čekání na čas a stání na limitu'
+zmen zver "$MERGE" "$MERGE"'
+- **Zveřejnění F1:** rovnou (řazení se jen opravuje)
+- **Zveřejnění F2:** za flag `ceska-url`, zmizet do 2027-03-31 (potřebuje ukázku majiteli)'
+o=$(vc "$tmp/zver.md"); rc=$?
+[ $rc -eq 0 ] && [ "$o" = "$SOUHRN; funkcí za flagem 1, rovnou 1" ] && ok || ko "zverejneni: rc=$rc $o"
+# řádek bez značky, bez odrážky a mimo Provozní poznámky; české datum s mezerami i bez; velké písmeno; pokračovací řádek odrážky
+zmen zver-tvary '### F2 Česká URL' '### F2 Česká URL
+
+**Zveřejnění:** Za flag `ceska-url`, zmizet do 1. 3. 2027.'
+python3 - "$tmp/zver-tvary.md" <<'PY2'
+import sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read()
+s = s.replace("- **Merge do main po běhu:** ano", "- **Merge do main po běhu:** ano\n- **Zveřejnění (Řazení, F1.1 až F1.2):** za flag `razeni-cesky`, protože potřebuje texty od redakce;\n  zmizet do **31.3.2027**\n- **Zveřejnění úklidu:** rovnou", 1)
+open(p, "w", encoding="utf-8").write(s)
+PY2
+o=$(vc "$tmp/zver-tvary.md"); rc=$?
+[ $rc -eq 0 ] && [ "$o" = "$SOUHRN; funkcí za flagem 2, rovnou 1" ] && ok || ko "zverejneni-tvary: rc=$rc $o"
+zmen zver-rovnou "$MERGE" "$MERGE"'
+- **Zveřejnění:** rovnou'
+o=$(vc "$tmp/zver-rovnou.md"); rc=$?; [ $rc -eq 0 ] && [ "$o" = "$SOUHRN; funkcí za flagem 0, rovnou 1" ] && ok || ko "zverejneni-jen-rovnou: rc=$rc $o"
+# vize bez řádku (projekt bez flagů) a řádek jen v bloku kódu: souhrn beze změny
+o=$(vc "$tmp/v.md"); printf '%s' "$o" | grep -q 'za flagem' && ko "zverejneni-bez-radku: $o" || ok
+zmen zver-kod '## 6. Technické mantinely' '```
+**Zveřejnění:** později
+```
+
+## 6. Technické mantinely'
+o=$(vc "$tmp/zver-kod.md"); rc=$?; [ $rc -eq 0 ] && [ "$o" = "$SOUHRN" ] && ok || ko "zverejneni-v-bloku-kodu: rc=$rc $o"
+# vady: řádek 61 vize je první řádek za Merge do main
+zver_vada() { zmen "$1" "$MERGE" "$MERGE"'
+'"$2"; vada "$1" "$3"; }
+zver_vada zver-slovo '- **Zveřejnění F2:** později, až bude obsah' '61: chyba: řádek Zveřejnění: první slova za dvojtečkou musí být „rovnou“ nebo „za flag“ (je „později, až“)'
+zver_vada zver-flagem '- **Zveřejnění:** za flagem `ceska-url`, zmizet do 2027-03-31' 'chyba: řádek Zveřejnění: první slova za dvojtečkou musí být „rovnou“ nebo „za flag“ (je „za flagem“)'
+zver_vada zver-prazdny '- **Zveřejnění F2:**' 'chyba: řádek Zveřejnění: první slova za dvojtečkou musí být „rovnou“ nebo „za flag“ (je „“)'
+zver_vada zver-bez-flagu '- **Zveřejnění F2:** za flag ceska-url, zmizet do 2027-03-31' '61: chyba: řádek Zveřejnění: „za flag“ bez jména flagu ve zpětných apostrofech (za flag `<jméno flagu>`)'
+zver_vada zver-flag-je-datum '- **Zveřejnění F2:** za flag, zmizet do `2027-03-31`' 'chyba: řádek Zveřejnění: „za flag“ bez jména flagu ve zpětných apostrofech'
+zver_vada zver-bez-data '- **Zveřejnění F2:** za flag `ceska-url`' '61: chyba: řádek Zveřejnění: „za flag“ bez „zmizet do <datum>“ (datum RRRR-MM-DD nebo D. M. RRRR)'
+zver_vada zver-datum-slovy '- **Zveřejnění F2:** za flag `ceska-url`, zmizet do konce března 2027' 'chyba: řádek Zveřejnění: „za flag“ bez „zmizet do <datum>“'
+zver_vada zver-datum-kratke '- **Zveřejnění F2:** za flag `ceska-url`, zmizet do 2027-3-1' 'chyba: řádek Zveřejnění: „za flag“ bez „zmizet do <datum>“'
+zver_vada zver-datum-neplatne '- **Zveřejnění F2:** za flag `ceska-url`, zmizet do 2027-02-30' 'chyba: řádek Zveřejnění: „zmizet do 2027-02-30“ není platné datum'
+zver_vada zver-datum-neplatne-cs '- **Zveřejnění F2:** za flag `ceska-url`, zmizet do 31. 4. 2027' 'chyba: řádek Zveřejnění: „zmizet do 31. 4. 2027“ není platné datum'
+zver_vada zver-dvojtecka '- **Zveřejnění F2**: za flag `ceska-url`, zmizet do 2027-03-31' '61: chyba: řádek Zveřejnění mimo tvar „**Zveřejnění<značka>:** rovnou | za flag `<jméno>`, zmizet do <datum>“ (jediná dvojtečka patří na konec tučného štítku, značka ji nenese)'
+# značka s dvojtečkou a celý řádek v tučném: chyba tvaru, ne tiché přeskočení
+zver_vada zver-znacka-s-dvojteckou '- **Zveřejnění F2: filtr:** za flag `ceska-url`, zmizet do 2027-03-31' '61: chyba: řádek Zveřejnění mimo tvar „**Zveřejnění<značka>:** rovnou'
+zver_vada zver-vse-tucne '- **Zveřejnění F2: za flag `ceska-url`, zmizet do 2027-03-31**' '61: chyba: řádek Zveřejnění mimo tvar'
+o=$(vc "$tmp/zver-znacka-s-dvojteckou.md"); printf '%s' "$o" | grep -q 'chyb 1, upozornění 0;' && ok || ko "zverejneni-znacka-s-dvojteckou-jedna-chyba: $o"
+# tučné Zveřejnění bez dvojtečky je próza, ne štítek
+zmen zver-proza 'Problém a pro koho.' 'Problém a pro koho. **Zveřejnění** nové funkce řeší redakce.'
+o=$(vc "$tmp/zver-proza.md"); rc=$?; [ $rc -eq 0 ] && [ "$o" = "$SOUHRN" ] && ok || ko "zverejneni-proza-bez-dvojtecky: rc=$rc $o"
+# pokračovací řádek končí na řádku, který začíná dalším tučným štítkem: flag a datum se z něj nepřevezmou
+zmen zver-stitek-pod "$MERGE" "$MERGE"'
+
+**Zveřejnění F2:** za flag (obsah od redakce)
+**Poznámka:** viz `lehka` cesta; zmizet do 2027-01-01'
+o=$(vc "$tmp/zver-stitek-pod.md"); rc=$?
+[ $rc -eq 1 ] && printf '%s\n' "$o" | grep -q '^62: chyba: řádek Zveřejnění: „za flag“ bez jména flagu' && printf '%s\n' "$o" | grep -q '^62: chyba: řádek Zveřejnění: „za flag“ bez „zmizet do <datum>“' && printf '%s' "$o" | grep -q 'chyb 2, upozornění 0;' && ok || ko "zverejneni-pokracovani-konci-na-stitku: rc=$rc $o"
+# „za flag“ bez flagu i bez data jsou dvě chyby téhož řádku; souhrn i u vady nese počet funkcí za flagem
+o=$(vc "$tmp/zver-bez-data.md"); printf '%s' "$o" | grep -q 'chyb 1, upozornění 0; .*; funkcí za flagem 1, rovnou 0$' && ok || ko "zverejneni-souhrn-u-vady: $o"
+zver_vada zver-holy '- **Zveřejnění:** za flag' 'bez jména flagu'
+o=$(vc "$tmp/zver-holy.md"); printf '%s' "$o" | grep -q 'chyb 2, upozornění 0;' && [ "$(printf '%s\n' "$o" | grep -c '^61: chyba: řádek Zveřejnění')" = 2 ] && ok || ko "zverejneni-dve-chyby: $o"
+# údržbový dokument funkce nemá: řádky Zveřejnění se v režimu --udrzba nekontrolují
+printf '%s\n' '' '- **Zveřejnění:** později' >> "$tmp/udrzba.md"
+o=$(vu "$tmp/udrzba.md"); rc=$?; [ $rc -eq 0 ] && ! printf '%s' "$o" | grep -q -e 'Zveřejnění' -e 'za flagem' && ok || ko "zverejneni-udrzba: rc=$rc $o"
+
 # 7. chybějící soubor, nápověda
 o=$(vc "$tmp/neni.md"); [ $? -eq 2 ] && ok || ko "chybi-soubor: $o"
-o=$(python3 -I "$plugin/scripts/vize-check.py" --help); [ $? -eq 0 ] && printf '%s' "$o" | grep -q 'Odhad řádků' && printf '%s' "$o" | grep -q 'Cesta běhu' && printf '%s' "$o" | grep -q -- 'vize-check.py --udrzba <docs/udrzba.md>' && ok || ko "help"
+o=$(python3 -I "$plugin/scripts/vize-check.py" --help); [ $? -eq 0 ] && printf '%s' "$o" | grep -q 'Odhad řádků' && printf '%s' "$o" | grep -q 'Cesta běhu' && printf '%s' "$o" | grep -q -- 'vize-check.py --udrzba <docs/udrzba.md>' && printf '%s' "$o" | grep -q 'Zveřejnění<volitelná značka>' && ok || ko "help"
 o=$(python3 -I "$plugin/scripts/vize-check.py" 2>&1); [ $? -eq 2 ] && ok || ko "bez-argumentu: $o"
 
 echo "vize-check: pass=$pass fail=$fail"

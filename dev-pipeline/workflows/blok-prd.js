@@ -312,6 +312,12 @@ const normRozhodnuti = v => {
   return `${vybrane.join(' | ')} … a ${pryc} starších položek: docs/.run-args.json`
 }
 const rozhodnutiMajitele = normRozhodnuti(a.rozhodnuti_majitele)
+// Zkušební slot projektu (stálé pole běhu slot s neprázdným tabulka): běh v projektu se slotem nasazuje na slot, ne na produkci, a na
+// produkci jde větev až zvláštním krokem povýšení. PRD i scénáře proto míří na slot a krok, který smí proběhnout až na produkci, vedou
+// jako krok pro majitele po povýšení (krok povýšení ho vyjmenuje ve svolení). Bez pole se rámec nemění; stejně tak v projektu, který
+// nasazuje uživatel (deploy_mode commit-only, jako ve stavbě a v kolečku): běh v něm nenasazuje nikam a povýšení v něm není.
+const slotArgs = (v => { if (typeof v === 'string') { try { v = JSON.parse(v) } catch { return null } } return v && typeof v === 'object' && !Array.isArray(v) ? v : null })(a.slot)
+const maSlot = !!(slotArgs && S(slotArgs.tabulka).trim()) && a.deploy_mode !== 'commit-only'
 const ramec = [
   // Hook hlídače kontextu čte číslo řezu z prvního výskytu „Řez NN“ v transkriptu agenta.
   `Řez ${NN}: blok PRD.`,
@@ -321,6 +327,7 @@ const ramec = [
   ...(pravidlaBehu ? [`Pravidla dokumentů nečti celá: mapu sekcí dá rg -n '^## ' ${pravidlaBehu}; čti jen sekce PRD a E2E, Vize-spory a Společná pravidla agentů (ta říkají i, jak číst dokumenty běhu po sekcích).`] : []),
   `Vizi nečti celou: přečti Proč, Cíle, Ne-cíle, body vize z řádku plánu, dotčená Povolení a Mantinely a z Provozních poznámek řádek „Čekání na čas“ (grep -n "Čekání na čas" vize)${mapa ? ` (mapa sekcí: ${mapa})` : ' (mapu sekcí dá grep -n "^## " vize)'}; ostatní jen grepem podle potřeby. Kritérium, jehož čekání vize vede jako rozhodnutí majitele s odhadem hodin (řádek „Čekání na čas“), se měří po tom čekání a do cekani nepatří.`,
   ...(rozhodnutiMajitele ? [`Rozhodnutí majitele pro tento běh (závazná, mají přednost před vlastním výkladem vize): ${rozhodnutiMajitele}.`] : []),
+  ...(maSlot ? ['Běh nasazuje na zkušební slot projektu, ne na produkci: sekce „Nasazení a kroky po něm“ a scénáře E2E míří na slot. Krok, který smí proběhnout až na produkci, veď jako krok pro majitele po povýšení, ne jako krok po nasazení.'] : []),
   // Konzervativní volba je definovaná v pravidlech dokumentů (spec 1.8.0 § 2.1): menší zásah do kódu a dat, ne menší splnění zadání.
   `Běh je autonomní: uživatele se neptáš. Rozpor nebo chybějící rozhodnutí ve vizi zapiš do docs/vize-spory.md s citací řádku vize (tvar a definice konzervativní volby: ${pravidlaBehu || 'pravidla dokumentů běhu'}, sekce Vize-spory; obsahová, právní a etická rozhodnutí nejsou tvoje: udělej, co vize říká, riziko zapiš jako otázku s návrhem „ponechat“) a pokračuj.`,
   'docs/handoff.md je stav orchestrátora, ne tvůj vstup: nečti ho; co máš vědět, je v tomto zadání.',
@@ -1149,6 +1156,10 @@ async function nactiArgs(volani) {
       stav_po_minulem: s(''), hypotezy: { type: 'array', items: { type: 'string' } }, follow_ups: s(''), app_pristup: s('pokyny majitele k prostředí'),
       profil: s(''), prd_lehke: { type: 'boolean' }, kontrakt_prd: s(''), kontrakt_rez: s(''), mapa_vize: s('mapa sekcí vize'),
       kriticke_cesty_seznam: s('cesta k seznamu kritických cest projektu'),
+      // Zkušební slot projektu (jako ve stavbě a v kolečku): stálé pole běhu, objekt; opis hlídá seznam _pole i délka v _delky.
+      slot: { type: 'object', properties: { tabulka: s(''), stav: s(''), doklad: s(''), jmeno: s('') }, description: 'zkušební slot projektu, celý objekt beze změny' },
+      // Režim nasazení potřebuje blok jen v projektu se slotem (commit-only projekt na slot nenasazuje): kontrola opisu ho žádá jen tam.
+      deploy_mode: s('režim nasazení projektu přesně jako v souboru'),
       rezim: s(''), prd_path: s(''), e2e_path: s(''), nalezy: { type: 'array', items: { type: 'string' } },
       puvodni: { type: 'object', description: 'předchozí návrat bloku PRD, celý objekt beze změny' }, od_faze: s(''),
       rozhodnuti_majitele: { type: 'array', items: { type: 'string' }, description: 'rozhodnutí majitele, celé pole beze změny' },
@@ -1193,12 +1204,13 @@ Přečti ${soubor} a vrať jeho pole; pole _pole opiš přesně. Hodnoty opiš p
   // stálé pole mimo _pole není navíc (rozhodnutí majitele z obnovy); druhé načtení se měří proti _pole prvního; obsah pole se měří
   // podle _delky (1.11.0, spec E2: délka kompaktního JSON v UTF-16 jednotkách), soubor bez _delky se nekontroluje.
   const VOLANI = ['cwd', 'plugin_root', 'rez', 'args_file']
-  const STALA = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly', 'kriticke_cesty_seznam']
+  const STALA = ['app_pristup', 'runbook', 'deploy_mode', 'deploy_okno', 'ne_cile', 'mapa_vize', 'vize', 'produkt', 'rozhodnuti_majitele', 'rychle_kontroly', 'kriticke_cesty_seznam', 'slot']
   const prazdne = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)
   const delkyZ = x => x._delky && typeof x._delky === 'object' && !Array.isArray(x._delky) ? x._delky : null
   const delkaSedi = (v, n) => JSON.stringify(v).length === Number(n) || (typeof v === 'string' && /^(true|false|-?\d+(\.\d+)?)$/.test(v.trim()) && v.trim().length === Number(n))
   const rozdil = (x, pole, delky) => {
-    const ocek = pole.filter(k => !VOLANI.includes(k) && Object.prototype.hasOwnProperty.call(schema.properties, k))
+    // deploy_mode čte blok jen v projektu se slotem: bez pole slot v opisu se nežádá (dřív ho schéma nemělo a chybějící rozdílem nebyl).
+    const ocek = pole.filter(k => !VOLANI.includes(k) && Object.prototype.hasOwnProperty.call(schema.properties, k) && (k !== 'deploy_mode' || !prazdne(x.slot)))
     const vraceno = Object.keys(x).filter(k => !['_pole', '_delky', 'chyba'].includes(k) && !VOLANI.includes(k) && !prazdne(x[k]))
     const jinak = Object.keys(delky || {}).filter(k => vraceno.includes(k) && Object.prototype.hasOwnProperty.call(schema.properties, k) && !delkaSedi(x[k], delky[k]))
     // Očekávaná a vrácená délka pole (1.13.0, spec E1): z hlášky je vidět, jestli agent pole zkrátil, nebo dopsal.
