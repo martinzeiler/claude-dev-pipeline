@@ -417,6 +417,11 @@ echo 'zadání z vlákna' > "$r/docs/.dalkove/zadani.md"; echo '{}' > "$r/docs/.
 # navázání se složkou, do které se mezitím psalo: projde a commit navázání ji nenese
 nova_session sess-2; echo '{}' > "$r/docs/.dalkove/otazky/0002.json"; echo '{"stav":"ceka-na-agenty"}' > "$r/docs/.dalkove/stav.json"; rozpracuj_docs; setup
 [ $rc -eq 0 ] && [ "$(zprava)" = 'běh: navázání vize v (dokumenty běhu)' ] && ! git -C "$r" ls-files | grep -q 'dalkove' && [ -z "$(git -C "$r" status --porcelain)" ] && [ -f "$r/docs/.dalkove/otazky/0002.json" ] && ok || ko "dalkove-navazani: rc=$rc $(zprava) $(git -C "$r" status --porcelain) $o"
+# složka výhledu PRD (projekt se slotem): gitignorovaná, start nezastaví; po výměně vize jde se zbytkem řezů do archivu reportů
+novy_repo vyhled; mkdir -p "$r/docs/.vyhled/prd"; setup; echo 'nepostavený řez' > "$r/docs/.vyhled/prd/rez-03-x.md"
+[ $rc -eq 0 ] && grep -qxF 'docs/.vyhled/' "$r/.gitignore" && [ -z "$(git -C "$r" status --porcelain)" ] && ok || ko "vyhled-gitignore: rc=$rc $(git -C "$r" status --porcelain) $o"
+printf '# Vize\n\n## Plán řezů\n\n| # | název | stav |\n|---|---|---|\n| 01 | první | |\n' > "$r/docs/vize/w.md"; nova_session sess-w; git -C "$r" add -A docs; git -C "$r" commit -q -m w; setup docs/vize/w.md
+[ $rc -eq 0 ] && [ "$(cat "$r/docs/reviews/_archiv/v/vyhled/prd/rez-03-x.md" 2>/dev/null)" = 'nepostavený řez' ] && [ ! -e "$r/docs/.vyhled" ] && ok || ko "vyhled-archiv: rc=$rc $o"
 # výjimka je jen docs/.dalkove/: jiná nesledovaná složka v docs/ start dál zastaví
 novy_repo dalkove-jina-slozka; mkdir -p "$r/docs/.dalkove-jine"; echo x > "$r/docs/.dalkove-jine/a.json"; setup
 [ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'pracovní strom není čistý' && printf '%s' "$o" | grep -qF ' docs/.dalkove-jine/a.json' && ok || ko "dalkove-jina-slozka: rc=$rc $o"

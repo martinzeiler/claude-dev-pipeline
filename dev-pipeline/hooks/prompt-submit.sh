@@ -10,10 +10,11 @@
 #    (hooks/proces-claude.sh, scripts/prevzeti-session.sh) a řekne to větou v kontextu.
 # 3. Řízení na dálku (scripts/dalkove.py prompt, složka docs/.dalkove/): lomítkový příkaz vize, orchestrate nebo povyseni
 #    session ke složce registruje a zapíše první stav „pracuje“; řádek „dalkove: odpoved <NNNN>“ doručí odpověď na otázku
-#    do kontextu; jiný prompt session, která složku vlastní, přepíše stav na „pracuje“. Výstup skriptu se připojí k textu,
+#    do kontextu, řádek „dalkove: zprava <NNNN>“ zprávu z vlákna mimo otázku; jiný prompt session, která složku vlastní, přepíše stav na „pracuje“. Výstup skriptu se připojí k textu,
 #    který hook vkládá do kontextu. Python se volá jednou, až po převzetí běhu (marker už nese novou session) a jen
-#    s důvodem: složka má relace.json, nebo je prompt registrující příkaz nebo řádek odpovědi. Session bez dálkového
-#    řízení Python nepouští; jeho chyba hook nezmění.
+#    s důvodem: složka má relace.json, nebo je prompt registrující příkaz nebo řádek čtenáře. Session bez dálkového
+#    řízení Python nepouští; jeho chyba hook nezmění. Session vize a povýšení, které se ID změnilo v běžícím procesu, složku
+#    převezme jako orchestrátor marker (docs/.dalkove/proces.json, hooks/proces-claude.sh).
 set -uo pipefail
 
 input=$(cat)
@@ -40,10 +41,16 @@ fi
 
 dalk=""
 re_registrace='^/(dev-pipeline:)?(vize|orchestrate|povyseni)([[:space:]]|$)'
-re_odpoved='^dalkove: odpoved [0-9]{4}[[:space:]]*$'
-if [ -n "$sid" ] && [ -d "$proj" ] && { [ -f "$proj/docs/.dalkove/relace.json" ] || [[ "$prompt" =~ $re_registrace ]] || [[ "$prompt" =~ $re_odpoved ]]; } \
+re_radek='^dalkove: (odpoved|zprava) [0-9]{4}[[:space:]]*$'
+registruje=0; [[ "$prompt" =~ $re_registrace ]] && registruje=1
+# Vize a povýšení po /login v témže procesu: složka přejde na novou session dřív, než ji skript zapíše jako cizí.
+if [ "$registruje" = 0 ] && [ -n "$sid" ] && [ -f "$proj/docs/.dalkove/relace.json" ]; then
+  . "$here/proces-claude.sh"; prevezmi_relaci "$proj" "$sid"
+fi
+if [ -n "$sid" ] && [ -d "$proj" ] && { [ -f "$proj/docs/.dalkove/relace.json" ] || [[ "$prompt" =~ $re_registrace ]] || [[ "$prompt" =~ $re_radek ]]; } \
    && [ -z "$(j '.agent_id')" ]; then
   dalk=$(printf '%s' "$prompt" | python3 -I "$here/../scripts/dalkove.py" prompt "$proj" --session="$sid" 2>/dev/null) || dalk=""
+  if [ "$registruje" = 1 ]; then . "$here/proces-claude.sh"; vlastni_relaci "$proj" "$sid" ""; fi
 fi
 NL=$'\n'
 # kontext hooku s textem dálkového řízení za ním (oddělený prázdným řádkem)

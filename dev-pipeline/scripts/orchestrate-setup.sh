@@ -148,7 +148,7 @@ config_dir=$(jq -r '.config_dir // empty' "$sess_file" 2>/dev/null)
 navazani=0
 [ -f docs/.orchestrator-run ] && [ "$(jq -r '.slug // empty' docs/.orchestrator-run 2>/dev/null)" = "$slug" ] && navazani=1
 bez_docs_navazani() { if [ "$navazani" = 1 ]; then grep -v -E '^.. "?docs/' || true; else cat; fi; }
-dirty=$(git status --porcelain --untracked-files=all | grep -v -E ' docs/(\.orchestrator-session|\.orchestrator-run|\.vize-done|\.review-passed|\.deploy-unlocked|\.verify-passed|\.cron-od|\.kontext\.jsonl|\.run-args\.json|\.stavba-[^/]*\.json|\.prd-[^/]*\.json|\.kolecko\.json|\.vysledek-stavba-[^/]*\.json|\.vysledek-kolecko\.json|\.limit|\.hlidac|\.hlidac\.log|\.dalkove/|reviews/)' \
+dirty=$(git status --porcelain --untracked-files=all | grep -v -E ' docs/(\.orchestrator-session|\.orchestrator-run|\.vize-done|\.review-passed|\.deploy-unlocked|\.verify-passed|\.cron-od|\.kontext\.jsonl|\.run-args\.json|\.stavba-[^/]*\.json|\.prd-[^/]*\.json|\.kolecko\.json|\.vysledek-stavba-[^/]*\.json|\.vysledek-kolecko\.json|\.limit|\.hlidac|\.hlidac\.log|\.dalkove/|\.vyhled/|reviews/)' \
   | grep -v -E '^.. \.gitignore$' | grep -v -E '^.. "?\.claude/settings\.local\.json"?$' | grep -v -F -- " $vize_rel" | grep -v -F -- " docs/vize/$slug/" | bez_docs_navazani || true)
 [ -z "$dirty" ] || die "pracovní strom není čistý, běh startuje z čistého stavu (při navázání na tutéž vizi smí být rozpracované jen docs/):
 $dirty"
@@ -165,7 +165,8 @@ gi_changed=0
 # docs/.limit píše hook StopFailure (chyba API session běhu), docs/.hlidac a docs/.hlidac.log hlídač limitu účtu.
 # docs/.dalkove/ je složka řízení na dálku (scripts/dalkove.py): stav, otázky, odpovědi a hlášení session, snímky ze slotu
 # a zadání od bota. Vzniká už při registraci session (před setupem) a píše se do ní celý běh, strom kvůli ní špinavý není.
-for e in docs/.orchestrator-run docs/.orchestrator-session docs/.deploy-unlocked docs/.vize-done docs/.review-passed docs/.verify-passed docs/.cron-od docs/.limit docs/.hlidac docs/.hlidac.log docs/.dalkove/ docs/reviews/ docs/.kontext.jsonl docs/.run-args.json "docs/.stavba-*.json" "docs/.prd-*.json" docs/.kolecko.json "docs/.vysledek-stavba-*.json" docs/.vysledek-kolecko.json "docs/e2e/*-vykon/" "CLAUDE-SECURITY-*/"; do
+# docs/.vyhled/ nese dokumenty řezu, který se teprve bude stavět (projekt se zkušebním slotem): scripts/args-bloku.py je před stavbou přesune.
+for e in docs/.orchestrator-run docs/.orchestrator-session docs/.deploy-unlocked docs/.vize-done docs/.review-passed docs/.verify-passed docs/.cron-od docs/.limit docs/.hlidac docs/.hlidac.log docs/.dalkove/ docs/.vyhled/ docs/reviews/ docs/.kontext.jsonl docs/.run-args.json "docs/.stavba-*.json" "docs/.prd-*.json" docs/.kolecko.json "docs/.vysledek-stavba-*.json" docs/.vysledek-kolecko.json "docs/e2e/*-vykon/" "CLAUDE-SECURITY-*/"; do
   grep -qxF -- "$e" .gitignore 2>/dev/null || { echo "$e" >> .gitignore; gi_changed=1; }
 done
 if [ "$gi_changed" = 1 ] || [ -n "$(git status --porcelain -- .gitignore)" ]; then git add .gitignore; obsah="$obsah gitignore"; fi
@@ -241,6 +242,11 @@ if [ -n "$stare" ]; then
       mkdir -p "docs/reviews/_archiv/$old_slug"
       mv docs/reviews/*.md "docs/reviews/_archiv/$old_slug/" 2>/dev/null || true
       echo "reporty: docs/reviews/*.md → docs/reviews/_archiv/$old_slug/"
+    fi
+    # dokumenty řezů, které předchozí vize už nepostavila: řez téhož čísla nové vize by se s nimi pletl
+    if [ -d docs/.vyhled ]; then
+      mkdir -p "docs/reviews/_archiv/$old_slug"; rm -rf "docs/reviews/_archiv/${old_slug:?}/vyhled"
+      mv docs/.vyhled "docs/reviews/_archiv/$old_slug/vyhled"
     fi
     # měření kontextu a args bloků předchozí vize (gitignorované) tamtéž: souhrn kontextu v co-dela i args po compactu
     # patří jen k běžící vizi

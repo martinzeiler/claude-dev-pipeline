@@ -33,10 +33,10 @@ export default {
     // Odklad přichází před commitem (spec A3), commit je tedy prázdný.
     const odklad = await spust({ blok: 'blok-stavby', args: argsStavby({ deploy_podminky: P }), odpoved: l => l === 'deploy:řez 05:1' ? stub(l, { stav: 'odlozeno', commit: '', nejdriv: '2026-11-08T06:00:00+01:00', duvod: 'běží import' }) : null })
     k.navrat(odklad.vysledek, { ok: true, vysledek: 'zastaveno', faze: 'deploy-odklad', nejdriv: '2026-11-08T06:00:00+01:00' })
-    k.obsahuje(k.jeden('deploy:řez 05:1'), 'přečti jako první, před commitem', 'okno před commitem (A3)')
+    k.obsahuje(k.jeden('deploy:řez 05:1'), 'ověř je jako první, před commitem', 'okno před commitem (A3)')
     const kol = await spust({ blok: 'blok-kolecko', args: argsKolecko(), odpoved: l => /^deploy:kolečko/.test(l) ? stub(l, { stav: 'odlozeno', commit: '', nejdriv: '2026-11-08T06:00:00+01:00', duvod: 'zakázané okno' }) : null })
     k.navrat(kol.vysledek, { ok: true, vysledek: 'zastaveno', faze: 'deploy-odklad', nejdriv: '2026-11-08T06:00:00+01:00' })
-    k.ok(kol.volani.some(x => /^deploy:kolečko/.test(x.label) && x.prompt.includes('přečti jako první, před commitem')), 'okno před commitem v kolečku')
+    k.ok(kol.volani.some(x => /^deploy:kolečko/.test(x.label) && x.prompt.includes('ověř je jako první, před commitem')), 'okno před commitem v kolečku')
     const bez = await spust({ blok: 'blok-stavby', args: argsStavby({ deploy_podminky: P }), odpoved: () => null })
     const m = kontrola(bez.volani)
     m.obsahuje(m.jeden('uzavření:řez 05'), 'deploy běh 1 nevrátil vyhodnocení provozních podmínek: neběží žádný import', 'follow-up bez vyhodnocení')

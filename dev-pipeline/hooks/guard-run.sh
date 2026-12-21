@@ -91,6 +91,8 @@ orch_read_ok() {
     # plné seznamy stavby (docs/.vysledek-stavba-NN.json) čte jen při potřebě, compacty počítá z docs/.kontext.jsonl
     "$proj"/docs/.run-args.json|"$proj"/docs/.stavba-*.json|"$proj"/docs/.prd-*.json|"$proj"/docs/.kolecko.json) return 0 ;;
     "$proj"/docs/.vysledek-*.json|"$proj"/docs/.kontext.jsonl) return 0 ;;
+    # nové spory řezu, který se ještě nestaví (bloky PRD v projektu se slotem nebo s polem kontrola)
+    "$proj"/docs/.vyhled/vize-spory.md) return 0 ;;
     # složka řízení na dálku (stav, otázky, odpovědi, hlášení, slot): orchestrátor ji vede přes scripts/dalkove.py a čte ji
     "$proj"/docs/.dalkove|"$proj"/docs/.dalkove/*) return 0 ;;
   esac

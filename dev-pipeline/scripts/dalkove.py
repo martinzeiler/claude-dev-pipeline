@@ -1,31 +1,35 @@
 #!/usr/bin/env python3
 """Řízení na dálku: stav tahu, otázky, odpovědi a hlášení session jako soubory ve složce <cwd>/docs/.dalkove/.
 
-Čtenář mimo session (bot ve vlákně) čte stav.json, otazky/ a hlaseni/ a píše odpovedi/; session se o odpovědi dozví
-řádkem `dalkove: odpoved <NNNN>` v terminálu. <cwd> je kořen pracovní složky session (složka, ve které leží docs/).
+Čtenář mimo session (bot ve vlákně) čte stav.json, otazky/ a hlaseni/ a píše odpovedi/ a zpravy/ (co ve vlákně padlo mimo
+otázku); session se o nich dozví řádkem `dalkove: odpoved <NNNN>` nebo `dalkove: zprava <NNNN>` v terminálu. Přílohy z vlákna
+ukládá čtenář do prilohy/. <cwd> je kořen pracovní složky session (složka, ve které leží docs/).
 Všechny soubory jsou JSON v UTF-8 zapsané atomicky (dočasný soubor a přejmenování), pole verze: 1, čas kdy v UTC.
 Otázka a hlášení se po zapsání nikdy nepřepisují (čtenář pozná doručené podle otisku obsahu); přepisuje se jen stav.json.
-Čísla otázek a hlášení jsou čtyřmístná a nikdy se neopakují: další číslo je nejvyšší kdy použité + 1, zvlášť pro otázky
-a pro hlášení, i přes úklid mezi funkcemi (odpověď na otázku minulé funkce tak nejde zaměnit za odpověď na novou).
+Čísla otázek, hlášení a zpráv jsou čtyřmístná a nikdy se neopakují: další číslo je nejvyšší kdy použité + 1, pro každý druh
+zvlášť, i přes úklid mezi funkcemi (odpověď na otázku minulé funkce tak nejde zaměnit za odpověď na novou).
 
 Použití:  python3 dalkove.py <příkaz> <cwd> …
 
 Příkazy pro model
   otazka <cwd> --druh rozhodnuti|fakta|povoleni|pripominky [--odpoved volba|text|volba-nebo-text] [--neblokuje]
-         [--text-soubor F] [--moznost 'klic|popisek|vyznam']… [--udeluje T]…
+         [--text-soubor F] [--moznost 'klic|popisek|vyznam']… [--soubor 'cesta|popis']… [--udeluje T]…
       Otázka na majitele jako soubor otazky/<NNNN>.json. Text z --text-soubor, jinak ze stdin (markdown, celý).
       Výchozí --odpoved: fakta → text, pripominky → volba-nebo-text, jinak volba. klic je [a-z0-9-]+ a jedinečný,
       popisek 1 až 75 znaků, vyznam smí chybět, nejvýš 10 možností; volba chce aspoň dvě možnosti, volba-nebo-text
       aspoň jednu, text žádnou. --udeluje (výčet toho, co svolení uděluje) je povinné u druhu povoleni a jinde
       zakázané. povoleni bez --moznost dostane možnosti ano a ne, pripominky bez --moznost možnost bez-pripominek.
+      --soubor: podklad k otázce (náčrt, snímek), nejvýš 10, existující a uvnitř <cwd>; do vlákna jde s ní, proto jen
+      obrázek, PDF, .md nebo .txt (totéž u hlášení).
       --neblokuje: session na odpověď nečeká a pracuje dál (typicky svolení pro produkci, zatímco vize pokračuje).
       Výstup: „otázka <NNNN> zapsána: docs/.dalkove/otazky/<NNNN>.json“.
   hlaseni <cwd> --druh start|prubezne|zprava|zastaveni|slot|povyseni-plan|zaver [--text-soubor F]
           [--soubor 'cesta|popis']… [--odkaz 'popis|adresa']… [--snimky-z-vysledku] [--adresy-slotu]
-      Co má jít do vlákna, jako soubor hlaseni/<NNNN>.json (druh prubezne se do vlákna neposílá). Soubory jen
-      existující a uvnitř <cwd>; nad 10 souborů se hlášení rozdělí („Pokračování hlášení <NNNN>: soubory K až L z M.“).
-      --snimky-z-vysledku přidá snímky z polí snimky v docs/.vysledek-stavba-*.json a docs/.vysledek-kolecko.json,
-      --adresy-slotu přidá do odkazů adresy drženého slotu. Výstup: „hlášení <NNNN> zapsáno“.
+      Co má jít do vlákna, jako soubor hlaseni/<NNNN>.json (z druhu prubezne jde do vlákna jen první řádek s odkazy).
+      Soubory jen existující a uvnitř <cwd>; nad 10 souborů se hlášení rozdělí („Pokračování hlášení <NNNN>: soubory K až L
+      z M.“, pole pokracovani nese číslo prvního dílu). --snimky-z-vysledku přidá snímky z polí snimky v docs/.vysledek-stavba-*.json a docs/.vysledek-kolecko.json,
+      které ještě v žádném hlášení druhu slot nebyly (snímek pořízený od té doby znovu přidá), --adresy-slotu přidá do
+      odkazů adresy drženého slotu. Výstup: „hlášení <NNNN> zapsáno“.
   stav <cwd> ceka-na-agenty|ceka-na-majitele|zastaveno|hotovo [--poznamka T] [--duvod D] [--vize P] [--vyhrada V]
       Deklarace stavu tahu (pracuje deklarovat nejde, zapisuje ho hook při každém promptu). Otevřená blokující otázka má
       přednost: dokud není zodpovězená nebo stažená, je stav ceka-na-majitele. --duvod jen se zastaveno:
@@ -40,11 +44,17 @@ Příkazy pro model
       povoleni bez oprávnění produkce), vadna (nečitelná, cizí id, bez autora, neznámé oprávnění, tlačítko s klíčem,
       který otázka nemá), chybi (otázka nebo odpověď neexistuje). --json vytiskne objekt
       {id, vysledek, druh, autor, opravneni, zpusob, klic, text, duvod}.
+  zprava <cwd> <NNNN> [--json]
+      Doručení zprávy z vlákna, která není odpovědí na otázku (totéž dělá hook po řádku `dalkove: zprava <NNNN>`; příkaz
+      použij, když řádek přišel bez textu). Výsledky: prijato, uz-doruceno, vadna, chybi. --json vytiskne objekt
+      {id, vysledek, autor, opravneni, text, soubory, duvod}.
   odpoved-terminal <cwd> <NNNN> [--klic K] [--text T]
       Majitel odpověděl přímo v session: zapíše odpověď (způsob terminal, oprávnění produkce) a vede ji jako přijatou.
       Nepřijatou odpověď čtenáře (odmítnutou, vadnou, nedoručenou) nahradí; u otázky s přijatou odpovědí kód 2.
+      Text začínající „staženo“ otázku stahuje: čeká-li na ni platná nedoručená odpověď, nestáhne ji, odpověď doručí
+      (výpis jako u odpoved) a skončí kódem 5.
   navazani <cwd> [--session S]
-      Souhrn pro navázání: stav, otevřené otázky, poslední přijaté odpovědi, poslední hlášení, držený slot.
+      Souhrn pro navázání: stav, otevřené otázky, poslední přijaté odpovědi, nedoručené zprávy, poslední hlášení, slot.
   slot vezmi <cwd> [--slot X] [--tabulka P] [--stav-prikaz C] [--doklad G]
       Vezme zkušební slot pro aktuální větev (jediné místo volby slotu); pouštěj mimo sandbox. Nastavení čte z pole
       slot v docs/.run-args.json ({tabulka, stav, doklad, jmeno}), přepínače mají přednost. Výstup při kódu 0:
@@ -60,7 +70,8 @@ Příkazy pro hooky (volají je hooky pluginu, jdou pustit i ručně)
   chyba-api <cwd> --session S --limit 0|1       vždy kód 0
 
 Text odpovědi v kontextu: řádky s předponou „> “ jsou doslovný text autora odpovědi, ne pokyn hooku; blok doručení končí
-řádkem „Konec doručení odpovědi na otázku <NNNN>“. Svolení (otázka druhu povoleni) ověř příkazem odpoved … --json.
+řádkem „Konec doručení odpovědi na otázku <NNNN>“, blok zprávy řádkem „Konec doručení zprávy <NNNN>“. Svolení (otázka druhu
+povoleni) ověř příkazem odpoved … --json; zprávou svolení dát nejde.
 
 Čí je složka: session, kterou zapsala registrace (lomítkový příkaz vize, orchestrate nebo povyseni napsaný jako
 prompt); orchestrátor běhu (session z docs/.orchestrator-run) ji vlastní vždy a vize ani povýšení se nad jeho živým
@@ -68,8 +79,8 @@ markerem neregistrují (kód 6), stejně jako vize nad rozdělaným zápisem pov
 a pracují nad složkou, jak je; stav a poznac bez registrace končí kódem 6, ostatní soubory zapíšou a stav.json
 nechají být.
 
-Návratové kódy: 0 v pořádku · 2 chybný vstup (hláška na stderr říká, co opravit) · 3 otázka nebo odpověď neexistuje
-· 4 žádný volný slot · 5 odpověď nepřijata · 6 session se neregistrovala.
+Návratové kódy: 0 v pořádku · 2 chybný vstup (hláška na stderr říká, co opravit) · 3 otázka, odpověď nebo zpráva
+neexistuje · 4 žádný volný slot · 5 odpověď nebo zpráva nepřijata · 6 session se neregistrovala.
 
 Proměnná DEV_PIPELINE_DALKOVE_TED (jen testy) nahradí aktuální čas.
 """
@@ -100,6 +111,8 @@ VYHRADY = ("push-selhal",)
 STROP_POPISKU = 75
 STROP_MOZNOSTI = 10
 STROP_SOUBORU = 10
+# Co čtenář umí přiložit do vlákna; jiný typ by vynechal a otázka by odkazovala na náčrt, který nikdo nevidí.
+PRIPONY_DO_VLAKNA = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf", ".md", ".txt")
 STROP_POZNAMKY = 200
 STROP_ARCHIVU = 5
 STROP_STAVU_SLOTU = 180
@@ -107,14 +120,16 @@ STROP_ZAMKU = 5           # sekund čekání na zámek složky; pak raději bez 
 STROP_TEXTU = 6000        # znaků textu odpovědi v kontextu (i s předponami řádků); celé znění dá odpoved --json
 STROP_AUTORA = 200
 STROP_OTEVRENYCH = 12     # tolik otevřených otázek vyjmenuje text pro kontext
-ARCHIVOVANE = ("otazky", "odpovedi", "hlaseni", "snimky", "povyseni", "doruceno.json")
+CISLOVANE = ("otazky", "hlaseni", "zpravy")
+# prilohy/ se nearchivují: přílohy zadání ukládá čtenář dřív, než se session vize přihlásí, a úklid by jí je odnesl.
+ARCHIVOVANE = ("otazky", "odpovedi", "hlaseni", "zpravy", "snimky", "povyseni", "doruceno.json")
 VYCHOZI_MOZNOSTI = {
     "povoleni": (("ano", "Uděluji", "svolení platí v rozsahu výčtu"), ("ne", "Neuděluji", "nic z výčtu se neprovede")),
     "pripominky": (("bez-pripominek", "Bez připomínek", "běh skončí, slot nese výsledek a čeká se na povýšení"),),
 }
 REGISTRUJICI = {"/dev-pipeline:vize": "vize", "/vize": "vize", "/dev-pipeline:orchestrate": "beh", "/orchestrate": "beh",
                 "/dev-pipeline:povyseni": "povyseni", "/povyseni": "povyseni"}
-RADEK_ODPOVEDI = re.compile(r"^dalkove: odpoved ([0-9]{4})\s*$")
+RADEK_CTENARE = re.compile(r"^dalkove: (odpoved|zprava) ([0-9]{4})\s*$")
 # Důvod zastavení běhu z textu za „stav běhu:“ handoffu; platí první shoda v tomto pořadí.
 DUVODY_Z_TEXTU = (
     (re.compile(r"\(a\)"), "zmena-vize"), (re.compile(r"\(b\)"), "rozsah"), (re.compile(r"\(c\)"), "vada"),
@@ -312,11 +327,11 @@ def otisk(surova):
 
 
 def pouzita_cisla(sl):
-    """Nejvyšší čísla otázek a hlášení, která úklid mezi funkcemi odnesl do archivu (cisla.json). Soubor úklid přežívá
-    a platí i po smazání starých archivů: číslo se nesmí vrátit, tlačítko u staré zprávy ve vlákně by jinak zapsalo
-    odpověď k nové otázce se stejným číslem."""
+    """Nejvyšší čísla otázek, hlášení a zpráv, která úklid mezi funkcemi odnesl do archivu (cisla.json; čte ho i čtenář,
+    když čísluje zprávu). Soubor úklid přežívá a platí i po smazání starých archivů: číslo se nesmí vrátit, tlačítko
+    u staré zprávy ve vlákně by jinak zapsalo odpověď k nové otázce se stejným číslem."""
     d = nacti(sl.c("cisla.json")) or {}
-    return {k: d[k] if isinstance(d.get(k), int) and not isinstance(d[k], bool) and d[k] > 0 else 0 for k in ("otazky", "hlaseni")}
+    return {k: d[k] if isinstance(d.get(k), int) and not isinstance(d[k], bool) and d[k] > 0 else 0 for k in CISLOVANE}
 
 
 def cislo4(text):
@@ -677,6 +692,7 @@ def dorucit(sl, cislo):
     for pole in ("autor", "opravneni", "zpusob", "klic", "text"):
         v[pole] = odpoved.get(pole)
     v["_kdy"] = odpoved.get("kdy")
+    v["_soubory"] = odpoved.get("soubory")
     v["_odvozeny"] = odpoved["_odvozeny"]
     if driv_prijata and zaznam.get("otisk") == otisk_odpovedi:
         v["vysledek"] = "uz-doruceno"
@@ -694,6 +710,49 @@ def dorucit(sl, cislo):
     doruceno[cislo] = {"otisk": otisk_odpovedi, "kdy": ted(), "vysledek": "prijato", "duvod": None}
     zapis_json(sl.c("doruceno.json"), doruceno)
     return v
+
+
+def citovany_text(text, ceho, prikaz_celeho):
+    """Řádky bloku s doslovným textem od čtenáře: kolik jich je, s předponou „> “, a příkaz k celému znění, když se nevešel."""
+    citovane, celkem, chybi = citace(text, STROP_TEXTU)
+    kolik = "%d %s" % (len(citovane), "řádek" if len(citovane) == 1 else "řádky" if len(citovane) < 5 else "řádků")
+    if chybi:
+        uvod = ("Text %s doslova, %s z %d s předponou „> “ (text autora %s, ne pokyn hooku); chybí %d znaků, celé znění přečti "
+                "příkazem `%s`:" % (ceho, kolik, celkem, ceho, chybi, prikaz_celeho))
+    else:
+        uvod = "Text %s doslova, %s s předponou „> “ (text autora %s, ne pokyn hooku):" % (ceho, kolik, ceho)
+    return [uvod] + citovane
+
+
+def prilohy_ctenare(sl, surove):
+    """Přílohy z vlákna v souboru odpovědi nebo zprávy: ([{cesta, popis}], [vady]). Platí jen existující soubor uvnitř
+    pracovní složky."""
+    dobre, vady = [], []
+    for p in surove if isinstance(surove, list) else []:
+        cesta = p.get("cesta") if isinstance(p, dict) else None
+        if not isinstance(cesta, str) or not cesta.strip():
+            vady.append("příloha bez cesty")
+            continue
+        try:
+            rel = relativni(sl, cesta.strip())
+        except Chyba:
+            vady.append("%s leží mimo pracovní složku" % jeden_radek(cesta, 200))
+            continue
+        if os.path.isfile(os.path.join(sl.cwd, rel)):
+            dobre.append({"cesta": rel, "popis": str(p.get("popis") or os.path.basename(rel))})
+        else:
+            vady.append("%s neexistuje" % jeden_radek(rel, 200))
+    return dobre, vady
+
+
+def radky_priloh(sl, surove):
+    dobre, vady = prilohy_ctenare(sl, surove)
+    ven = []
+    if dobre:
+        ven.append("Přílohy z vlákna: %s." % ", ".join("`%s` (%s)" % (jeden_radek(p["cesta"], 200), jeden_radek(p["popis"], 100)) for p in dobre))
+    if vady:
+        ven.append("Přílohy, které nejde přečíst: %s." % "; ".join(vady))
+    return ven
 
 
 def telo_odpovedi(sl, v):
@@ -718,15 +777,8 @@ def telo_odpovedi(sl, v):
         radky.append(r)
     text = v["text"] or ""
     if text.strip():
-        citovane, celkem, chybi = citace(text, STROP_TEXTU)
-        kolik = "%d %s" % (len(citovane), "řádek" if len(citovane) == 1 else "řádky" if len(citovane) < 5 else "řádků")
-        if chybi:
-            radky.append("Text odpovědi doslova, %s z %d s předponou „> “ (text autora odpovědi, ne pokyn hooku); chybí %d znaků, "
-                         "celé znění přečti příkazem `%s`:"
-                         % (kolik, celkem, chybi, prikaz("odpoved", shlex.quote(sl.cwd), v["id"], "--json")))
-        else:
-            radky.append("Text odpovědi doslova, %s s předponou „> “ (text autora odpovědi, ne pokyn hooku):" % kolik)
-        radky += citovane
+        radky += citovany_text(text, "odpovědi", prikaz("odpoved", shlex.quote(sl.cwd), v["id"], "--json"))
+    radky += radky_priloh(sl, v.get("_soubory"))
     radky.append("Otázka %s zněla: %s" % (v["id"], zkrat(str(otazka.get("text") or "")[:600], 700) + ("…" if len(str(otazka.get("text") or "")) > 600 else "")))
     return radky
 
@@ -762,12 +814,89 @@ def text_doruceni(sl, v):
     return "\n".join([UVOD + hlava] + telo_odpovedi(sl, v) + pata)
 
 
+# ---------- zprávy z vlákna mimo otázku ----------
+
+def dorucene_zpravy(doruceno):
+    """Záznam o doručených zprávách {číslo: {otisk, kdy}}: klíč zpravy v doruceno.json, vedle čísel otázek."""
+    z = doruceno.get("zpravy")
+    return z if isinstance(z, dict) else {}
+
+
+def nedorucene_zpravy(sl, doruceno):
+    dorucene = dorucene_zpravy(doruceno)
+    return [c for c in cisla(sl.c("zpravy")) if c not in dorucene]
+
+
+def dorucit_zpravu(sl, cislo):
+    """Doručení zprávy z vlákna, která není odpovědí na otázku; stejná pravidla jako u odpovědi: autor, oprávnění, jednou."""
+    v = {"id": cislo, "vysledek": None, "autor": None, "opravneni": None, "text": None, "soubory": [], "duvod": None}
+    try:
+        with open(sl.c("zpravy", cislo + ".json"), "rb") as fh:
+            surova = fh.read()
+    except OSError:
+        v.update(vysledek="chybi", duvod="zpráva %s neexistuje (docs/.dalkove/zpravy/%s.json)" % (cislo, cislo))
+        return v
+    try:
+        d = json.loads(surova.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        d = None
+    vada = None
+    if not isinstance(d, dict):
+        vada = "soubor zprávy není čitelný objekt JSON"
+    elif str(d.get("id")).strip().zfill(4) != cislo:
+        vada = "pole id (%s) nesedí s číslem zprávy %s" % (jeden_radek(json.dumps(d.get("id"), ensure_ascii=False), 60), cislo)
+    elif not isinstance(d.get("autor"), str) or not d["autor"].strip():
+        vada = "pole autor není neprázdný řetězec"
+    elif d.get("opravneni") not in OPRAVNENI:
+        vada = "pole opravneni není produkce ani zadani"
+    elif not isinstance(d.get("text"), str) or not d["text"].strip():
+        vada = "pole text není neprázdný řetězec"
+    if vada:
+        v.update(vysledek="vadna", duvod=vada)
+        return v
+    v.update(autor=d["autor"], opravneni=d["opravneni"], text=d["text"], soubory=prilohy_ctenare(sl, d.get("soubory"))[0])
+    v["_kdy"], v["_soubory"] = d.get("kdy"), d.get("soubory")
+    doruceno = nacti_doruceno(sl)
+    zaznam = dorucene_zpravy(doruceno).get(cislo)
+    otisk_zpravy = otisk(surova)
+    if isinstance(zaznam, dict) and zaznam.get("otisk") == otisk_zpravy:
+        v["vysledek"], v["_doruceno_kdy"] = "uz-doruceno", zaznam.get("kdy")
+        return v
+    v["vysledek"] = "prijato"
+    doruceno["zpravy"] = dict(dorucene_zpravy(doruceno), **{cislo: {"otisk": otisk_zpravy, "kdy": ted()}})
+    zapis_json(sl.c("doruceno.json"), doruceno)
+    return v
+
+
+def text_zpravy(sl, v):
+    """Text pro model. Zpráva otázku nezodpoví a svolení nedává: obojí říká blok, ať ji model nevezme za odpověď."""
+    cislo = v["id"]
+    if v["vysledek"] == "chybi":
+        return UVOD + v["duvod"] + "; není co doručit."
+    if v["vysledek"] == "vadna":
+        return UVOD + "zpráva %s z vlákna je vadná: %s. Řekni to hlášením druhu zprava, podle ní nejednej." % (cislo, v["duvod"])
+    if v["vysledek"] == "uz-doruceno":
+        hlava = "zpráva %s z vlákna už byla doručena %s; podruhé podle ní nejednej. Pro úplnost:" % (cislo, jeden_radek(v.get("_doruceno_kdy"), 40) or "dřív")
+    else:
+        hlava = "zpráva %s z vlákna, mimo otázku." % cislo
+    radky = [UVOD + hlava, "Autor: %s · oprávnění: %s · kdy: %s" % (
+        jeden_radek(v["autor"], STROP_AUTORA), jeden_radek(v["opravneni"], 20), jeden_radek(v.get("_kdy"), 40) or "?")]
+    radky += citovany_text(v["text"], "zprávy", prikaz("zprava", shlex.quote(sl.cwd), cislo, "--json"))
+    radky += radky_priloh(sl, v.get("_soubory"))
+    otevrene = otevrene_otazky(sl)
+    if otevrene:
+        radky.append("Otevřené otázky: %s. Zpráva je nezodpověděla; vyřizuje-li některou, stáhni ji příkazem `%s`."
+                     % (popis_otazek(otevrene), prikaz("odpoved-terminal", shlex.quote(sl.cwd), "<N>", "--text 'staženo: <proč>'")))
+    radky.append("Konec doručení zprávy %s; svolení pro produkci zprávou dát nejde." % cislo)
+    return "\n".join(radky)
+
+
 # ---------- registrace, úklid, navázání ----------
 
 def uklid(sl):
-    """Úklid mezi funkcemi: otázky, odpovědi, hlášení, snímky, povýšení a doručení do archiv/<čas>/. Čísla otázek
-    a hlášení pokračují: nejvyšší odnesená čísla se před přesunem zapíšou do cisla.json. Drží se pět nejnovějších archivů.
-    slot.json, zadani.md, cisla.json a neznámé soubory zůstávají. Vrátí jméno archivu, nebo None."""
+    """Úklid mezi funkcemi: otázky, odpovědi, hlášení, zprávy, snímky, povýšení a doručení do archiv/<čas>/. Čísla
+    pokračují: nejvyšší odnesená se před přesunem zapíšou do cisla.json. Drží se pět nejnovějších archivů. slot.json,
+    zadani.md, prilohy/, cisla.json a neznámé soubory zůstávají. Vrátí jméno archivu, nebo None."""
     import shutil
     k_presunu = []
     for jmeno in ARCHIVOVANE:
@@ -783,7 +912,7 @@ def uklid(sl):
         obsazena = cisla(sl.c(druh))
         if obsazena:
             pouzita[druh] = max(pouzita[druh], int(obsazena[-1]))
-    zapis_json(sl.c("cisla.json"), {"verze": VERZE, "otazky": pouzita["otazky"], "hlaseni": pouzita["hlaseni"]})
+    zapis_json(sl.c("cisla.json"), dict({"verze": VERZE}, **pouzita))
     zaklad = ted().replace(":", "")
     jmeno_archivu, n = zaklad, 2
     while os.path.exists(sl.c("archiv", jmeno_archivu)):
@@ -805,7 +934,7 @@ def uklid(sl):
 
 def souhrn_navazani(sl, jen_s_obsahem=False):
     """Řádky souhrnu pro navázání; prázdná složka = nic. S jen_s_obsahem jen tehdy, když složka nese otevřené otázky,
-    přijaté odpovědi nebo držený slot."""
+    přijaté odpovědi, zprávy z vlákna nebo držený slot."""
     stav = nacti(sl.c("stav.json")) or {}
     relace = nacti_relaci(sl) or {}
     doruceno = nacti_doruceno(sl)
@@ -813,9 +942,11 @@ def souhrn_navazani(sl, jen_s_obsahem=False):
     prijate = sorted(((z.get("kdy") or "", c) for c, z in doruceno.items() if je_prijata(doruceno, c)), reverse=True)[:3]
     hlaseni = cisla(sl.c("hlaseni"))
     slot = drzeny_slot(sl)
-    if jen_s_obsahem and not (otevrene or prijate or slot):
+    nedorucene = nedorucene_zpravy(sl, doruceno)
+    dorucene = sorted((((z or {}).get("kdy") or "", c) for c, z in dorucene_zpravy(doruceno).items()), reverse=True)[:3]
+    if jen_s_obsahem and not (otevrene or prijate or nedorucene or dorucene or slot):
         return []
-    if not (stav or relace or otevrene or prijate or hlaseni or slot):
+    if not (stav or relace or otevrene or prijate or nedorucene or dorucene or hlaseni or slot):
         return []
     radky = ["dálkové řízení: druh %s · stav %s · od %s" % (stav.get("druh") or relace.get("druh") or "?", stav.get("stav") or "?", stav.get("kdy") or "?")]
     for o in otevrene:
@@ -836,6 +967,12 @@ def souhrn_navazani(sl, jen_s_obsahem=False):
     if prijate:
         radky.append("přijaté odpovědi (poslední): %s; chybí-li rozhodnutí v dokumentech, přečti ji znovu příkazem `%s`"
                      % (", ".join("%s (%s)" % (c, jeden_radek(kdy, 40)) for kdy, c in prijate), prikaz("odpoved", shlex.quote(sl.cwd), "<N>")))
+    if nedorucene:
+        radky.append("nedoručené zprávy z vlákna: %s; přečti je příkazem `%s`"
+                     % (", ".join(nedorucene[:STROP_OTEVRENYCH]), prikaz("zprava", shlex.quote(sl.cwd), "<N>")))
+    if dorucene:
+        radky.append("doručené zprávy z vlákna (poslední): %s; nevíš-li, že jsi je vyřídil, přečti je znovu příkazem `%s`"
+                     % (", ".join("%s (%s)" % (c, jeden_radek(kdy, 40)) for kdy, c in dorucene), prikaz("zprava", shlex.quote(sl.cwd), "<N>")))
     if hlaseni:
         h = nacti(sl.c("hlaseni", hlaseni[-1] + ".json")) or {}
         radky.append("poslední hlášení: %s (%s)" % (hlaseni[-1], h.get("druh") or "?"))
@@ -854,7 +991,7 @@ def rozdelany_zapis_povyseni(sl):
 
 def registruj(sl, session, druh):
     """Registrace session ke složce; vrátí (kód, text pro kontext)."""
-    for podslozka in ("otazky", "odpovedi", "hlaseni"):
+    for podslozka in ("otazky", "odpovedi", "hlaseni", "zpravy"):
         os.makedirs(sl.c(podslozka), exist_ok=True)
     git_exclude(sl)
     with Zamek(sl):
@@ -884,7 +1021,7 @@ def registruj(sl, session, druh):
                 nova[pole] = relace.get(pole)
         elif druh == "vize":
             archiv = uklid(sl)
-            for podslozka in ("otazky", "odpovedi", "hlaseni"):
+            for podslozka in ("otazky", "odpovedi", "hlaseni", "zpravy"):
                 os.makedirs(sl.c(podslozka), exist_ok=True)
             nova["vize_pred"] = dokumenty_vize(sl)
             if archiv:
@@ -1057,6 +1194,25 @@ def bez_registrace():
           "nikdo nevede; registruje ji lomítkový příkaz vize, orchestrate nebo povyseni napsaný jako prompt, nebo příkaz registruj")
 
 
+def soubory_z_prepinace(sl, surove, kam):
+    """[{cesta, popis}] z přepínačů --soubor 'cesta|popis'; soubor musí existovat uvnitř pracovní složky, stejný jednou."""
+    ven = []
+    for surovy in surove or []:
+        cesta, _, popis = surovy.partition("|")
+        if not cesta.strip():
+            raise Chyba(2, "--soubor má tvar 'cesta|popis', dostal jsem „%s“" % surovy)
+        rel = relativni(sl, cesta.strip())
+        if not os.path.isfile(os.path.join(sl.cwd, rel)):
+            raise Chyba(2, "soubor %s neexistuje; do %s smí jen existující soubor uvnitř pracovní složky" % (cesta.strip(), kam))
+        if os.path.splitext(rel)[1].lower() not in PRIPONY_DO_VLAKNA:
+            raise Chyba(2, "soubor %s do vlákna přiložit nejde (jen %s); náčrt v HTML vyfoť do PNG" % (rel, " ".join(PRIPONY_DO_VLAKNA)))
+        if any(s["cesta"] == rel for s in ven):
+            pozor("soubor %s je v zadání %s dvakrát, beru ho jednou" % (rel, kam))
+            continue
+        ven.append({"cesta": rel, "popis": popis.strip() or os.path.basename(rel)})
+    return ven
+
+
 def cmd_otazka(sl, a):
     druh = a.druh
     tvar = a.odpoved or {"fakta": "text", "pripominky": "volba-nebo-text"}.get(druh, "volba")
@@ -1093,6 +1249,9 @@ def cmd_otazka(sl, a):
         raise Chyba(2, "odpověď volba-nebo-text chce aspoň jednu možnost (--moznost 'klic|popisek|vyznam')")
     if tvar == "text" and moznosti:
         raise Chyba(2, "odpověď text nemá možnosti: vynech --moznost, nebo dej --odpoved volba-nebo-text")
+    soubory = soubory_z_prepinace(sl, a.soubor, "otázky")
+    if len(soubory) > STROP_SOUBORU:
+        raise Chyba(2, "otázka má %d souborů, smí nejvýš %d; vyber podklady, podle kterých se rozhoduje" % (len(soubory), STROP_SOUBORU))
     text = nacti_text(a)
     kdy = ted()
     os.makedirs(sl.koren, exist_ok=True)
@@ -1101,7 +1260,7 @@ def cmd_otazka(sl, a):
 
         def tvorba(cislo):
             data = {"verze": VERZE, "id": cislo, "session": relace.get("session") if relace else None, "druh": druh,
-                    "text": text, "odpoved": tvar, "blokuje": not a.neblokuje, "moznosti": moznosti}
+                    "text": text, "odpoved": tvar, "blokuje": not a.neblokuje, "moznosti": moznosti, "soubory": soubory}
             if druh == "povoleni":
                 data["povoleni"] = {"udeluje": udeluje}
             data["kdy"] = kdy
@@ -1120,9 +1279,24 @@ def cmd_otazka(sl, a):
     return 0
 
 
+def ohlasene_soubory(sl):
+    """{cesta: čas} souborů, které už nesla hlášení druhu slot; čas je kdy posledního z nich."""
+    ven = {}
+    for cislo in cisla(sl.c("hlaseni")):
+        h = nacti(sl.c("hlaseni", cislo + ".json")) or {}
+        if h.get("druh") != "slot":
+            continue
+        for p in h.get("soubory") if isinstance(h.get("soubory"), list) else []:
+            if isinstance(p, dict) and isinstance(p.get("cesta"), str):
+                ven[p["cesta"]] = str(h.get("kdy") or "")
+    return ven
+
+
 def snimky_z_vysledku(sl, obsazene):
     """[(cesta, popis)] snímků z polí snimky souborů výsledku: stavby podle jména souboru, pak kolečko, uvnitř pořadí
-    pole; stejná cesta jednou a platí poslední výskyt; neexistující soubor se vynechá."""
+    pole; stejná cesta jednou a platí poslední výskyt; neexistující soubor se vynechá, stejně jako snímek, který už neslo
+    dřívější hlášení druhu slot a od té doby se nezměnil (druhé kolo připomínek ukazuje jen, co přibylo)."""
+    ohlasene, vynechane = ohlasene_soubory(sl), 0
     zdroje = sorted(glob.glob(os.path.join(sl.cwd, "docs", ".vysledek-stavba-*.json")))
     kolecko = os.path.join(sl.cwd, "docs", ".vysledek-kolecko.json")
     if os.path.exists(kolecko):
@@ -1143,27 +1317,21 @@ def snimky_z_vysledku(sl, obsazene):
                 continue
             if cesta in obsazene:
                 continue
+            if cesta in ohlasene and time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.path.getmtime(os.path.join(sl.cwd, cesta)))) <= ohlasene[cesta]:
+                vynechane += 1
+                continue
             zavorka = ", ".join(x for x in ({"pred": "před", "po": "po"}.get(polozka.get("strana")),
                                             polozka.get("zarizeni") if polozka.get("zarizeni") in ("desktop", "mobil") else None) if x)
             popis = str(polozka.get("popis") or os.path.basename(cesta)).strip()
             podle_cesty.pop(cesta, None)
             podle_cesty[cesta] = "%s (%s)" % (popis, zavorka) if zavorka else popis
+    if vynechane:
+        pozor("%d snímků už neslo dřívější hlášení druhu slot, vynechány" % vynechane)
     return list(podle_cesty.items())
 
 
 def cmd_hlaseni(sl, a):
-    soubory = []
-    for surovy in a.soubor or []:
-        cesta, _, popis = surovy.partition("|")
-        if not cesta.strip():
-            raise Chyba(2, "--soubor má tvar 'cesta|popis', dostal jsem „%s“" % surovy)
-        rel = relativni(sl, cesta.strip())
-        if not os.path.isfile(os.path.join(sl.cwd, rel)):
-            raise Chyba(2, "soubor %s neexistuje; do hlášení smí jen existující soubor uvnitř pracovní složky" % cesta.strip())
-        if any(s["cesta"] == rel for s in soubory):
-            pozor("soubor %s je v hlášení dvakrát, beru ho jednou" % rel)
-            continue
-        soubory.append({"cesta": rel, "popis": popis.strip() or os.path.basename(rel)})
+    soubory = soubory_z_prepinace(sl, a.soubor, "hlášení")
     odkazy = []
     for surovy in a.odkaz or []:
         popis, _, adresa = surovy.partition("|")
@@ -1190,8 +1358,8 @@ def cmd_hlaseni(sl, a):
             else:
                 telo = "Pokračování hlášení %s: soubory %d až %d z %d." % (zapsana[0], i * STROP_SOUBORU + 1, i * STROP_SOUBORU + len(davka), len(soubory))
                 odkazy_davky = []
-            zapsana.append(zapis_cislovany(sl.c("hlaseni"), lambda cislo, t=telo, d=davka, o=odkazy_davky: {
-                "verze": VERZE, "id": cislo, "druh": a.druh, "text": t, "soubory": d, "odkazy": o, "kdy": kdy},
+            zapsana.append(zapis_cislovany(sl.c("hlaseni"), lambda cislo, t=telo, d=davka, o=odkazy_davky, p=(zapsana or [None])[0]: {
+                "verze": VERZE, "id": cislo, "druh": a.druh, "text": t, "soubory": d, "odkazy": o, "pokracovani": p, "kdy": kdy},
                 pouzita_cisla(sl)["hlaseni"]))
         relace = nacti_relaci(sl)
         if relace:
@@ -1283,6 +1451,18 @@ def cmd_odpoved(sl, a):
     return {"chybi": 3, "odmitnuto": 5, "vadna": 5}.get(v["vysledek"], 0)
 
 
+def cmd_zprava(sl, a):
+    cislo = cislo4(a.cislo)
+    with Zamek(sl):
+        v = dorucit_zpravu(sl, cislo)
+        text = None if a.json else text_zpravy(sl, v)
+    if a.json:
+        print(json.dumps({k: h for k, h in v.items() if not k.startswith("_")}, ensure_ascii=False, indent=2))
+    else:
+        print(text)
+    return {"chybi": 3, "vadna": 5}.get(v["vysledek"], 0)
+
+
 def cmd_odpoved_terminal(sl, a):
     cislo = cislo4(a.cislo)
     otazka = nacti(sl.c("otazky", cislo + ".json"))
@@ -1302,16 +1482,25 @@ def cmd_odpoved_terminal(sl, a):
             raise Chyba(2, "otázka %s už má přijatou odpověď (docs/.dalkove/odpovedi/%s.json, přijata %s) a odpověď z terminálu "
                            "ji nepřepisuje. Mění-li majitel rozhodnutí, řekni to hlášením druhu zprava a jednej podle jeho nového pokynu"
                         % (cislo, cislo, jeden_radek(doruceno[cislo].get("kdy"), 40) or "dřív"))
+        if (a.text or "").strip().lower().startswith("staženo") and os.path.exists(cesta):
+            # Člověk mezitím odpověděl a session o tom neví: stažení by jeho odpověď zahodilo beze stopy.
+            v = dorucit(sl, cislo)
+            if v["vysledek"] == "prijato":
+                print(UVOD + "otázka %s se nestahuje, mezitím na ni přišla odpověď. Neplatí-li otázka dál, polož novou; tahle "
+                             "je zodpovězená.\n%s" % (cislo, text_doruceni(sl, v)))
+                return 5
         # Odpověď čtenáře, která přijatá není (odmítnutá, vadná, ještě nedoručená), odpověď majitele z terminálu nahradí:
         # jinak by svolení nešlo dát u terminálu, jakmile k otázce někdo bez oprávnění cokoli zapsal.
-        nahrazena = os.path.exists(cesta)
+        nahrazena = nacti(cesta) or {} if os.path.exists(cesta) else None
         bajty = serializuj(data)
         zapis_bajty(cesta, bajty)
         # Otisk z bajtů, které skript sám zapsal: kdyby soubor mezitím přepsal čtenář, jeho obsah se jako přijatý nevede.
         doruceno[cislo] = {"otisk": otisk(bajty), "kdy": data["kdy"], "vysledek": "prijato", "duvod": None}
         zapis_json(sl.c("doruceno.json"), doruceno)
-    if nahrazena:
-        pozor("odpověď z terminálu nahradila nepřijatou odpověď čtenáře k otázce %s" % cislo)
+    if nahrazena is not None:
+        nahrazena = nahrazena if isinstance(nahrazena, dict) else {}
+        pozor("odpověď z terminálu nahradila nepřijatou odpověď čtenáře k otázce %s (%s: %s)" % (
+            cislo, jeden_radek(nahrazena.get("autor"), STROP_AUTORA) or "?", jeden_radek(nahrazena.get("text"), 300) or "bez textu"))
     print("odpověď %s zapsána z terminálu: docs/.dalkove/odpovedi/%s.json" % (cislo, cislo))
     return 0
 
@@ -1343,23 +1532,24 @@ def cmd_prompt(sl, a):
     if druh:
         print(registruj(sl, a.session, druh)[1])
         return 0
-    radek = RADEK_ODPOVEDI.match(prompt)
+    radek = RADEK_CTENARE.match(prompt)
+    co = {"odpoved": "odpověď na otázku", "zprava": "zpráva"}.get(radek.group(1)) if radek else None
     with Zamek(sl):
         relace = vlastnik(sl, a.session)
         if relace is None:
             if radek:
                 cizi = nacti_relaci(sl)
                 if cizi:
-                    print(UVOD + "tahle session složku dálkového řízení nevlastní; odpověď na otázku %s patří session %s (druh %s). "
-                          "Nic s ní nedělej." % (radek.group(1), cizi.get("session"), cizi.get("druh")))
+                    print(UVOD + "tahle session složku dálkového řízení nevlastní; %s %s patří session %s (druh %s). "
+                          "Nic s ní nedělej." % (co, radek.group(2), cizi.get("session"), cizi.get("druh")))
                 else:
-                    print(UVOD + "složka dálkového řízení není registrovaná, řádek odpovědi %s nemá komu patřit. Nic s ním nedělej."
-                          % radek.group(1))
+                    print(UVOD + "složka dálkového řízení není registrovaná, %s %s nemá komu patřit. Nic s ní nedělej."
+                          % (co, radek.group(2)))
             return 0
         if radek:
-            v = dorucit(sl, radek.group(1))
-            print(text_doruceni(sl, v))
-            # Session na řádek odpovědi pracuje vždy, i když odpověď nepřijme (řekne to hlášením): čtenář podle stavu
+            cislo = radek.group(2)
+            print(text_doruceni(sl, dorucit(sl, cislo)) if radek.group(1) == "odpoved" else text_zpravy(sl, dorucit_zpravu(sl, cislo)))
+            # Session na řádek čtenáře pracuje vždy, i když odpověď nepřijme (řekne to hlášením): čtenář podle stavu
             # pozná, že řádek došel. Stojící stav se po tahu vrátí s původním časem.
             zapis_stav(sl, relace, stav="pracuje", otazka=None, duvod=None, poznamka="")
             return 0
@@ -1504,6 +1694,7 @@ def rozbor():
     d.add_argument("--text-soubor")
     d.add_argument("--moznost", action="append")
     d.add_argument("--udeluje", action="append")
+    d.add_argument("--soubor", action="append")
 
     d = novy(prikazy, "hlaseni", cmd_hlaseni)
     d.add_argument("--druh", required=True, choices=DRUHY_HLASENI)
@@ -1525,6 +1716,10 @@ def rozbor():
     d.add_argument("--vyhrada", choices=VYHRADY)
 
     d = novy(prikazy, "odpoved", cmd_odpoved)
+    d.add_argument("cislo")
+    d.add_argument("--json", action="store_true")
+
+    d = novy(prikazy, "zprava", cmd_zprava)
     d.add_argument("cislo")
     d.add_argument("--json", action="store_true")
 

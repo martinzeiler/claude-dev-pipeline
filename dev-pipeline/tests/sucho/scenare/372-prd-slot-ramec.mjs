@@ -2,13 +2,17 @@
 // nasazuje na zkušební slot, ne na produkci, že sekce „Nasazení a kroky po něm“ a scénáře E2E míří na slot a že krok, který smí proběhnout
 // až na produkci, se vede jako krok pro majitele po povýšení, ne jako krok po nasazení. Rámec je společný, větu nesou i kontroly PRD a
 // zapracování nálezů. Projekt bez pole slot (i s polem bez tabulka) má rámec beze změny a slot nezmiňuje žádné zadání bloku. Stejně
-// projekt se slotem, který nasazuje uživatel (deploy_mode commit-only, jako ve stavbě a v kolečku): běh v něm nenasazuje nikam. Režim
+// projekt se slotem, který nasazuje uživatel (deploy_mode commit-only, jako ve stavbě a v kolečku): běh v něm nenasazuje nikam. Dokumenty
+// řezu jdou v projektu se slotem do gitignorované složky docs/.vyhled/ (scénář 382). Režim
 // nasazení čte blok i ze souboru args; kontrola opisu ho žádá jen v projektu se slotem, jinde chybějící deploy_mode rozdílem není.
 import { argsPrd, kontrola, rozhrani, stub, SLOT, VETY_SLOTU, CWD, PLUGIN } from '../stuby.mjs'
 import { spust } from '../harness.mjs'
 import { CASTI3 } from './17-prd-tri-casti.mjs'
 
 const VETA = 'Běh nasazuje na zkušební slot projektu, ne na produkci: sekce „Nasazení a kroky po něm“ a scénáře E2E míří na slot. Krok, který smí proběhnout až na produkci, veď jako krok pro majitele po povýšení, ne jako krok po nasazení.'
+const VETA_VYHLED = 'Vedle tebe se staví předchozí řez a jeho kontrola i nasazení chtějí strom beze změny: do sledovaných souborů nepiš. PRD, scénáře a nové záznamy sporů tohoto řezu patří do docs/.vyhled/ (stejná struktura jako docs/, git ji nevidí; na místo je přesune skript před stavbou). V textu dokumentů cituj konečné cesty docs/prd/… a docs/e2e/…. Dosavadní spory čti v docs/vize-spory.md.'
+// Zadání bez věty o složce a s cestami složky vrácenými na docs/: kromě slotu se nic jiného lišit nesmí.
+const bezVyhledu = p => p.split('\n').filter(r => r !== VETA && r !== VETA_VYHLED).join('\n').replaceAll('docs/.vyhled/', 'docs/')
 // Řez s částmi a s jedním nálezem kontroly kostry: architekt, autoři částí, kontroly a zapracování.
 const odpoved = l => {
   if (l === 'prd:řez 05') return stub(l, { kriteria: 14, casti: CASTI3, odhad_radku: 3500, kontrakt_potreba: true })
@@ -40,7 +44,7 @@ export default {
     k.navrat(bez.vysledek, { ok: true, rez: '05' })
     for (const x of bez.volani) k.ok(!VETY_SLOTU.test(x.prompt), `bez slotu, ${x.label}: zadání zmiňuje slot`)
     k.rovno(bez.volani.map(x => x.label), volani.map(x => x.label), 'bez slotu: stejná volání')
-    k.rovno(zadani(bez), volani.map(x => `${x.label}\n${x.prompt.split('\n').filter(r => r !== VETA).join('\n')}`), 'zadání se slotem se od zadání bez slotu liší jen větou rámce')
+    k.rovno(zadani(bez), volani.map(x => `${x.label}\n${bezVyhledu(x.prompt)}`), 'zadání se slotem se od zadání bez slotu liší jen větami rámce a složkou dokumentů')
     for (const [jmeno, slot] of [['prázdný objekt', {}], ['objekt bez tabulka', { stav: SLOT.stav }], ['řetězec', 'zk1']]) {
       const b = await spust({ blok: 'blok-prd', args: argsPrd({ slot }), odpoved })
       k.rovno(zadani(b), zadani(bez), `slot jako ${jmeno}: zadání`)

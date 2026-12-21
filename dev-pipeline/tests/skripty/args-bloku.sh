@@ -5,7 +5,7 @@
 # běží (kód 6, --i-kdyz-bezi), stálá pole .run-args.json v souboru bloku a bez_review kolečka z výsledků stavby. 1.13.0: dluh
 # a od_commitu kolečka z markeru, faze, hypotezy.nasazeni, kriticke_cesty_seznam, bezpecnostni_dosah, zúžené puvodni,
 # podpříkaz prepocet, varování na zpětné lomítko a args kolečka údržbového běhu. Stálé pole slot (projekt se zkušebním
-# slotem): do souboru všech tří bloků, tvar. Spusť: dev-pipeline/tests/skripty/args-bloku.sh
+# slotem): do souboru všech tří bloků, tvar. 1.15.0: přesun dokumentů ze složky výhledu a pole kontrola. Spusť: dev-pipeline/tests/skripty/args-bloku.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/args-bloku-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -523,6 +523,116 @@ jq '.slot.stav = "node slot.mjs stav" | .slot.jmeno = "zk2"' "$sf" > "$tmp/s.jso
 o=$(ab prepocet "$sf"); rc=$?; [ $rc -eq 0 ] && [ "$(shoda "$sf")" = 'true' ] && [ "$(j '.slot.jmeno' "$sf")" = '"zk2"' ] && ok || ko "slot-prepocet: rc=$rc $o"
 o=$(ab --help); printf '%s' "$o" | grep -q 'Stálé pole `slot`' && ok || ko "help-slot"
 jq -n '{vize:"/p/v.md"}' > "$proj/docs/.run-args.json"
+
+# ---------- 1.15.0: složka výhledu a pole kontrola ----------
+# Projekt se slotem píše dokumenty řezu do docs/.vyhled/; stavba je před složením args přesune na místo, spory připíše a cesty
+# srovná v souborech i v args. Cizí řez (06, 05b) a jeho dokumenty zůstávají. Druhé volání nic nepřesouvá a cesty dá stejné.
+V="$proj/docs/.vyhled"; mkdir -p "$V/prd" "$V/e2e"
+jq -n --arg p "$proj" '{status:"completed", workflowName:"blok-prd", result:{ok:true, rez:"05", stavba:{rez:"05", prd_path:($p+"/docs/.vyhled/prd/rez-05-sucho.md"), e2e_path:($p+"/docs/.vyhled/e2e/rez-05.md"), casti:[{id:"K1", prd_path:($p+"/docs/.vyhled/prd/rez-05-cast-K1.md")}]}}}' > "$wfd/wf_vyhled-9.json"
+nasyp() {
+  rm -rf "$proj/docs/prd" "$proj/docs/e2e" "$proj/docs/vize-spory.md"; mkdir -p "$V/prd" "$V/e2e"
+  echo 'viz docs/.vyhled/prd/rez-05-cast-K1.md a docs/e2e/rez-05-doklad-pred.md' > "$V/prd/rez-05-sucho.md"
+  echo 'část' > "$V/prd/rez-05-cast-K1.md"; echo 'scénáře' > "$V/e2e/rez-05.md"
+  echo 'jiný řez' > "$V/prd/rez-06-jiny.md"; echo 'varianta b' > "$V/prd/rez-05b-jiny.md"
+  printf '# Spory\n\n## starý\n' > "$proj/docs/vize-spory.md"; printf '\n## 2026-12-21 | řez 05 | prd\nviz docs/.vyhled/prd/rez-05-sucho.md\n' > "$V/vize-spory.md"
+}
+nasyp
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); rc=$?; sf="$proj/docs/.stavba-05.json"
+[ $rc -eq 0 ] && [ "$(j '[.prd_path, .e2e_path, .casti[0].prd_path]' "$sf")" = "[\"$proj/docs/prd/rez-05-sucho.md\",\"$proj/docs/e2e/rez-05.md\",\"$proj/docs/prd/rez-05-cast-K1.md\"]" ] && ok || ko "vyhled-cesty: rc=$rc $o"
+[ "$(cat "$proj/docs/prd/rez-05-sucho.md")" = 'viz docs/prd/rez-05-cast-K1.md a docs/e2e/rez-05-doklad-pred.md' ] && [ -f "$proj/docs/prd/rez-05-cast-K1.md" ] && [ -f "$proj/docs/e2e/rez-05.md" ] && ok || ko "vyhled-presun"
+[ -f "$V/prd/rez-06-jiny.md" ] && [ -f "$V/prd/rez-05b-jiny.md" ] && [ ! -e "$V/prd/rez-05-sucho.md" ] && [ ! -e "$V/vize-spory.md" ] && ok || ko "vyhled-cizi-rez: $(ls "$V/prd")"
+grep -q '^## starý' "$proj/docs/vize-spory.md" && grep -q '^viz docs/prd/rez-05-sucho.md$' "$proj/docs/vize-spory.md" && ok || ko "vyhled-spory: $(cat "$proj/docs/vize-spory.md")"
+printf '%s' "$o" | grep -q 'z docs/.vyhled/ přesunuto: docs/prd/rez-05-cast-K1.md, docs/prd/rez-05-sucho.md, docs/e2e/rez-05.md, nové spory' && ok || ko "vyhled-hlaska: $o"
+pred=$(cat "$sf"); spory=$(cat "$proj/docs/vize-spory.md")
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$sf")" = "$pred" ] && [ "$(cat "$proj/docs/vize-spory.md")" = "$spory" ] && ok || ko "vyhled-podruhe: rc=$rc $o"
+# nový blok PRD téhož řezu po začátku stavby: platí verze z --prd-run, starší PRD, část navíc i scénáře jdou do archivu, doklady zůstávají
+A="$proj/docs/reviews/_archiv/rez-05-verze-1"; echo 'část navíc' > "$proj/docs/prd/rez-05-cast-K2.md"; echo 'starý slug' > "$proj/docs/prd/rez-05-stary.md"
+echo 'doklad' > "$proj/docs/e2e/rez-05-doklad-pred.md"; echo 'cizí' > "$proj/docs/prd/rez-05b-jiny.md"
+echo 'nová verze' > "$V/prd/rez-05-sucho.md"; echo 'nové scénáře' > "$V/e2e/rez-05.md"; echo 'opuštěný návrh' > "$V/prd/rez-05-opusteny.md"
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$proj/docs/prd/rez-05-sucho.md")" = 'nová verze' ] && [ "$(cat "$proj/docs/e2e/rez-05.md")" = 'nové scénáře' ] && [ "$(cd "$proj/docs/prd" && ls | tr '\n' ' ')" = 'rez-05-cast-K1.md rez-05-sucho.md rez-05b-jiny.md ' ] && ok || ko "vyhled-nova-verze: rc=$rc $o $(ls "$proj/docs/prd")"
+[ "$(cat "$A/prd/rez-05-sucho.md")" = 'viz docs/prd/rez-05-cast-K1.md a docs/e2e/rez-05-doklad-pred.md' ] && [ -f "$A/prd/rez-05-cast-K2.md" ] && [ -f "$A/prd/rez-05-stary.md" ] && [ "$(cat "$A/e2e/rez-05.md")" = 'scénáře' ] && [ -f "$A/vyhled/prd/rez-05-opusteny.md" ] && [ ! -e "$V/prd/rez-05-opusteny.md" ] && ok || ko "vyhled-archiv-verze: $(find "$A" -type f)"
+[ "$(cat "$proj/docs/e2e/rez-05-doklad-pred.md")" = 'doklad' ] && printf '%s' "$o" | grep -q 'starší verze (.*) do docs/reviews/_archiv/rez-05-verze-1/' && ok || ko "vyhled-archiv-doklad: $o"
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); [ $? -eq 0 ] && [ ! -e "$proj/docs/reviews/_archiv/rez-05-verze-2" ] && [ "$(cat "$proj/docs/prd/rez-05-sucho.md")" = 'nová verze' ] && ok || ko "vyhled-nova-verze-podruhe: $o"
+# platné PRD už leží v docs/ a ve složce je jen návrh jiného bloku: jeho scénáře platné nepřepíšou, jdou s ním do archivu
+echo 'cizí návrh' > "$V/prd/rez-05-cizi.md"; echo 'cizí scénáře' > "$V/e2e/rez-05.md"
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); rc=$?; A2="$proj/docs/reviews/_archiv/rez-05-verze-2/vyhled"
+[ $rc -eq 0 ] && [ "$(cat "$proj/docs/e2e/rez-05.md")" = 'nové scénáře' ] && [ "$(cat "$A2/e2e/rez-05.md")" = 'cizí scénáře' ] && [ -f "$A2/prd/rez-05-cizi.md" ] && ok || ko "vyhled-cizi-scenare: rc=$rc $o"
+# netextový soubor se přesune, jak je; spory z přesunu, který spadl uprostřed, se připíšou
+printf '\211PNG\r\n\377' > "$V/e2e/rez-05-snimek.png"; printf '\n## zbytek po pádu\n' > "$V/vize-spory.md.presun-123"
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); rc=$?
+[ $rc -eq 0 ] && [ "$(od -An -tx1 "$proj/docs/e2e/rez-05-snimek.png" | tr -d ' \n')" = 89504e470d0aff ] && [ ! -e "$V/e2e/rez-05-snimek.png" ] && ok || ko "vyhled-snimek: rc=$rc $o"
+grep -q '^## zbytek po pádu' "$proj/docs/vize-spory.md" && [ ! -e "$V/vize-spory.md.presun-123" ] && ok || ko "vyhled-spory-po-padu: $o"
+# dvě různé verze dokladu a chybějící PRD: kód 2, nic se nepřesune
+echo 'jiný doklad' > "$V/e2e/rez-05-doklad-pred.md"
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'se liší' && [ "$(cat "$V/e2e/rez-05-doklad-pred.md")" = 'jiný doklad' ] && [ "$(cat "$proj/docs/e2e/rez-05-doklad-pred.md")" = 'doklad' ] && ok || ko "vyhled-dva-doklady: rc=$rc $o"
+rm -rf "$V/e2e" "$proj/docs/prd" "$proj/docs/reviews"
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'PRD řezu 05 není v docs/.vyhled/prd/ ani na místě' && ok || ko "vyhled-chybi: rc=$rc $o"
+# vadné --doplnit skončí dřív, než se něco přesune
+nasyp
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9 --doplnit '{"slot":"zk1"}'); rc=$?
+[ $rc -eq 2 ] && [ -f "$V/prd/rez-05-sucho.md" ] && [ ! -e "$proj/docs/prd" ] && ok || ko "vyhled-vadne-doplnit: rc=$rc $o"
+# stavba jiného řezu běží: přesun by zašpinil strom, který její nasazení chce čistý (kód 6), soubory zůstanou; po jejím konci projde
+jq -n '{session_id:"sess-x", started:"2026-10-29T10:00:00Z", vize:"docs/vize/v.md", slug:"v"}' > "$proj/docs/.orchestrator-run"
+bezi wf_bezi-13 blok-stavby 'implement:řez 04:1'
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); rc=$?
+[ $rc -eq 6 ] && printf '%s' "$o" | grep -q 'stavba řezu 04 v session běží' && [ -f "$V/prd/rez-05-sucho.md" ] && [ ! -e "$proj/docs/prd" ] && ok || ko "vyhled-stavba-bezi: rc=$rc $o"
+# spadlá stavba bez stavového souboru vypadá jako běžící napořád: --i-kdyz-bezi platí i pro přesun
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9 --i-kdyz-bezi); rc=$?
+[ $rc -eq 0 ] && [ -f "$proj/docs/prd/rez-05-sucho.md" ] && [ ! -e "$V/vize-spory.md" ] && ok || ko "vyhled-i-kdyz-bezi: rc=$rc $o"
+nasyp
+rm -rf "$sx/subagents/workflows/wf_bezi-13" "$sx/workflows/scripts/blok-stavby-wf_bezi-13.js"
+o=$(ab stavba "$proj" 5 --prd-run wf_vyhled-9); [ $? -eq 0 ] && [ -f "$proj/docs/prd/rez-05-sucho.md" ] && ok || ko "vyhled-po-stavbe: $o"
+# zapracování PRD řezu, jehož stavba už začala: všechny cesty míří do docs/, odkud ho čte obnova stavby; před stavbou zůstávají ve složce
+ZAPR="{\"rezim\":\"zapracovani\",\"plan_row\":{\"rez\":5},\"prd_path\":\"$proj/docs/.vyhled/prd/rez-05-sucho.md\",\"e2e_path\":\"$proj/docs/.vyhled/e2e/rez-05.md\",\"nalezy\":[\"AK3 v docs/.vyhled/prd/rez-05-sucho.md\"]}"
+cesty='[.prd_path, .e2e_path, .puvodni.stavba.prd_path, .puvodni.stavba.casti[0].prd_path, .nalezy[0]]'
+o=$(ab prd "$proj" 5 --puvodni-run wf_vyhled-9 --doplnit "$ZAPR"); rc=$?
+[ $rc -eq 0 ] && [ "$(j "$cesty" "$proj/docs/.prd-05.json")" = "[\"$proj/docs/prd/rez-05-sucho.md\",\"$proj/docs/e2e/rez-05.md\",\"$proj/docs/prd/rez-05-sucho.md\",\"$proj/docs/prd/rez-05-cast-K1.md\",\"AK3 v docs/prd/rez-05-sucho.md\"]" ] && ok || ko "vyhled-zapracovani-po-stavbe: rc=$rc $o $(j "$cesty" "$proj/docs/.prd-05.json")"
+nasyp
+o=$(ab prd "$proj" 5 --puvodni-run wf_vyhled-9 --doplnit "$ZAPR"); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.prd_path, .puvodni.stavba.casti[0].prd_path]' "$proj/docs/.prd-05.json")" = "[\"$proj/docs/.vyhled/prd/rez-05-sucho.md\",\"$proj/docs/.vyhled/prd/rez-05-cast-K1.md\"]" ] && ok || ko "vyhled-zapracovani-pred-stavbou: rc=$rc $o"
+# spory řezu, který se už nepostaví: kolečko je přesune, jinak by v závěrečné zprávě chyběly; dokumenty řezů nechá
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse"}'); rc=$?
+[ $rc -eq 0 ] && grep -q '^viz docs/prd/rez-05-sucho.md$' "$proj/docs/vize-spory.md" && [ ! -e "$V/vize-spory.md" ] && [ -f "$V/prd/rez-05-sucho.md" ] && printf '%s' "$o" | grep -q 'nové spory do docs/vize-spory.md' && ok || ko "vyhled-kolecko-spory: rc=$rc $o"
+nasyp
+# kontrakt_prd bloku PRD dalšího řezu: PRD stavěného řezu už leží na místě
+o=$(ab prd "$proj" 6 --doplnit "{\"plan_row\":{\"rez\":6},\"kontrakt_prd\":\"$proj/docs/.vyhled/prd/rez-04-hotovy.md\",\"kontrakt_rez\":4}"); rc=$?
+[ $rc -eq 0 ] && [ "$(j '.kontrakt_prd' "$proj/docs/.prd-06.json")" = "\"$proj/docs/prd/rez-04-hotovy.md\"" ] && ok || ko "vyhled-kontrakt: rc=$rc $o"
+o=$(ab prd "$proj" 6 --doplnit "{\"plan_row\":{\"rez\":6},\"kontrakt_prd\":\"$proj/docs/.vyhled/prd/rez-05-sucho.md\",\"kontrakt_rez\":5}"); rc=$?
+[ $rc -eq 0 ] && [ "$(j '.kontrakt_prd' "$proj/docs/.prd-06.json")" = "\"$proj/docs/.vyhled/prd/rez-05-sucho.md\"" ] && ok || ko "vyhled-kontrakt-ve-slozce: rc=$rc $o"
+rm -rf "$V" "$proj/docs/prd" "$proj/docs/e2e" "$proj/docs/vize-spory.md"
+# kontrola: stálé pole všech tří bloků; jiný tvar kód 2
+jq -n '{vize:"/p/v.md", kontrola:"node provoz/nasad.mjs kontrola"}' > "$proj/docs/.run-args.json"
+ab stavba "$proj" 5 --prd-run wf_full-2 > /dev/null; ab prd "$proj" 5 --doplnit "{\"plan_row\":$ROW}" > /dev/null; ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse"}' > /dev/null
+for f in .stavba-05.json .prd-05.json .kolecko.json; do [ "$(j '.kontrola' "$proj/docs/$f")" = '"node provoz/nasad.mjs kontrola"' ] && [ "$(j '._pole | index("kontrola") != null' "$proj/docs/$f")" = 'true' ] && ok || ko "kontrola-pole $f"; done
+for v in '["a"]' '"a\nb"' '"   "' 'true'; do
+  jq -n --argjson v "$v" '{vize:"/p/v.md", kontrola:$v}' > "$proj/docs/.run-args.json"
+  o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'kontrola (docs/.run-args.json) musí být jeden příkaz' && ok || ko "kontrola-vada $v: rc=$rc $o"
+done
+# Složený příkaz fronta těžkých příkazů nepozná; předpona proměnných a ./ projdou.
+while IFS= read -r v; do
+  jq -n --arg v "$v" '{vize:"/p/v.md", kontrola:$v}' > "$proj/docs/.run-args.json"
+  o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'musí být jediný příkaz bez' && ok || ko "kontrola-slozena $v: rc=$rc $o"
+done <<'SLOZENE'
+pnpm check && node a.mjs
+pnpm check; node a.mjs
+pnpm check | tail -5
+pnpm check > log.txt
+node a.mjs $(git rev-parse HEAD)
+SLOZENE
+jq -n '{vize:"/p/v.md", kontrola:"CI=1 ./scripts/kontrola.sh --vse"}' > "$proj/docs/.run-args.json"
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?; [ $rc -eq 0 ] && ok || ko "kontrola-jednoduchy: rc=$rc $o"
+jq -n '{vize:"/p/v.md"}' > "$proj/docs/.run-args.json"
+
+# runId schváleného PRD: zapisuje ho SKILL.md a po compactu čte PO-COMPACTU.md, týž soubor; handoff ho nenese (za běhu stavby se do sledovaných
+# souborů nepíše). Definice agentů ustupují zadání bloku (výjimka z pre-checků, cesty dokumentů řezu).
+S="$plugin/skills/orchestrate"; F='docs/.prd-schvalene.json'
+grep -qF "$F" "$S/SKILL.md" && grep -qF "$F" "$S/PO-COMPACTU.md" && ! grep -q 'Poznámek pro navázání `PRD řezu' "$S/SKILL.md" && ok || ko "schvalene-prd-soubor"
+grep -q 'Pre-checky projektu\*\* vynech jen podle zadání' "$plugin/agents/deploy.md" && grep -q 'Režim i cesty určí zadání' "$plugin/agents/prd.md" && ok || ko "agenti-zadani-prednost"
+grep -q '`z_cache` není true' "$plugin/agents/verify.md" && ! grep -q 'nic z cache' "$plugin/agents/verify.md" && ok || ko "verify-z-cache"
 
 echo "args-bloku: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

@@ -13,6 +13,14 @@
 #   v handoffu, propojení běhů Workflow staré session), jeho řádek „převzetí: …“ nechá v PREVZETI_RADEK a vrátí 0.
 #   Jinak vrátí 1 a na nic nesáhne.
 
+# prevezmi_relaci <projekt> <session_id>: totéž pro složku řízení na dálku (vize a povýšení; složka běhu jde za markerem).
+#   PID procesu session, která složku vlastní, nese docs/.dalkove/proces.json. Splněno: relace.json dostane nové ID, staré
+#   nechá v predchozi_session (agenti rozběhnutí před změnou, hooks/guard-tajemstvi.sh). Bez toho by po /login vize přišla
+#   o dálkové řízení, o uložení před compactem i o guard tajemství. Předanou vizi (stav hotovo) nepřebírá.
+# vlastni_relaci <projekt> <session_id> <agent_id> [source SessionStartu]: převzetí, a když složka téhle session patří, zápis
+#   jejího procesu. Po /clear a /resume nová konverzace složku naopak nepřevezme a vazba procesu se zruší: v terminálu vize smí
+#   začít jiná práce, a tu by hooky vracely jako vizi. Na vizi se naváže příkazem /dev-pipeline:vize, který session přihlásí.
+
 CLAUDE_PID_HOOKU=""; CLAUDE_ARGS_HOOKU=""
 claude_proces() {
   local pid=$PPID a w _
@@ -48,19 +56,58 @@ EOF
   else printf '%s' "$(( 10#$d * 86400 + 10#$a * 60 + 10#${b:-0} ))"; fi
 }
 
-PREVZETI_RADEK=""
-prevezmi_v_procesu() {
-  local marker=$1 proj=$2 sid=$3 plugin_root=$4 mpid s mt
-  PREVZETI_RADEK=""
+# stejny_proces <soubor s claude_pid>: hook spustil proces ze souboru a ten běží déle, než je soubor starý
+stejny_proces() {
+  local marker=$1 mpid s mt
   mpid=$(marker_claude_pid "$marker")
-  [ -n "$mpid" ] && [ -n "$sid" ] || return 1
+  [ -n "$mpid" ] || return 1
   claude_proces
   [ "$CLAUDE_PID_HOOKU" = "$mpid" ] || return 1
   s=$(bezi_sekund "$mpid"); [ -n "$s" ] || return 1
   mt=$(stat -c %Y "$marker" 2>/dev/null || stat -f %m "$marker" 2>/dev/null) || return 1
   case "$mt" in ''|*[!0-9]*) return 1 ;; esac
-  [ $(( $(date +%s) - s )) -le $(( mt + 5 )) ] || return 1
+  [ $(( $(date +%s) - s )) -le $(( mt + 5 )) ]
+}
+
+PREVZETI_RADEK=""
+prevezmi_v_procesu() {
+  local marker=$1 proj=$2 sid=$3 plugin_root=$4
+  PREVZETI_RADEK=""
+  [ -n "$sid" ] && stejny_proces "$marker" || return 1
   PREVZETI_RADEK=$(bash "$plugin_root/scripts/prevzeti-session.sh" "$proj" "$sid" 2>/dev/null)
   case $? in 0|3) return 0 ;; esac   # 3 = převzato, běhy staré session se nenašly (řádek to říká)
   return 1
+}
+
+prevezmi_relaci() {
+  local r="$1/docs/.dalkove/relace.json" p="$1/docs/.dalkove/proces.json" druh stara stav docasny
+  [ -n "$2" ] && [ -f "$r" ] && [ -f "$p" ] || return 1
+  IFS=$'\037' read -r stara druh <<EOF
+$(jq -r '[.session, .druh] | map(. // "" | tostring) | join("\u001f")' "$r" 2>/dev/null)
+EOF
+  [ -n "${stara:-}" ] && [ "$stara" != "$2" ] || return 1
+  case "${druh:-}" in vize|povyseni) ;; *) return 1 ;; esac
+  stav=$(jq -r '.stav // empty' "$1/docs/.dalkove/stav.json" 2>/dev/null)
+  [ "$stav" != hotovo ] && [ "$(jq -r '.session // empty' "$p" 2>/dev/null)" = "$stara" ] && stejny_proces "$p" || return 1
+  docasny="$r.$$"
+  if jq --arg n "$2" --arg s "$stara" '.session = $n | .predchozi_session = $s' "$r" > "$docasny" 2>/dev/null && [ -s "$docasny" ] && mv -f "$docasny" "$r" 2>/dev/null; then
+    zapis_proces "$1" "$2"
+    return 0
+  fi
+  rm -f "$docasny" 2>/dev/null; return 1
+}
+zapis_proces() { # <projekt> <session_id>, PID z claude_proces
+  [ -n "$CLAUDE_PID_HOOKU" ] && printf '{"session":"%s","claude_pid":%s}\n' "$2" "$CLAUDE_PID_HOOKU" > "$1/docs/.dalkove/proces.json" 2>/dev/null
+  return 0
+}
+vlastni_relaci() {
+  local r="$1/docs/.dalkove/relace.json"
+  [ -n "$2" ] && [ -z "$3" ] && [ -f "$r" ] || return 0
+  case "${4:-}" in
+    clear|resume)
+      [ "$(jq -r '.session // empty' "$r" 2>/dev/null)" = "$2" ] || { [ -f "$1/docs/.dalkove/proces.json" ] && stejny_proces "$1/docs/.dalkove/proces.json" && rm -f "$1/docs/.dalkove/proces.json"; return 0; } ;;
+    *) prevezmi_relaci "$1" "$2" && return 0 ;;
+  esac
+  [ "$(jq -r '.session // empty' "$r" 2>/dev/null)" = "$2" ] || return 0
+  claude_proces; zapis_proces "$1" "$2"
 }

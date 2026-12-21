@@ -25,6 +25,12 @@ EOF
 proj="${CLAUDE_PROJECT_DIR:-${cwd:-}}"
 marker="$proj/docs/.orchestrator-run"
 [ -n "${sid:-}" ] || exit 0
+# Odmítnutý požadavek (invalid_request) může být plné okno po přepnutí na menší model: compact vize by pak čekal na uložení, ke
+# kterému už tah nedojde. Příznak pustí příští automatický compact (hooks/pre-compact.sh); velikost okna zapíše další Stop hook.
+if [ "${chyba:-}" = invalid_request ]; then
+  slozka_okna="${TMPDIR:-/tmp}"; slozka_okna="${slozka_okna%/}/dev-pipeline-kontext"
+  rm -f "$slozka_okna/okno-$sid" 2>/dev/null; mkdir -p "$slozka_okna" 2>/dev/null; : > "$slozka_okna/pust-$sid" 2>/dev/null
+fi
 orchestrator=0
 if [ -f "$marker" ]; then
   msid=$(sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$marker" 2>/dev/null | head -1)

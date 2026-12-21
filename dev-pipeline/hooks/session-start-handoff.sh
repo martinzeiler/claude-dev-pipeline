@@ -24,6 +24,7 @@
 # zdroji (startup, resume, compact, clear) souhrn pro navázání: stav, otevřené otázky, poslední přijaté odpovědi, poslední
 # hlášení a držený slot. Připojí se k textu, který hook vkládá, a kde hook jinak mlčí (bez markeru, startup orchestrátora),
 # vloží se sám. Python se pouští jen se složkou, která má relace.json, a až po převzetí běhu; jeho chyba hook nezmění.
+# Session vize po compactu dostane navíc větu, odkud stav načíst, a značka uložení (hooks/vize-compact.sh) se smaže.
 set -uo pipefail
 
 input=$(cat)
@@ -33,13 +34,22 @@ proj="${CLAUDE_PROJECT_DIR:-$cwd}"
 marker="$proj/docs/.orchestrator-run"
 plugin_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 NL=$'\n'
-nav=""; nav_zjisteno=0
+nav=""; nav_zjisteno=0; vize_po_compactu=""
 navazani() {
   [ "$nav_zjisteno" = 1 ] && return 0
   nav_zjisteno=1
   [ -n "$sid" ] && [ -f "$proj/docs/.dalkove/relace.json" ] && [ -z "$(j '.agent_id')" ] || return 0
   nav=$(python3 -I "$plugin_root/scripts/dalkove.py" navazani "$proj" --session="$sid" 2>/dev/null) || nav=""
+  [ -n "$vize_po_compactu" ] && nav="${nav:+$nav$NL$NL}$vize_po_compactu"
 }
+# Vize po compactu: značka uložení (hooks/vize-compact.sh) dosloužila a session potřebuje vědět, odkud stav načíst.
+# Napřed komu složka patří (hooks/proces-claude.sh, vlastni_relaci). Musí běžet před navazani() i před rozhodováním podle markeru: vize marker běhu nemá.
+. "$plugin_root/hooks/proces-claude.sh"
+vlastni_relaci "$proj" "$sid" "$(j '.agent_id')" "$src"
+if [ "$src" = compact ] && [ -n "$sid" ] && . "$plugin_root/hooks/vize-compact.sh" 2>/dev/null && vc_vize "$proj" "$sid"; then
+  rm -f "$proj/docs/.dalkove/vize-ulozeno" 2>/dev/null; vc_smaz_ceka "$sid"
+  vize_po_compactu="Právě proběhl compact session vize. Než budeš pokračovat, přečti rozepsanou vizi a záznam session (docs/vize/, příloha zaznam-session.md), $plugin_root/skills/vize/SKILL.md a DALKOVE.md vedle něj; co v souborech je, na to se uživatele znovu neptej."
+fi
 # konec bez vlastního textu hooku: jen souhrn dálkového řízení, když je
 ticho() {
   navazani
@@ -67,7 +77,6 @@ fi
 if [ -z "$msid" ]; then
   emit "dev-pipeline: v projektu leží docs/.orchestrator-run bez session_id (pozůstatek starší verze pluginu nebo spadlého běhu). Tahle session není orchestrátor. Pokud žádná orchestrace neběží, marker smaž."
 fi
-. "$plugin_root/hooks/proces-claude.sh"
 prevzato=""
 if [ "$msid" != "$sid" ]; then
   if prevezmi_v_procesu "$marker" "$proj" "$sid" "$plugin_root"; then

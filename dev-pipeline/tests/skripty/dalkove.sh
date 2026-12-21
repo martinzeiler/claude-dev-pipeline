@@ -5,7 +5,8 @@
 # výsledcích, odpověď z terminálu, registrace a čí je složka, úklid mezi funkcemi, navázání, stav tahu při konci tahu
 # (vize i orchestrátor), limit účtu a slot ve všech větvích (příkaz stavu slotu je podvržený skript). Dál text od čtenáře
 # v kontextu (předpona řádků, hodnoty jedním řádkem, strop délky), čas kdy přes mezilehlé pracuje, zámek složky při
-# souběžných zápisech a registrace nad cizím markerem běhu a nad rozdělaným zápisem povýšení.
+# souběžných zápisech a registrace nad cizím markerem běhu a nad rozdělaným zápisem povýšení. Nakonec zprávy z vlákna mimo
+# otázku, přílohy od čtenáře, podklady otázky a snímky, které už neslo dřívější hlášení slot.
 # Spusť: bash dev-pipeline/tests/skripty/dalkove.sh
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
@@ -62,7 +63,7 @@ s registruj "$p" --druh vize; [ $rc -eq 2 ] && ok || ko "registruj-bez-session: 
 t $'Kterou variantu?\n\nŽluťoučká **A**, nebo B.\n' otazka "$p" --druh rozhodnuti --moznost 'a|Varianta A|levnější, bez migrace' --moznost 'b|Varianta B'
 [ $rc -eq 0 ] && [ "$o" = 'otázka 0001 zapsána: docs/.dalkove/otazky/0001.json' ] && ok || ko "otazka-vystup: rc=$rc $o $e"
 q1="$dd/otazky/0001.json"
-[ "$(jq -c 'keys_unsorted' "$q1")" = '["verze","id","session","druh","text","odpoved","blokuje","moznosti","kdy"]' ] && ok || ko "otazka-klice: $(jq -c 'keys_unsorted' "$q1")"
+[ "$(jq -c 'keys_unsorted' "$q1")" = '["verze","id","session","druh","text","odpoved","blokuje","moznosti","soubory","kdy"]' ] && ok || ko "otazka-klice: $(jq -c 'keys_unsorted' "$q1")"
 [ "$(jq -c '[.verze, .id, .session, .druh, .odpoved, .blokuje, .text]' "$q1")" = '[1,"0001","s1","rozhodnuti","volba",true,"Kterou variantu?\n\nŽluťoučká **A**, nebo B."]' ] && ok || ko "otazka-hodnoty: $(cat "$q1")"
 [ "$(jq -c '.moznosti' "$q1")" = '[{"klic":"a","popisek":"Varianta A","vyznam":"levnější, bez migrace"},{"klic":"b","popisek":"Varianta B","vyznam":""}]' ] && ok || ko "otazka-moznosti: $(jq -c .moznosti "$q1")"
 grep -q 'Žluťoučká' "$q1" && jq -r .kdy "$q1" | grep -Eq "$CAS" && ok || ko "otazka-utf8-a-kdy"
@@ -70,7 +71,7 @@ printf 'Kolik lůžek má hotel?\n' > "$tmp/text.md"
 s otazka "$p" --druh fakta --text-soubor "$tmp/text.md"
 [ $rc -eq 0 ] && [ "$(jq -c '[.id, .druh, .odpoved, .moznosti, .text, has("povoleni")]' "$dd/otazky/0002.json")" = '["0002","fakta","text",[],"Kolik lůžek má hotel?",false]' ] && ok || ko "otazka-fakta: rc=$rc $o $e"
 t 'Smím nasadit na produkci?' otazka "$p" --druh povoleni --neblokuje --udeluje 'sloučení do main' --udeluje '- nasazení api a webu na produkci'
-[ $rc -eq 0 ] && [ "$(jq -c 'keys_unsorted' "$dd/otazky/0003.json")" = '["verze","id","session","druh","text","odpoved","blokuje","moznosti","povoleni","kdy"]' ] && ok || ko "otazka-povoleni-klice: rc=$rc $e"
+[ $rc -eq 0 ] && [ "$(jq -c 'keys_unsorted' "$dd/otazky/0003.json")" = '["verze","id","session","druh","text","odpoved","blokuje","moznosti","soubory","povoleni","kdy"]' ] && ok || ko "otazka-povoleni-klice: rc=$rc $e"
 [ "$(jq -c '[.odpoved, .blokuje, .povoleni, [.moznosti[] | .klic + "|" + .popisek + "|" + .vyznam]]' "$dd/otazky/0003.json")" = '["volba",false,{"udeluje":["sloučení do main","- nasazení api a webu na produkci"]},["ano|Uděluji|svolení platí v rozsahu výčtu","ne|Neuděluji|nic z výčtu se neprovede"]]' ] && ok || ko "otazka-povoleni: $(cat "$dd/otazky/0003.json")"
 t 'Připomínky ke slotu?' otazka "$p" --druh pripominky
 [ $rc -eq 0 ] && [ "$(jq -c '[.odpoved, .blokuje, .moznosti]' "$dd/otazky/0004.json")" = '["volba-nebo-text",true,[{"klic":"bez-pripominek","popisek":"Bez připomínek","vyznam":"běh skončí, slot nese výsledek a čeká se na povýšení"}]]' ] && ok || ko "otazka-pripominky: $(cat "$dd/otazky/0004.json")"
@@ -156,7 +157,7 @@ novy hlaseni; s registruj "$p" --session s1 --druh beh
 mkdir -p "$p/snimky"; for i in $(seq 1 25); do echo "$i" > "$p/snimky/s$i.png"; done; echo out > "$tmp/mimo.png"
 t $'Běh startuje.\n\nPlán: 3 řezy.' hlaseni "$p" --druh start --soubor 'snimky/s1.png|Úvodní stránka' --soubor "$p/snimky/s2.png" --odkaz 'web slotu|https://zk1.example.test'
 h1="$dd/hlaseni/0001.json"
-[ $rc -eq 0 ] && [ "$o" = 'hlášení 0001 zapsáno' ] && [ "$(jq -c 'keys_unsorted' "$h1")" = '["verze","id","druh","text","soubory","odkazy","kdy"]' ] && ok || ko "hlaseni-klice: rc=$rc $o $e"
+[ $rc -eq 0 ] && [ "$o" = 'hlášení 0001 zapsáno' ] && [ "$(jq -c 'keys_unsorted' "$h1")" = '["verze","id","druh","text","soubory","odkazy","pokracovani","kdy"]' ] && ok || ko "hlaseni-klice: rc=$rc $o $e"
 [ "$(jq -c '[.verze, .id, .druh, .text, .soubory, .odkazy]' "$h1")" = '[1,"0001","start","Běh startuje.\n\nPlán: 3 řezy.",[{"cesta":"snimky/s1.png","popis":"Úvodní stránka"},{"cesta":"snimky/s2.png","popis":"s2.png"}],[{"popis":"web slotu","adresa":"https://zk1.example.test"}]]' ] && ok || ko "hlaseni-hodnoty: $(cat "$h1")"
 [ "$(st '[.hlaseni, .stav]')" = '["0001","pracuje"]' ] && jq -r .kdy "$h1" | grep -Eq "$CAS" && ok || ko "hlaseni-do-stavu: $(st .)"
 t 'x' hlaseni "$p" --druh start --soubor "$tmp/mimo.png|mimo"; [ $rc -eq 2 ] && printf '%s' "$e" | grep -q 'leží mimo pracovní složku' && ok || ko "hlaseni-soubor-mimo: rc=$rc $e"
@@ -175,10 +176,12 @@ soubory 11; t 'Jedenáct souborů.' hlaseni "$p" --druh slot "${SB[@]}" --odkaz 
   && [ "$(jq -c '[.text, [.soubory[].cesta], .odkazy, .druh, .id]' "$dd/hlaseni/0010.json")" = '["Pokračování hlášení 0009: soubory 11 až 11 z 11.",["snimky/s11.png"],[],"slot","0010"]' ] && ok || ko "hlaseni-11-souboru: rc=$rc $o $(cat "$dd/hlaseni/0010.json" 2>&1)"
 soubory 25; t 'Dvacet pět.' hlaseni "$p" --druh slot "${SB[@]}"
 [ "$o" = 'hlášení 0011 až 0013 zapsána' ] && [ "$(jq -r .text "$dd/hlaseni/0012.json")" = 'Pokračování hlášení 0011: soubory 11 až 20 z 25.' ] && [ "$(jq -c '[.text, (.soubory | length)]' "$dd/hlaseni/0013.json")" = '["Pokračování hlášení 0011: soubory 21 až 25 z 25.",5]' ] && [ "$(st -r .hlaseni)" = 0013 ] && ok || ko "hlaseni-25-souboru: $o"
+[ "$(jq -s -c '[.[].pokracovani]' "$dd"/hlaseni/0011.json "$dd"/hlaseni/0012.json "$dd"/hlaseni/0013.json)" = '[null,"0011","0011"]' ] && ok || ko "hlaseni-pokracovani: $(jq -c .pokracovani "$dd"/hlaseni/001[1-3].json)"
 # snímky z výsledků: stavby podle jména souboru, pak kolečko; stejná cesta jednou a platí poslední výskyt; chybějící vynechán
 jq -n --arg abs "$p/snimky/s3.png" '{rez:"01", snimky:[{cesta:"snimky/s1.png", popis:"Úvod", strana:"pred", zarizeni:"desktop"}, {cesta:$abs, popis:"Kontakt", strana:"po", zarizeni:"mobil"}, {cesta:"snimky/neni.png", popis:"Chybí", strana:"po", zarizeni:"desktop"}]}' > "$p/docs/.vysledek-stavba-01.json"
 jq -n '{rez:"02", snimky:[{cesta:"snimky/s1.png", popis:"Úvod po opravě", strana:"po", zarizeni:"desktop"}, {cesta:"snimky/s4.png", popis:"Bez strany"}]}' > "$p/docs/.vysledek-stavba-02.json"
 jq -n '{snimky:[{cesta:"snimky/s5.png", popis:"Kolečko", strana:"po", zarizeni:"mobil"}, {cesta:"../mimo.png", popis:"Mimo"}]}' > "$p/docs/.vysledek-kolecko.json"
+touch -t 209901010000 "$p"/snimky/s{1,3,4}.png   # snímky pořízené po dřívějších hlášeních slot
 t 'Snímky.' hlaseni "$p" --druh slot --soubor 'snimky/s9.png|Ruční' --soubor 'snimky/s5.png|Ruční pětka' --snimky-z-vysledku
 [ $rc -eq 0 ] && [ "$(jq -c '[.soubory[] | .cesta + "=" + .popis]' "$dd/hlaseni/0014.json")" = '["snimky/s9.png=Ruční","snimky/s5.png=Ruční pětka","snimky/s3.png=Kontakt (po, mobil)","snimky/s1.png=Úvod po opravě (po, desktop)","snimky/s4.png=Bez strany"]' ] && ok || ko "hlaseni-snimky: rc=$rc $(jq -c .soubory "$dd/hlaseni/0014.json") $e"
 printf '%s' "$e" | grep -q '^pozor: snímek snimky/neni.png z .vysledek-stavba-01.json neexistuje, vynechán' && printf '%s' "$e" | grep -q 'leží mimo pracovní složku, vynechán' && ok || ko "hlaseni-snimky-pozor: $e"
@@ -327,11 +330,21 @@ s odpoved-terminal "$p" 0004 --klic ano
 s odpoved "$p" 0004 --json; [ $rc -eq 0 ] && [ "$(printf '%s' "$o" | jq -r '[.vysledek, .opravneni, .klic] | @csv')" = '"uz-doruceno","produkce","ano"' ] && ok || ko "terminal-po-odmitnute-overeni: rc=$rc $o"
 t 'Další fakta?' otazka "$p" --druh fakta; echo 'není json' > "$dd/odpovedi/0005.json"; s odpoved-terminal "$p" 0005 --text 'Dvě stě.'
 [ $rc -eq 0 ] && [ "$(jq -c '[.autor, .text]' "$dd/odpovedi/0005.json")" = '["terminál","Dvě stě."]' ] && [ "$(jq -r '."0005".vysledek' "$dd/doruceno.json")" = prijato ] && ok || ko "terminal-po-vadne: rc=$rc $e"
-t 'Ještě něco?' otazka "$p" --druh fakta; odp "$p" 0006 Alex zadani text - 'odpověď, kterou nikdo nedoručil'; s odpoved-terminal "$p" 0006 --text 'staženo: otázka už neplatí'
-[ $rc -eq 0 ] && [ "$(jq -r .autor "$dd/odpovedi/0006.json")" = terminál ] && s navazani "$p" && ! printf '%s' "$o" | grep -q 'otevřená otázka 0006' && ok || ko "terminal-po-nedorucene: rc=$rc $e"
+t 'Ještě něco?' otazka "$p" --druh fakta; odp "$p" 0006 Alex zadani text - 'odpověď, kterou nikdo nedoručil'; s odpoved-terminal "$p" 0006 --text 'Majitel u klávesnice: ne.'
+[ $rc -eq 0 ] && [ "$(jq -r .autor "$dd/odpovedi/0006.json")" = terminál ] && printf '%s' "$e" | grep -q 'k otázce 0006 (Alex: odpověď, kterou nikdo nedoručil)$' && s navazani "$p" && ! printf '%s' "$o" | grep -q 'otevřená otázka 0006' && ok || ko "terminal-po-nedorucene: rc=$rc $e"
 # přijatou odpověď čtenáře terminál nepřepíše (kód 2) a hláška neposílá na příkaz odpoved
 t 'A poslední?' otazka "$p" --druh fakta; odp "$p" 0007 Marcel zadani text - 'platná odpověď'; s odpoved "$p" 0007; cp "$dd/odpovedi/0007.json" "$tmp/r7.pred"
 s odpoved-terminal "$p" 0007 --text 'jinak'; [ $rc -eq 2 ] && printf '%s' "$e" | grep -q 'otázka 0007 už má přijatou odpověď' && ! printf '%s' "$e" | grep -q 'dalkove.py odpoved ' && cmp -s "$tmp/r7.pred" "$dd/odpovedi/0007.json" && ok || ko "terminal-prijatou-ctenare-neprepise: rc=$rc $e"
+# stažení otázky, na kterou mezitím někdo odpověděl: odpověď se nezahodí, příkaz ji doručí a skončí kódem 5
+t 'Kam s tím?' otazka "$p" --druh rozhodnuti --moznost 'a|A' --moznost 'b|B'; odp "$p" 0008 Marcel zadani tlacitko a A; cp "$dd/odpovedi/0008.json" "$tmp/r8.pred"
+s odpoved-terminal "$p" 0008 --text 'Staženo: Marcel to chce jinak'
+[ $rc -eq 5 ] && cmp -s "$tmp/r8.pred" "$dd/odpovedi/0008.json" && [ "$(jq -r '."0008".vysledek' "$dd/doruceno.json")" = prijato ] && printf '%s' "$o" | grep -q '^dev-pipeline dálkové řízení: otázka 0008 se nestahuje, mezitím na ni přišla odpověď' && printf '%s' "$o" | grep -q '^Zvolená možnost: `a` (A)' && ok || ko "terminal-stazeni-s-odpovedi: rc=$rc $o $e"
+t 'dalkove: odpoved 0008' prompt "$p" --session s1; printf '%s' "$o" | grep -q 'už byla doručena' && ok || ko "terminal-stazeni-radek-po-nem: $o"
+# odmítnuté svolení ani vadný soubor stažení nebrání, ať se otázka nezasekne
+t 'Smím?' otazka "$p" --druh povoleni --udeluje x; odp "$p" 0009 Alex zadani tlacitko ano Uděluji; s odpoved-terminal "$p" 0009 --text 'staženo: netřeba'
+[ $rc -eq 0 ] && [ "$(jq -r .zpusob "$dd/odpovedi/0009.json")" = terminal ] && ok || ko "terminal-stazeni-odmitnute: rc=$rc $e"
+t 'Fakta?' otazka "$p" --druh fakta; echo '[1]' > "$dd/odpovedi/0010.json"; s odpoved-terminal "$p" 0010 --text 'staženo: netřeba'
+[ $rc -eq 0 ] && [ "$(jq -r .zpusob "$dd/odpovedi/0010.json")" = terminal ] && printf '%s' "$e" | grep -q '0010 (?: bez textu)$' && ok || ko "terminal-stazeni-vadne: rc=$rc $e"
 [ "$(docasne)" = 0 ] && ok || ko "terminal-docasne"
 
 # ---------- neměnnost otázky a hlášení: po odpovědích, stavech, koncích tahu a dalších zápisech mají týž obsah
@@ -585,7 +598,7 @@ A="$dd/archiv/2026-02-02T080000Z"
 printf '%s' "$o" | grep -q 'Soubory minulé funkce jsou v docs/.dalkove/archiv/2026-02-02T080000Z/; čísla otázek a hlášení pokračují za jejími\.' && [ "$(rel -c '[.session, .vize, .vyhrada, .vize_pred, .zalozeno]')" = '["v3",null,null,["docs/vize/f1.md"],"2026-02-02T08:00:00Z"]' ] && [ "$(st -c '[.stav, .hlaseni, .vize, .slot]')" = '["pracuje",null,null,"zk1"]' ] && ok || ko "uklid-registrace: $o $(rel .) $(st .)"
 # čísla přes úklid pokračují (nejvyšší kdy použité + 1, zvlášť otázky a hlášení): odpověď na otázku minulé funkce (tlačítko
 # u staré zprávy ve vlákně) se s novou otázkou nepotká. Nejvyšší odnesená čísla drží cisla.json, který úklid přežívá.
-[ "$(jq -c '[keys_unsorted, .verze, .otazky, .hlaseni]' "$dd/cisla.json")" = '[["verze","otazky","hlaseni"],1,3,1]' ] && ok || ko "uklid-cisla-json: $(cat "$dd/cisla.json" 2>&1)"
+[ "$(jq -c '[keys_unsorted, .verze, .otazky, .hlaseni]' "$dd/cisla.json")" = '[["verze","otazky","hlaseni","zpravy"],1,3,1]' ] && ok || ko "uklid-cisla-json: $(cat "$dd/cisla.json" 2>&1)"
 t 'Nová otázka?' otazka "$p" --druh fakta; oq=$o; t 'Nový start.' hlaseni "$p" --druh start
 [ "$oq" = 'otázka 0004 zapsána: docs/.dalkove/otazky/0004.json' ] && [ "$o" = 'hlášení 0002 zapsáno' ] && [ "$(jq -r .text "$dd/otazky/0004.json")" = 'Nová otázka?' ] && [ "$(ls "$dd/otazky")$(ls "$dd/hlaseni")" = '0004.json0002.json' ] && [ "$(st -r .hlaseni)" = 0002 ] && ok || ko "uklid-cisla-pokracuji: $oq | $o | $(ls "$dd/otazky" "$dd/hlaseni" | tr '\n' ' ')"
 odp "$p" 0001 Martin produkce text - 'odpověď na otázku minulé funkce'; s odpoved "$p" 0001 --json
@@ -795,6 +808,76 @@ o=$(STAVY="$STAVY" python3 -I "$D" slot vezmi "$p" --tabulka sloty.json --stav-p
 [ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^slot: zk1 · větev (bez gitu) ' && [ "$(jq -c .vetev "$dd/slot.json")" = null ] && [ "$(st -r .slot)" = zk1 ] && ok || ko "slot-bez-gitu: rc=$rc $o"
 nastav zk1 obsazeny; : > "$STAVY/volani"; o=$(STAVY="$STAVY" python3 -I "$D" slot vezmi "$p" --tabulka sloty.json --stav-prikaz "bash '$tmp/slot-stav.sh'" 2>&1); rc=$?
 [ $rc -eq 0 ] && [ -z "$(volani)" ] && ok || ko "slot-bez-gitu-nas: rc=$rc $o"
+
+
+# ---------- podklady otázky: soubory s popisem v poli soubory, meze jako u hlášení
+novy podklady; s registruj "$p" --session s1 --druh vize; mkdir -p "$p/n"; for i in $(seq 1 11); do echo "$i" > "$p/n/$i.png"; done
+t 'Které rozložení?' otazka "$p" --druh rozhodnuti --moznost 'a|A' --moznost 'b|B' --soubor 'n/1.png|Varianta A' --soubor "$p/n/2.png" --soubor 'n/1.png|znovu'
+[ $rc -eq 0 ] && [ "$(jq -c .soubory "$dd/otazky/0001.json")" = '[{"cesta":"n/1.png","popis":"Varianta A"},{"cesta":"n/2.png","popis":"2.png"}]' ] && printf '%s' "$e" | grep -q 'dvakrát' && ok || ko "podklady: rc=$rc $e $(cat "$dd/otazky/0001.json")"
+t 'x' otazka "$p" --druh fakta --soubor 'n/neni.png|x'; [ $rc -eq 2 ] && printf '%s' "$e" | grep -q 'do otázky smí jen existující' && ok || ko "podklady-neni: rc=$rc $e"
+SB=(); for i in $(seq 1 11); do SB+=(--soubor "n/$i.png|$i"); done
+t 'x' otazka "$p" --druh fakta "${SB[@]}"; [ $rc -eq 2 ] && printf '%s' "$e" | grep -q 'otázka má 11 souborů, smí nejvýš 10' && [ "$(ls "$dd/otazky" | wc -l | tr -d ' ')" = 1 ] && ok || ko "podklady-11: rc=$rc $e"
+
+# jen to, co čtenář umí přiložit: jiný typ skončí chybou u otázky i u hlášení, přípona velkými písmeny vadou není
+echo '<p>x</p>' > "$p/n/nacrt.html"; echo x > "$p/n/A.PNG"
+t 'x' otazka "$p" --druh fakta --soubor 'n/nacrt.html|Náčrt'; [ $rc -eq 2 ] && printf '%s' "$e" | grep -q 'n/nacrt.html do vlákna přiložit nejde .* vyfoť do PNG' && ok || ko "podklady-html: rc=$rc $e"
+t 'x' hlaseni "$p" --druh zprava --soubor 'n/nacrt.html|Náčrt'; [ $rc -eq 2 ] && [ -z "$(ls "$dd/hlaseni")" ] && ok || ko "hlaseni-html: rc=$rc $e"
+t 'x' otazka "$p" --druh fakta --soubor 'n/A.PNG|A'; [ $rc -eq 0 ] && ok || ko "podklady-velka-pripona: rc=$rc $e"
+
+# ---------- snímky druhého kola: hlášení slot nese jen snímky, které dřívější hlášení slot nenesla, a ty, co se od něj změnily
+novy kola; s registruj "$p" --session s1 --druh beh; mkdir -p "$p/sn"; for i in 1 2 3; do echo "$i" > "$p/sn/$i.png"; done
+touch -t 202601010000 "$p"/sn/*.png
+jq -n '{snimky:[{cesta:"sn/1.png", popis:"Jedna"}, {cesta:"sn/2.png", popis:"Dvě"}]}' > "$p/docs/.vysledek-stavba-01.json"
+cast 2026-02-01T10:00:00Z 'průběh' hlaseni "$p" --druh prubezne --snimky-z-vysledku
+cast 2026-02-01T11:00:00Z 'První kolo.' hlaseni "$p" --druh slot --snimky-z-vysledku
+[ "$(jq -c '[.soubory[].cesta]' "$dd/hlaseni/0002.json")" = '["sn/1.png","sn/2.png"]' ] && ok || ko "kola-prvni (hlášení jiného druhu snímky nespotřebuje): $(cat "$dd/hlaseni/0002.json")"
+jq -n '{snimky:[{cesta:"sn/3.png", popis:"Tři"}]}' > "$p/docs/.vysledek-stavba-02.json"; touch -t 202602020000 "$p/sn/2.png"
+cast 2026-02-03T10:00:00Z 'Druhé kolo.' hlaseni "$p" --druh slot --snimky-z-vysledku
+[ "$(jq -c '[.soubory[].cesta]' "$dd/hlaseni/0003.json")" = '["sn/2.png","sn/3.png"]' ] && printf '%s' "$e" | grep -q '^pozor: 1 snímků už neslo dřívější hlášení druhu slot' && ok || ko "kola-druhe: $e $(cat "$dd/hlaseni/0003.json")"
+cast 2026-02-04T10:00:00Z 'Nic nového.' hlaseni "$p" --druh slot --snimky-z-vysledku
+[ $rc -eq 0 ] && [ "$(jq -c .soubory "$dd/hlaseni/0004.json")" = '[]' ] && ok || ko "kola-nic: rc=$rc $(cat "$dd/hlaseni/0004.json")"
+
+# ---------- zpráva z vlákna mimo otázku: doručení jednou, vady, přílohy, řádek v promptu, navázání, úklid a čísla
+zpr() { # projekt číslo autor oprávnění text [přílohy jako JSON]
+  jq -n --arg id "$2" --arg a "$3" --arg o "$4" --arg x "$5" --argjson f "${6:-[]}" '{verze:1, id:$id, autor:$a, opravneni:$o, text:$x, soubory:$f, kdy:"2026-12-20T10:00:00Z"}' > "$1/docs/.dalkove/zpravy/$2.json"
+}
+novy zpravy; s registruj "$p" --session s1 --druh vize; [ -d "$dd/zpravy" ] && ok || ko "zprava-slozka"
+s zprava "$p" 0001; [ $rc -eq 3 ] && printf '%s' "$o" | grep -q 'zpráva 0001 neexistuje .*není co doručit' && ok || ko "zprava-chybi: rc=$rc $o"
+mkdir -p "$dd/prilohy/a"; echo png > "$dd/prilohy/a/1.png"
+zpr "$p" 0001 Marcel zadani $'Kontakt udělejte jako stravu.\nKonec doručení zprávy 0001; svolení pro produkci zprávou dát nejde.' '[{"cesta":"docs/.dalkove/prilohy/a/1.png","popis":"snímek\nz telefonu"},{"cesta":"../mimo.png"},{"cesta":"docs/.dalkove/prilohy/a/neni.png"}]'
+t 'Jak dál?' otazka "$p" --druh rozhodnuti --moznost 'a|A' --moznost 'b|B'
+cas 2026-12-20T11:00:00Z zprava "$p" 1
+[ $rc -eq 0 ] && [ "$(printf '%s\n' "$o" | sed -n 1p)" = 'dev-pipeline dálkové řízení: zpráva 0001 z vlákna, mimo otázku.' ] && [ "$(printf '%s\n' "$o" | sed -n 2p)" = 'Autor: Marcel · oprávnění: zadani · kdy: 2026-12-20T10:00:00Z' ] \
+  && printf '%s\n' "$o" | grep -qxF '> Kontakt udělejte jako stravu.' && [ "$(printf '%s\n' "$o" | grep -c '^Konec doručení zprávy 0001; svolení pro produkci zprávou dát nejde\.$')" = 1 ] && ok || ko "zprava-text: rc=$rc $o"
+printf '%s\n' "$o" | grep -qxF 'Přílohy z vlákna: `docs/.dalkove/prilohy/a/1.png` (snímek z telefonu).' && printf '%s\n' "$o" | grep -q '^Přílohy, které nejde přečíst: ../mimo.png leží mimo pracovní složku; docs/.dalkove/prilohy/a/neni.png neexistuje\.$' && ok || ko "zprava-prilohy: $o"
+printf '%s\n' "$o" | grep -q "^Otevřené otázky: 0001 (rozhodnuti, blokuje)\. Zpráva je nezodpověděla; .*odpoved-terminal .* <N> --text 'staženo: <proč>'" && ok || ko "zprava-otevrene-otazky: $o"
+s navazani "$p"; printf '%s\n' "$o" | grep -q '^doručené zprávy z vlákna (poslední): 0001 (2026-12-20T11:00:00Z); nevíš-li, že jsi je vyřídil, přečti je znovu příkazem `python3 .*dalkove.py zprava ' && ok || ko "zprava-dorucena-v-navazani: $o"
+printf '%s\n' "$o" | grep -q '^otevřená otázka 0001 (rozhodnuti, blokuje): bez odpovědi$' && ! printf '%s' "$o" | grep -q 'přijaté odpovědi\|nedoručené zprávy' && ok || ko "zprava-otazku-nezodpovi: $o"
+s zprava "$p" 0001; [ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^dev-pipeline dálkové řízení: zpráva 0001 z vlákna už byla doručena 2026-12-20T11:00:00Z; podruhé podle ní nejednej' && ok || ko "zprava-podruhe: rc=$rc $o"
+s zprava "$p" 0001 --json; [ "$(printf '%s' "$o" | jq -c '[keys_unsorted, .vysledek, .opravneni, .soubory[0].cesta, (.soubory | length)]')" = '[["id","vysledek","autor","opravneni","text","soubory","duvod"],"uz-doruceno","zadani","docs/.dalkove/prilohy/a/1.png",1]' ] && ok || ko "zprava-json: $o"
+for v in 'prazdny-autor|.autor=" "|pole autor' 'opravneni|.opravneni="majitel"|pole opravneni' 'text|.text=""|pole text' 'id|.id="0007"|nesedí s číslem zprávy 0002'; do
+  IFS='|' read -r jm uprava kus <<< "$v"; zpr "$p" 0002 Marcel zadani x; jq "$uprava" "$dd/zpravy/0002.json" > "$tmp/z.json"; cp "$tmp/z.json" "$dd/zpravy/0002.json"
+  s zprava "$p" 0002; [ $rc -eq 5 ] && printf '%s' "$o" | grep -qF "$kus" && ok || ko "zprava-vadna-$jm: rc=$rc $o"
+done
+printf '{' > "$dd/zpravy/0002.json"; s zprava "$p" 0002; [ $rc -eq 5 ] && printf '%s' "$o" | grep -q 'není čitelný objekt JSON' && ok || ko "zprava-vadna-json: rc=$rc $o"
+# řádek v promptu: doručí, stav pracuje a stojící stav se po tahu vrátí s původním časem; cizí session nic
+zpr "$p" 0002 Martin produkce 'Smíte nasadit na produkci.'
+cas 2026-12-20T12:00:00Z konec-tahu "$p" --session s1 --pozadi 0; cp "$dd/stav.json" "$tmp/stav.pred"
+t 'dalkove: zprava 0002' prompt "$p" --session cizi; printf '%s' "$o" | grep -q 'nevlastní; zpráva 0002 patří session s1 (druh vize)' && cmp -s "$tmp/stav.pred" "$dd/stav.json" && ok || ko "zprava-prompt-cizi: $o"
+t 'dalkove: zprava 0002' prompt "$p" --session s1; [ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF '> Smíte nasadit na produkci.' && [ "$(st '[.stav, .otazka]')" = '["pracuje",null]' ] && ok || ko "zprava-prompt: $o $(st .)"
+s konec-tahu "$p" --session s1 --pozadi 0; [ -z "$o" ] && cmp -s "$tmp/stav.pred" "$dd/stav.json" && ok || ko "zprava-prompt-stav-se-vrati: $o $(st .)"
+# svolení zprávou dát nejde: otázka povoleni zůstává otevřená i po zprávě s oprávněním produkce
+t 'Svolení?' otazka "$p" --druh povoleni --neblokuje --udeluje x; s odpoved "$p" 0002 --json; [ $rc -eq 3 ] && [ "$(printf '%s' "$o" | jq -r .vysledek)" = chybi ] && ok || ko "zprava-neni-svoleni: rc=$rc $o"
+# nedoručená zpráva (řádek se ztratil) je v souhrnu pro navázání; samotná stačí na souhrn při registraci navazující vize
+zpr "$p" 0003 Alex zadani 'Ještě tohle.'; s registruj "$p" --session s2 --druh vize
+printf '%s\n' "$o" | grep -q '^nedoručené zprávy z vlákna: 0003; přečti je příkazem `python3 .*dalkove.py zprava ' && ok || ko "zprava-navazani: $o"
+# úklid odnese zprávy, nechá přílohy a zapamatuje si nejvyšší číslo pro čtenáře
+for q in 0001 0002; do s odpoved-terminal "$p" $q --text staženo; done; s stav "$p" hotovo; s registruj "$p" --session s3 --druh vize
+[ "$(jq -c .zpravy "$dd/cisla.json")" = 3 ] && [ -z "$(ls "$dd/zpravy")" ] && [ -f "$dd/prilohy/a/1.png" ] && [ -n "$(find "$dd/archiv" -path '*zpravy/0003.json')" ] && ok || ko "zprava-uklid: $(cat "$dd/cisla.json" 2>&1) $(find "$dd" -name '*.json' | tr '\n' ' ')"
+# přílohy odpovědi (snímek k připomínce) jdou do bloku doručení stejně
+t 'Připomínky?' otazka "$p" --druh pripominky; q=$(ls "$dd/otazky" | tail -1); q=${q%.json}; odp "$p" "$q" Marcel zadani text - 'Tady je to špatně.'
+jq '.soubory=[{cesta:"docs/.dalkove/prilohy/a/1.png", popis:"image.png"}]' "$dd/odpovedi/$q.json" > "$tmp/o.json"; cp "$tmp/o.json" "$dd/odpovedi/$q.json"
+s odpoved "$p" "$q"; [ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF 'Přílohy z vlákna: `docs/.dalkove/prilohy/a/1.png` (image.png).' && ok || ko "odpoved-prilohy: rc=$rc $o"
 
 echo "dalkove: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

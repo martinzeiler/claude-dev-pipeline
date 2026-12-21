@@ -1,5 +1,5 @@
 {
-  "description": "dev-pipeline: guardy běhu (blast radius, guard běhu s pamětí a obrázky, hlídač kontextu subagentů, fronta těžkých příkazů), zamítnutí dialogů ke schválení v běhu (PermissionRequest), Stop hook proti stání, záznam chyby API pro hlídač limitu účtu (StopFailure), PreCompact varování, injekce plánu po compactu, převzetí běhu po změně session a uložení identity session při /orchestrate; řízení na dálku přes soubory v docs/.dalkove/ (přihlášení session lomítkovým příkazem vize, orchestrate nebo povyseni, doručení odpovědi po řádku „dalkove: odpoved <číslo>“, stav tahu při konci tahu a při limitu účtu, souhrn pro navázání po startu a compactu).",
+  "description": "dev-pipeline: guardy běhu (blast radius, guard běhu s pamětí a obrázky, guard tajemství, hlídač kontextu subagentů, fronta těžkých příkazů), zamítnutí dialogů ke schválení v běhu (PermissionRequest), Stop hook proti stání a s výzvou uložit vizi před compactem, záznam chyby API pro hlídač limitu účtu (StopFailure), PreCompact (automatický compact ve vizi jen po uložení stavu; v orchestraci a v ruční session projde, ruční session ho odmítá jen s DEV_PIPELINE_COMPACT_RUCNI=blokuj), injekce plánu po compactu, převzetí běhu po změně session a uložení identity session při /orchestrate; řízení na dálku přes soubory v docs/.dalkove/ (přihlášení session lomítkovým příkazem vize, orchestrate nebo povyseni, doručení odpovědi po řádku „dalkove: odpoved <číslo>“ a zprávy mimo otázku po řádku „dalkove: zprava <číslo>“, stav tahu při konci tahu a při limitu účtu, souhrn pro navázání po startu a compactu).",
   "hooks": {
     "PreToolUse": [
       {
@@ -23,6 +23,16 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/guard-run.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Grep|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/guard-tajemstvi.sh\"",
             "timeout": 30
           }
         ]

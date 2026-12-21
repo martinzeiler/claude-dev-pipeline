@@ -9,6 +9,9 @@
 # a se stropem forků by se do desetiminutového limitu Bash nástroje nevešla. Proč: souběžné části řezu si dělí 8 jader a 16 GB, myšlení agentů běží na serverech a stroj zatěžují jen místní
 # příkazy (bez fronty se stroj přehřívá). Přepis přes updatedInput funguje u subagenta i agenta Workflow. Obal běží ve stejném shellu jako původní příkaz, $$ je PID toho shellu; když ho zabije
 # timeout, místo uvolní tezky.py sám podle mrtvého PID.
+# Celá kontrola projektu (stálé pole běhu kontrola v docs/.run-args.json, např. node scripts/provoz/nasad.mjs kontrola) je
+# plná suita: drží celý rozpočet a běží na pozadí, ale bez stropu forků. Proč: strop chrání stroj před souběhem, a když
+# suita drží celý rozpočet, nic dalšího neběží; se stropem 2 trvala suita CK Go2 12 až 15 minut, bez něj celá kontrola 8.
 # E2E verifikátor těžké příkazy nesmí vůbec: ověřuje běžící aplikaci, kritéria nad kódem změřila brána.
 # Těžký příkaz s „&“ (běh na pozadí) zamítne s návodem: obal by místo uvolnil s koncem shellu a proces by běžel mimo frontu.
 # Fail-open: cokoli nejednoznačného projde beze změny.
@@ -28,11 +31,12 @@ cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null)
 # Už obalený příkaz (agent zopakoval obal z výstupu, nebo hook běží dvakrát) se znovu neobaluje.
 case "$cmd" in *tezky.py*) exit 0 ;; esac
 
-# Třídění po segmentech (&&, ||, ;, |, řádky) bez těl heredoců a bez přesměrování. Výstup „váha zákaz suita plna“: váha je
+# Třídění po segmentech (&&, ||, ;, |, řádky) bez těl heredoců a bez přesměrování. Výstup „váha zákaz suita plna pozadí volna“: váha je
 # nejvyšší váha segmentu, zákaz = 1, když by příkaz E2E verifikátor nesměl (cokoli těžkého kromě git commit, nebo git worktree
-# add), suita = 1 u váhy 4 mimo git commit, plna = 1 u suity přes skript projektu nebo turbo (holý vitest bez cesty jede v popředí).
+# add), suita = 1 u váhy 4 mimo git commit, plna = 1 u suity přes skript projektu nebo turbo (holý vitest bez cesty jede v popředí),
+# volna = 1 u příkazu z pole kontrola (bez stropu forků).
 #   Váha odpovídá změřené spotřebě jader a paměti (tsc 1,5 až 2 jádra a 2 až 4 GB, depcruise 1 jádro).
-#   4  suita testů: pnpm test, pnpm -r test, pnpm --filter X test, turbo test, npm test, yarn test, vitest bez cesty; git commit
+#   4  celá kontrola projektu (pole kontrola, pnpm|npm|yarn check); suita testů: pnpm test, pnpm -r test, pnpm --filter X test, turbo test, npm test, yarn test, vitest bez cesty; git commit
 #   3  typecheck nebo lint celého repa: pnpm typecheck, pnpm -r typecheck, turbo (mimo test a build), pnpm verify:arch
 #   2  instalace (pnpm install|i|add, npm ci|install), build (pnpm build, turbo build, vite|next|astro build, tsc -b),
 #      typecheck jednoho balíčku (tsc -p|--noEmit, pnpm --filter X typecheck, pnpm -C dir typecheck),
@@ -68,9 +72,12 @@ function skript(s, i, filtr,   v) {
   if (s == "test" || s == "t" || s ~ /^test:/) { v = testy(i); if (v == 4) plna = 1; return v }
   if (s == "typecheck" || s ~ /^typecheck:/ || s == "lint" || s ~ /^lint:/) return filtr ? 2 : 3
   if (s == "verify:arch") return 3
+  if (s == "check") { plna = 1; return 4 }
   if (s == "build" || s ~ /^build:/) return 2
   return nastroj(s, i)
 }
+function holy(t) { gsub(/["']/, "", t); sub(/^(\.\/)+/, "", t); return t }
+function stejne(a, b) { a = holy(a); b = holy(b); return a == b || (a ~ /^\// && b ~ /\// && b !~ /^\// && length(a) > length(b) && substr(a, length(a) - length(b)) == "/" b) }
 function jmeno(w) { sub(/.*\//, "", w); sub(/@.*/, "", w); return w }
 function segment(seg,   raw, m, k, t, i, j, w, filtr) {
   m = split(seg, raw, " "); n = 0; split("", tok)
@@ -94,6 +101,11 @@ function segment(seg,   raw, m, k, t, i, j, w, filtr) {
     break
   }
   if (i > n) return
+  # Celá kontrola projektu: příkaz segmentu začíná slovy z pole kontrola (bez předpony proměnných; ./ a absolutní cesta je totéž).
+  if (kn > 0 && n - i + 1 >= kn) {
+    for (j = 1; j <= kn; j++) if (!stejne(tok[i + j - 1], ktok[j])) break
+    if (j > kn) { zapis(4, 0); plna = 1; volna = 1; return }
+  }
   w = jmeno(tok[i])
   if (w == "git") {
     j = i + 1
@@ -136,7 +148,9 @@ function na_pozadi(t) {
   gsub(/&&|\|&|[0-9]*[<>]&[0-9-]*|&>>?/, "", t)
   return index(t, "&") > 0 ? 1 : 0
 }
-BEGIN { vaha = 0; zakaz = 0; suita = 0; plna = 0; konec = ""; vse = "" }
+BEGIN { vaha = 0; zakaz = 0; suita = 0; plna = 0; volna = 0; konec = ""; vse = ""; kn = 0
+  kv = split(ENVIRON["DP_KONTROLA"], kslova, " ")
+  for (k = 1; k <= kv; k++) if (kn > 0 || (kslova[k] != "env" && kslova[k] !~ /^[A-Za-z_][A-Za-z0-9_]*=/)) ktok[++kn] = kslova[k] }
 {
   if (konec != "") { r = $0; gsub(/^[ \t]+|[ \t]+$/, "", r); if (r == konec) konec = ""; next }
   vse = vse "\n" $0
@@ -146,10 +160,14 @@ BEGIN { vaha = 0; zakaz = 0; suita = 0; plna = 0; konec = ""; vse = "" }
   pocet = split(radek, segs, "\n")
   for (s = 1; s <= pocet; s++) segment(segs[s])
 }
-END { print vaha, zakaz, suita, plna, na_pozadi(vse) }
+END { print vaha, zakaz, suita, plna, na_pozadi(vse), volna }
 AWK
-read -r vaha zakaz suita plna pozadi <<EOF
-$(printf '%s\n' "$cmd" | awk "$TRIDENI" 2>/dev/null)
+# Pole kontrola: grep napřed, jq stojí při každém Bash ~10 ms.
+kontrola=""
+ra="$proj/docs/.run-args.json"
+[ -f "$ra" ] && grep -q '"kontrola"' "$ra" 2>/dev/null && kontrola=$(jq -r '.kontrola // "" | if type == "string" then . else "" end' "$ra" 2>/dev/null)
+read -r vaha zakaz suita plna pozadi volna <<EOF
+$(printf '%s\n' "$cmd" | DP_KONTROLA="$kontrola" awk "$TRIDENI" 2>/dev/null)
 EOF
 
 case "${typ:-}" in
@@ -170,12 +188,14 @@ fi
 command -v python3 >/dev/null 2>&1 || exit 0
 
 # Strop forků vitestu (nativní proměnná vitestu): DEV_PIPELINE_TEZKY_FORKY pro cílené příkazy, DEV_PIPELINE_TEZKY_FORKY_SUITA pro
-# suitu (0 = bez stropu); git commit strop nedostane, jeho pre-commit by jinak s pomalejší suitou narazil na limit Bash nástroje.
+# suitu (0 = bez stropu); příkaz z pole kontrola strop nemá; git commit strop nedostane, jeho pre-commit by jinak s pomalejší suitou narazil na limit Bash nástroje.
 # Obal nastaví obě jména: Vitest 3 čte jen VITEST_MAX_FORKS, Vitest 4 jen VITEST_MAX_WORKERS (druhé jméno ta verze ignoruje).
 forky=${DEV_PIPELINE_TEZKY_FORKY:-2}
 case "$forky" in ''|*[!0-9]*|0) forky=2 ;; esac
 forky_suita=${DEV_PIPELINE_TEZKY_FORKY_SUITA:-2}
 case "$forky_suita" in ''|*[!0-9]*) forky_suita=2 ;; esac
+# Kontrola projektu drží celý rozpočet, i když ho DEV_PIPELINE_TEZKY_ROZPOCET zvedne nad 4: tezky.py váhu srazí na rozpočet.
+[ "${volna:-0}" = 1 ] && { forky_suita=0; vaha=99; }
 
 # Obal: vezmi čeká na místo (kód 75 po vypršení, pak se příkaz nespustí), vrat uvolní místo i po chybě příkazu;
 # návratový kód je kód původního příkazu. Popis pro co-dela: prvních 80 znaků příkazu, jednoduché uvozovky nahrazené.

@@ -30,7 +30,7 @@ export default {
       'Do zápisu nasazení opiš doslova poslední řádek nasazovacího příkazu a řádek zkoušky kritických cest.']) k.obsahuje(d, t)
     k.neobsahuje(d, 'nech netrackované, commituje je jejich řez', 'věta o netrackovaných dokumentech jiných řezů')
     // Slot se bere dřív než cokoli jiného: věta stojí před pokyny ke commitu i před pravidlem odkladu.
-    if (d) k.ok(d.prompt.indexOf(VEZMI) > 0 && d.prompt.indexOf(VEZMI) < d.prompt.indexOf('Jeden commit na vize větvi') && d.prompt.indexOf(VEZMI) < d.prompt.indexOf('Zakázané okno a podmínky runbooku přečti jako první'), 'slot vezmi stojí před commitem a před pravidlem odkladu')
+    if (d) k.ok(d.prompt.indexOf(VEZMI) > 0 && d.prompt.indexOf(VEZMI) < d.prompt.indexOf('Jeden commit na vize větvi') && d.prompt.indexOf(VEZMI) < d.prompt.indexOf('Nese-li runbook, pokyn nebo zadání zakázané okno'), 'slot vezmi stojí před commitem a před pravidlem odkladu')
     k.pole(d, ['slot', 'stav', 'kriticke_cesty'], 'DEPLOY')
     k.rovno(d && d.schema.properties.stav.enum, ['success', 'failed', 'commit-only', 'odlozeno', 'bez-slotu'], 'DEPLOY.stav')
     const soubor = souborVysledku(volani, 'uzavření:řez 05')

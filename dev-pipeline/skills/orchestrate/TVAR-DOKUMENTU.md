@@ -1,12 +1,12 @@
 # Tvar dokumentů běhu
 
-Pro agenty bloků: co kde leží, kdo to píše a v jakém tvaru; args, návraty a guardy jsou v `KONTRAKT.md`.
+Co kde leží, kdo to píše a v jakém tvaru; args a guardy: `KONTRAKT.md`.
 
 ## Soubory běhu
 
 - `docs/produkt.md` (vize session): produktová severka napříč vizemi
 - `docs/vize/<slug>.md`, přílohy `docs/vize/<slug>/` (vize session): Cíle, Ne-cíle, Rozhodnutí, Mantinely a Povolení, UI plochy, Plán řezů; během běhu neměnná
-- `docs/prd/rez-NN-<slug>.md` (PRD architekt; status a commit uzavření): PRD řezu, u řezu s částmi kostra
+- `docs/prd/rez-NN-<slug>.md` (PRD architekt; status a commit uzavření): PRD řezu, u řezu s částmi kostra; před stavbou smí ležet v `docs/.vyhled/`
 - `docs/prd/rez-NN-cast-K1.md` (autor části): PRD části: postup ověřený proti kódu, precedent, pasti, testy k chování, mapa souborů a symbolů
 - `docs/e2e/rez-NN.md` (PRD architekt): E2E scénáře v nezávislých sekcích (níže)
 - `docs/e2e/rez-NN-doklad-pred.md` (agent `doklad`): snímek dat před nasazením: čas, revize, dotazy doslova a výsledky, populace jako seznam identit
@@ -35,7 +35,7 @@ Frontmatter PRD: `rez`, `slug`, `status` (`in_progress` | `done` | `skipped`), `
 
 **Nasazení a kroky po něm:** číslovaný seznam, číslo kroku je `id` a mezi verzemi PRD se nemění; podmíněný krok má obě větve (provedení, nebo `nevztahuje-se` s hodnotou). Krok před nasazením nezávislý na kódu řezu přiděluje PRD implementaci nebo části s citací Povolení. Krok, který spotřebuje jednorázový souhlas nebo jiný nevratný zdroj, provádí deploy po bráně, ne implementace ani část. Doklad před nasazením (migrace mění nebo maže data, nebo nasazení přepíše protějšek kritéria) má vlastní sekci s dotazy; `doklad_pred` bez ní je blokující nález.
 
-**E2E scénáře:** kroky v sekcích nezávislých na sobě (žádná nezávisí na datech, která jiná vytváří nebo maže); sekce nese odhad doby, dotčené oblasti PRD a `bez_soubehu`, když ji nejde měřit souběžně.
+**E2E scénáře:** kroky v sekcích nezávislých i daty; sekce nese odhad doby, dotčené oblasti PRD a `bez_soubehu`, když ji nejde měřit souběžně.
 
 ## Vize-spory
 
@@ -78,9 +78,9 @@ Vadu pipeline samotné hlásí agent v návratu s dokladem (soubor a řádek, v�
 ## Společná pravidla agentů
 
 - **Návrat je strojový** podle schématu, textová pole krátká; co se nevejde, jde do souboru v `docs/reviews/` (jen `.md` a `.json`; skripty do své podsložky scratchpadu) a vrací se cesta. Tah končí jen strukturovaným návratem.
-- **Dokumenty čti po sekcích:** vizi, PRD, scénáře a jiný dokument nad ~200 řádků `grep -n '^## '` a pak `sed -n a,bp` jen sekcí, které tvá role potřebuje. Kód symbolem (Serena), kde je language server; soubor do 350 řádků celý jedním Read, větší guard odmítne.
-- **Proces na pozadí:** `run_in_background` a čekání v tomtéž tahu smyčkou s pevným počtem iterací (`for i in $(seq 1 26); do …; sleep 10; done`), jedno čekací volání nejvýš 4,5 minuty; `Monitor` v agentovi bloku nečeká.
+- **Dokumenty čti po sekcích:** vizi, PRD, scénáře a jiný dokument nad ~200 řádků `grep -n '^## '` a pak `sed -n a,bp` jen sekcí, které tvá role potřebuje. **Kód čti a měň Serenou** (`get_symbols_overview`, `find_symbol`, `replace_symbol_body`, `insert_*`); `sed`, `cat` a heredoc nad kódem jen mimo symbol nebo bez language serveru. Soubor do 350 řádků celý jedním Read.
+- **Proces na pozadí:** `run_in_background` a čekání v tomtéž tahu smyčkou s pevným počtem iterací (`for i in $(seq 1 26); do …; sleep 10; done`), jedno volání nejvýš 4,5 minuty; `Monitor` tu nečeká.
 - **Žádné otázky na uživatele**; handoff nečteš; auto-paměť se během běhu nepíše.
 - **Živý systém:** zapisuj jen v účelu a hranicích Povolení ze zadání, počet zápisů nehlídej; maž jen, co běh založil nebo co Povolení jmenuje. Změnu, kterou vrátit neumíš, zapiš do vize-spory řádkem `**Měl bys vědět:**` (systém, objekt, jak ručně).
 - **Sdílený strom:** po restartu i po předávce začni inventurou (`git status`, `git diff --stat`); cizí soubory neupravuj, neformátuj, nevracej; pracuj jen v hranici souborů své role, změnu jinde vrať v návratu. Mazání s proměnnou jen chráněně (`rm -f "${S:?}"/soubor`); žádný `git checkout`, `stash` ani `clean`.
-- **Jména souborů** v `docs/reviews/` a `docs/e2e/`: `rez-NN-<co>.md`, `kolecko-<co>.md`, `pasti.md`; nikdy summary, findings, analysis, report-.
+- **Jména souborů** v `docs/reviews/` a `docs/e2e/`: `rez-NN-<co>.md`, `kolecko-<co>.md`, `pasti.md`; ne summary, findings, analysis, report-.

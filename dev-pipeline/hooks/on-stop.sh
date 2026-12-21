@@ -21,6 +21,8 @@
 #   jiná session  (marker chybí nebo nese jinou session; typicky vize a povýšení) předá počet běžících úloh na pozadí
 #                 z pole background_tasks vstupu (-1, když pole chybí) a při stop_hook_active --podruhe; řádek „blok: …“
 #                 ze skriptu vrátí jako blokaci (tah končí bez otázky v souboru a bez úloh na pozadí, jednou za tah)
+#                 Session vize, na jejíž uložení čeká automatický compact nebo která je nad prahem kontextu, dostane při
+#                 konci tahu navíc výzvu uložit stav do souborů (vize-compact.sh): bez uložení ho PreCompact nepustí
 # Chyba Pythonu konec tahu pustí jako dřív.
 set -uo pipefail
 
@@ -33,10 +35,12 @@ marker="$proj/docs/.orchestrator-run"
 case "${BASH_SOURCE[0]}" in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 relace="$proj/docs/.dalkove/relace.json"
 dalkove() { python3 -I "$here/../scripts/dalkove.py" konec-tahu "$proj" --session="$sid" "$@" 2>/dev/null; }
+NL=$'\n'
 # Session, která orchestrátor není: bez relace.json konec jako dřív; jinak stav tahu podle úloh na pozadí. Úloha běží,
 # když její status není koncový (položka bez statusu se počítá).
 jina_session() {
-  local n out
+  local n out uloz=""
+  okno_pro_compact
   [ -f "$relace" ] && [ -n "$sid" ] || exit 0
   n=$(printf '%s' "$input" | jq -r 'if (.background_tasks | type) == "array"
     then [.background_tasks[] | (if type == "object" then (.status // "" | tostring | ascii_downcase) else "" end)
@@ -44,8 +48,41 @@ jina_session() {
     else -1 end' 2>/dev/null)
   case "$n" in ''|*[!0-9-]*) n=-1 ;; esac
   if [ "$active" = "true" ]; then out=$(dalkove --pozadi="$n" --podruhe) || out=""; else out=$(dalkove --pozadi="$n") || out=""; fi
-  case "$out" in "blok: "?*) jq -n --arg r "dev-pipeline: ${out#blok: }" '{decision:"block",reason:$r}' ;; esac
+  case "$out" in "blok: "?*) out=${out#blok: } ;; *) out="" ;; esac
+  # Uložení před compactem vize; dva důvody jdou jednou blokací (tah se vrací nejvýš jednou).
+  [ "$active" = "true" ] || uloz=$(vyzva_ulozit)
+  [ -n "$uloz" ] && out="$uloz${out:+$NL$NL$out}"
+  [ -n "$out" ] && jq -n --arg r "dev-pipeline: $out" '{decision:"block",reason:$r}'
   exit 0
+}
+# Okno modelu ze vstupu se uloží pro prahy compactu: PreCompact ho ve vstupu nemá. Jen u session, jejíž compact PreCompact
+# řídí (vize a DEV_PIPELINE_COMPACT_RUCNI=blokuj).
+vize=0
+okno_pro_compact() {
+  [ -n "$sid" ] && { [ -f "$relace" ] || [ "${DEV_PIPELINE_COMPACT_RUCNI:-}" = blokuj ]; } || return 0
+  . "$here/vize-compact.sh" 2>/dev/null || return 0
+  vc_vize "$proj" "$sid" && vize=1
+  [ "$vize" = 1 ] || [ "${DEV_PIPELINE_COMPACT_RUCNI:-}" = blokuj ] || return 0
+  vc_zapis_okno "$sid" "$(j '.context_window.context_window_size')"
+  # Tah doběhl, okno tedy plné není: propustka po odmítnutém požadavku (on-stop-failure.sh) už neplatí.
+  rm -f "$(vc_soubor pust "$sid")" 2>/dev/null
+}
+# Vize bez platné značky uložení, na kterou čeká zablokovaný compact, nebo která je nad prahem: text výzvy, jinak nic (postup
+# v hooks/vize-compact.sh). Compact slibuje jen v prvním případě.
+vyzva_ulozit() {
+  local ctx proc
+  [ "$vize" = 1 ] || return 0
+  ctx=$(vc_kontext "$(j '.transcript_path')")
+  case "$ctx" in ''|*[!0-9]*) return 0 ;; esac
+  if vc_ceka "$sid"; then proc="a automatický compact čeká jen na uložení stavu: proběhne hned po něm"
+  elif [ "$ctx" -ge "$(vc_prah "$sid" "$ctx")" ]; then proc="a automatický compact může přijít kdykoli později; co není v souborech, se při něm ztratí"
+  else return 0; fi
+  vc_ulozeno "$proj" "$sid" "$ctx" && return 0
+  : > "$(vc_soubor vyzva "$sid")" 2>/dev/null
+  printf '%s' "Kontext vize má $ctx tokenů $proc. Než tah skončíš, udělej dva kroky:
+1. Ulož do souborů, co je zatím jen v konverzaci: rozhodnutí i s tím, kdo je dal, fakta od uživatele doslova, zamítnuté varianty s důvodem a rozpracovaný další krok. Patří do rozepsané vize a do jejího záznamu session (docs/vize/<slug>/zaznam-session.md, bez složky vize přímo do draftu). Když už je všechno uložené, připiš do záznamu aspoň řádek, kde práce stojí.
+2. Teprve potom spusť \`printf '%s\\n' '$sid $ctx' > '$proj/docs/.dalkove/vize-ulozeno'\`. Bez změny souboru vize značka neplatí.
+Uživateli o tom nepiš."
 }
 [ -f "$marker" ] || jina_session
 msid=$(jq -r '.session_id // empty' "$marker" 2>/dev/null)

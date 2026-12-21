@@ -38,6 +38,20 @@ jmeno}: `tabulka` (cesta k JSON tabulce slotů od kořene projektu) a `stav` (p�
 jiný typ, chybějící nebo prázdné povinné pole a neznámý klíč končí kódem 2 (v docs/.run-args.json, v --doplnit i při
 prepocet): blok bez čitelného pole by nasazoval jako projekt bez slotu. Tytéž pole čte scripts/dalkove.py (slot vezmi).
 
+Stálé pole `kontrola` (řetězec): příkaz celé kontroly projektu, který jde pustit nad necommitnutým stromem a jehož doklad bere
+nasazovací nástroj projektu; brána bloků pak měří jen jím a nasazení ho neopakuje.
+
+Projekt se slotem nebo s polem kontrola píše PRD, scénáře a nové spory řezu do gitignorované složky docs/.vyhled/ (PRD dalšího
+řezu vzniká souběžně se stavbou, jejíž kontrola a nasazení chtějí strom beze změny). `stavba` proto před složením args dokumenty
+řezu NN přesune na jejich místo (docs/.vyhled/prd/rez-NN-* → docs/prd/, docs/.vyhled/e2e/rez-NN* → docs/e2e/; soubor, který
+není text, beze změny),
+docs/.vyhled/vize-spory.md připíše na konec docs/vize-spory.md a v přesunutých souborech i v args nahradí cesty. Druhé volání už
+jen srovná cesty. Platí PRD, scénáře a části z výsledku --prd-run: starší verzi z docs/ i soubory řezu, které výsledek nejmenuje,
+odloží do docs/reviews/_archiv/rez-NN-verze-<n>/ (leží-li platné PRD už v docs/ a ve složce je jiné, patří tam i scénáře ze složky). Když PRD na žádném z obou míst není, nebo se liší jiný dokument řezu (doklad),
+skončí kódem 2 a nic nepřesune. Přesouvá se, jen když v session žádná stavba neběží (kód 6; --i-kdyz-bezi kontrolu vypne).
+`kolecko` přesune jen spory. `prd` cesty ze složky, jejichž soubor už leží v docs/, srovná v celém souboru args (zapracování PRD
+řezu, jehož stavba už začala, míří na docs/).
+
 Pole `obnova` patří do volání bloku, ne do souboru (--doplnit s ním skončí kódem 2): načítací agent by si ho mohl vymyslet
 a obnova by přehrála celou stavbu. Obnova musí nést `pokus` ≥ 1 = číslo PŘERUŠENÉHO pokusu (`pokusy` z návratu
 zastaveného bloku; bez návratu číslo z labelu posledního agenta), nikdy +1: blok ten pokus dokončí a od něj čísluje
@@ -113,7 +127,7 @@ import sys
 from datetime import datetime
 
 STALA = ("app_pristup", "runbook", "deploy_mode", "deploy_okno", "ne_cile", "mapa_vize", "vize", "produkt",
-         "rozhodnuti_majitele", "rychle_kontroly", "kriticke_cesty_seznam", "slot")
+         "rozhodnuti_majitele", "rychle_kontroly", "kriticke_cesty_seznam", "kontrola", "slot")
 # Pole args stavby, která dává blok PRD (výsledek bez pole `stavba` = blok před 1.6.0).
 ZE_STAVBY = ("prd_path", "e2e_path", "casti", "kontrakt_potreba", "e2e_sekce", "doklad_pred", "kriteria",
              "runtime_dopad", "oblasti", "casti_nad_stropem", "profil", "prd_lehke", "nove_pojmy", "bezpecnostni_dosah")
@@ -374,7 +388,7 @@ BLOK = {"stavba": "blok-stavby", "prd": "blok-prd", "kolecko": "blok-kolecko"}
 
 
 def bezici_blok(cwd, druh, NN):
-    """Běžící blok téhož typu a řezu podle co-dela.sh --bezici, jinak None. Bez session nebo s nečitelným výstupem kontrola
+    """Běžící blok téhož typu a řezu (NN None = kteréhokoli řezu) podle co-dela.sh --bezici, jinak None. Bez session nebo s nečitelným výstupem kontrola
     mlčí: nespuštěný blok nemá co přepsat, a selhaný dotaz nesmí zastavit běh."""
     sess = adresar_session(cwd)
     if not sess:
@@ -389,9 +403,131 @@ def bezici_blok(cwd, druh, NN):
     for b in bezici if isinstance(bezici, list) else []:
         if not isinstance(b, dict) or b.get("name") != BLOK[druh]:
             continue
-        if druh == "kolecko" or (b.get("rez") and nn(b["rez"]) == NN):
+        if druh == "kolecko" or NN is None or (b.get("rez") and nn(b["rez"]) == NN):
             return b
     return None
+
+
+VYHLED = "docs/.vyhled/"
+
+
+def konecny(text):
+    return text.replace(VYHLED, "docs/")
+
+
+def srovnej_cesty(cwd, data):
+    """Cesty dokumentů řezů, které se ze složky výhledu už přesunuly do docs/, v celých args. Dokument, který ve složce
+    ještě leží, si cestu nechá."""
+    def cesta(m):
+        nova = konecny(m.group(0))
+        return m.group(0) if os.path.exists(os.path.join(cwd, m.group(0))) or not os.path.exists(os.path.join(cwd, nova)) else nova
+    return json.loads(re.sub(re.escape(VYHLED) + r"(?:prd|e2e)/[\w.-]*\w", cesta, json.dumps(data, ensure_ascii=False)))
+
+
+def over_bez_stavby(cwd, co, i_kdyz_bezi):
+    b = None if i_kdyz_bezi else bezici_blok(cwd, "stavba", None)
+    if b:
+        chyba(6, f"stavba řezu {b.get('rez') or '?'} v session běží ({b.get('wf')}): přesun {co} do docs/ by jí změnil strom pod "
+                 "kontrolou a nasazením. Počkej na její konec; když opravdu neběží (spadlá bez stavového souboru), spusť znovu "
+                 "s --i-kdyz-bezi")
+
+
+def soubory_sporu(cwd):
+    """Neprázdné spory ve složce výhledu: zbytky přesunu, který spadl uprostřed (*.presun-<pid>), a za nimi nový soubor."""
+    spory = os.path.join(cwd, "docs", ".vyhled", "vize-spory.md")
+    return [z for z in sorted(glob.glob(glob.escape(spory) + ".presun-*")) + [spory] if os.path.isfile(z) and os.path.getsize(z) > 0]
+
+
+def ma_spory(cwd):
+    return bool(soubory_sporu(cwd))
+
+
+def presun_spory(cwd):
+    for z in soubory_sporu(cwd):
+        stranou = z
+        if z.endswith("vize-spory.md"):
+            # Přejmenování před čtením: souběžný blok PRD dalšího řezu mezitím připisuje do nového souboru, ne do přečteného.
+            stranou = f"{z}.presun-{os.getpid()}"
+            os.rename(z, stranou)
+        with open(stranou, encoding="utf-8") as f:
+            obsah = konecny(f.read()).strip()
+        if obsah:
+            with open(os.path.join(cwd, "docs", "vize-spory.md"), "a", encoding="utf-8") as f:
+                f.write(f"\n{obsah}\n")
+        os.remove(stranou)
+    return "nové spory do docs/vize-spory.md"
+
+
+def dokumenty_rezu(slozka, NN):
+    """Soubory řezu NN ve složce: rez-05 nesmí vzít rez-05b ani rez-050, za číslem stojí pomlčka nebo přípona."""
+    return [z for z in sorted(glob.glob(os.path.join(glob.escape(slozka), f"rez-{NN}*")))
+            if re.fullmatch(rf"rez-{re.escape(NN)}([-.].*)", os.path.basename(z)) and os.path.isfile(z)]
+
+
+def presun_vyhled(cwd, NN, data, i_kdyz_bezi):
+    """Dokumenty řezu ze složky výhledu na jejich místo v docs/ a cesty v args → (data, poznámka)."""
+    slozka = os.path.join(cwd, "docs", ".vyhled")
+    docs = os.path.join(cwd, "docs")
+    zdroje = {pod: dokumenty_rezu(os.path.join(slozka, pod), NN) for pod in ("prd", "e2e")}
+    prd = str(data.get("prd_path") or "")
+    spory = ma_spory(cwd)
+    if not any(zdroje.values()) and not spory and VYHLED not in json.dumps(data, ensure_ascii=False):
+        return data, ""
+    # Dokumenty, které jmenuje výsledek bloku PRD: jen ty jsou platná verze.
+    platne = {os.path.basename(prd)} | {
+        os.path.basename(str(c.get("prd_path") or f"rez-{NN}-cast-{c.get('id')}.md")) for c in data.get("casti") or [] if isinstance(c, dict)}
+    presuny = [(z, os.path.join(docs, "prd", os.path.basename(z))) for z in zdroje["prd"] if os.path.basename(z) in platne]
+    archiv = [z for z in zdroje["prd"] if os.path.basename(z) not in platne]
+    if archiv and not presuny and prd and os.path.exists(os.path.join(docs, "prd", os.path.basename(prd))):
+        # Platné PRD už je v docs/ a ve složce leží jen jiné (z bloku, který neplatí): scénáře vedle něj patří k němu.
+        cizi = [z for z in zdroje["e2e"] if os.path.basename(z) == f"rez-{NN}.md"]
+        archiv += cizi
+        zdroje["e2e"] = [z for z in zdroje["e2e"] if z not in cizi]
+    presuny += [(z, os.path.join(docs, "e2e", os.path.basename(z))) for z in zdroje["e2e"]]
+    nove = {}
+    for z, c in presuny:
+        with open(z, "rb") as f:
+            nove[c] = f.read()
+        try:
+            nove[c] = konecny(nove[c].decode("utf-8")).encode("utf-8")
+        except UnicodeDecodeError:
+            pass   # snímek nebo jiný netextový soubor: přesune se, jak je
+        if os.path.exists(c):
+            with open(c, "rb") as f:
+                stejny = f.read() == nove[c]
+            if not stejny and os.path.dirname(c).endswith("e2e") and os.path.basename(c) != f"rez-{NN}.md":
+                chyba(2, f"{os.path.relpath(z, cwd)} a {os.path.relpath(c, cwd)} se liší: nevím, která verze dokladu řezu {NN} "
+                         "platí; srovnej je (jednu smaž) a spusť znovu")
+            if not stejny:
+                archiv.append(c)
+    if any(os.path.dirname(c).endswith("prd") for c in nove):
+        archiv += [c for c in dokumenty_rezu(os.path.join(docs, "prd"), NN) if os.path.basename(c) not in platne]
+    if VYHLED in prd or archiv:
+        # Cestu psal agent: smí nést dvojité lomítko nebo symlink, proto se porovnávají skutečné cesty.
+        cil = os.path.realpath(os.path.join(cwd, konecny(prd)))
+        if cil not in {os.path.realpath(c) for c in nove} and not os.path.exists(cil):
+            chyba(2, f"PRD řezu {NN} není v {VYHLED}prd/ ani na místě ({os.path.relpath(cil, os.path.realpath(cwd))}); stavbu nespouštěj")
+    if presuny or archiv or spory:
+        over_bez_stavby(cwd, f"dokumentů řezu {NN}", i_kdyz_bezi)
+    co = []
+    if archiv:
+        n = 1
+        while os.path.exists(os.path.join(docs, "reviews", "_archiv", f"rez-{NN}-verze-{n}")):
+            n += 1
+        kam = os.path.join(docs, "reviews", "_archiv", f"rez-{NN}-verze-{n}")
+        for z in archiv:
+            # docs/ a složka výhledu zvlášť: táž část smí mít starou verzi v obou
+            cil = os.path.join(kam, os.path.relpath(z, docs).lstrip("."))
+            os.makedirs(os.path.dirname(cil), exist_ok=True)
+            os.rename(z, cil)
+        co.append(f"starší verze ({', '.join(os.path.relpath(z, docs) for z in archiv)}) do {os.path.relpath(kam, cwd)}/")
+    for z, c in presuny:
+        os.makedirs(os.path.dirname(c), exist_ok=True)
+        with open(c, "wb") as f:
+            f.write(nove[c])
+        os.remove(z)
+    co = [os.path.relpath(c, cwd) for _, c in presuny] + ([presun_spory(cwd)] if spory else []) + co
+    return json.loads(konecny(json.dumps(data, ensure_ascii=False))), f" (z {VYHLED} přesunuto: {', '.join(co)})" if co else ""
 
 
 VYSLEDEK_STAVBY = re.compile(r"\.vysledek-stavba-([0-9]+[a-z]?)(-zastaveno)?\.json$")
@@ -496,6 +632,17 @@ def over_app_pristup(v, odkud):
     if isinstance(v, str) and len(v) > APP_PRISTUP_MAX:
         chyba(2, f"{odkud}: app_pristup má {len(v)} znaků, strop je {APP_PRISTUP_MAX}; nasazovací pokyny patří do runbooku "
                  "projektu (runbook), args nesou jen odkaz na něj a tajemství prostředí; zkrať a spusť znovu")
+
+
+def over_kontrola(v, odkud):
+    """Stálé pole kontrola: příkaz celé kontroly projektu jako neprázdný jednořádkový řetězec do 300 znaků."""
+    if v is None or v == "":
+        return
+    if not isinstance(v, str) or not v.strip() or "\n" in v or len(v) > 300:
+        chyba(2, f"kontrola ({odkud}) musí být jeden příkaz (řetězec do 300 znaků na jednom řádku)")
+    if re.search(r"[;&|<>`]|\$\(", v):
+        # fronta-tezkych.sh pozná jen jeden příkaz: složený by běžel mimo ni nebo se stropem procesů
+        chyba(2, f"kontrola ({odkud}) musí být jediný příkaz bez &&, ;, roury a přesměrování; víc kroků slož do skriptu projektu")
 
 
 def over_slot(v, odkud):
@@ -670,6 +817,7 @@ def prepocet(argv):
                  "a přepočet pusť znovu")
     over_app_pristup(data.get("app_pristup"), cil)
     over_slot(data.get("slot"), cil)
+    over_kontrola(data.get("kontrola"), cil)
     over_podminky(data.get("deploy_podminky"))
     over_hypotezy(data.get("hypotezy"), cil)
     if data.get("rez") == "kolecko" or os.path.basename(cil) == ".kolecko.json":
@@ -799,6 +947,7 @@ def main(argv):
                      + json.dumps(ob, ensure_ascii=False) + "})")
         over_app_pristup(d.get("app_pristup"), "--doplnit")
         over_slot(d.get("slot"), "--doplnit")
+        over_kontrola(d.get("kontrola"), "--doplnit")
         over_podminky(d.get("deploy_podminky"))
         over_hypotezy(d.get("hypotezy"), "--doplnit")
         dr = d.get("rez")
@@ -806,6 +955,7 @@ def main(argv):
             chyba(4, f"--doplnit nese rez {nn(dr)}, ne {NN}")
     over_app_pristup(run_args(cwd).get("app_pristup"), "docs/.run-args.json")
     over_slot(run_args(cwd).get("slot"), "docs/.run-args.json")
+    over_kontrola(run_args(cwd).get("kontrola"), "docs/.run-args.json")
     args_behu = None
     if "--puvodni-run" in opt or "--puvodni-vysledek" in opt:
         if druh != "prd":
@@ -847,8 +997,21 @@ def main(argv):
         elif sc:
             data["dluh"], data["od_commitu"] = "beh", sc
     data = sloucit(data, d)
+    if druh == "stavba":
+        data, presunuto = presun_vyhled(cwd, NN, data, i_kdyz_bezi)
+        pozn += presunuto
+    if druh == "prd":
+        data = srovnej_cesty(cwd, data)
+    # PRD řezu, na kterém tenhle závisí, se mezitím přesunulo ze složky výhledu na místo (staví se).
+    k_prd = str(data.get("kontrakt_prd") or "") if druh == "prd" else ""
+    if VYHLED in k_prd and not os.path.exists(os.path.join(cwd, k_prd)):
+        data["kontrakt_prd"] = k_prd.replace(VYHLED, "docs/")
     if druh == "kolecko":
         over_kolecko(data, "kolecko")
+        # Spory řezu, který se už nepostaví, by do závěrečné zprávy jinak nedošly.
+        if ma_spory(cwd):
+            over_bez_stavby(cwd, "sporů", i_kdyz_bezi)
+            pozn += f" (z {VYHLED} přesunuto: {presun_spory(cwd)})"
         if data.get("rezim") == "udrzba":
             pozn += (f" (údržbový běh: faze {', '.join(data.get('faze') or ['všechny'])}; dluh {data.get('dluh') or 'vse'}; várky "
                      f"čitelnosti {data.get('varky_citelnosti', 'výchozí')}, várky oprav {data.get('varky_dluhu', 'výchozí')})")
