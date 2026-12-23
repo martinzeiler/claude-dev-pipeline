@@ -1,5 +1,5 @@
 // 56 · stavba · doplnění revize (A): po nasazení je HEAD commit zápisu nasazení a dorovnání prostředí nový commit řezu obvykle
-// nevytvoří. Pole commit deploye je poslední commit „rez NN“ (git log --grep), i bez nového commitu, a E2E uzná jako shodu
+// nevytvoří. Pole commit deploye je poslední commit „rez NN“ (git log --first-parent --grep), i bez nového commitu, a E2E uzná jako shodu
 // i pozdější commit, který mění jen docs/ (zápis nasazení); dorovnané E2E dostane commit z dorovnání.
 import { argsStavby, kontrola, stub, e2ePass } from '../stuby.mjs'
 
@@ -18,8 +18,8 @@ export default {
     const k = kontrola(volani)
     k.navrat(v, { ok: true, vysledek: 'hotovo', commit: C1 })
     const d = k.jeden('deploy:řez 05:1')
-    k.obsahuje(d, 'Pole commit je poslední commit „rez 05“ (git log --grep', 'pole commit jako poslední commit řezu')
-    if (d) k.ok(/poslední commit „rez 05“ \(git log --grep\), i když tento běh nový commit řezu nevytvořil/.test(d.schema.properties.commit.description), `DEPLOY.commit: ${d.schema.properties.commit.description}`)
+    k.obsahuje(d, 'Pole commit je poslední commit „rez 05“ (git log --first-parent --grep', 'pole commit jako poslední commit řezu')
+    if (d) k.ok(/poslední commit „rez 05“ \(git log --first-parent --grep\), i když tento běh nový commit řezu nevytvořil/.test(d.schema.properties.commit.description), `DEPLOY.commit: ${d.schema.properties.commit.description}`)
     const e = k.s(/^e2e:řez 05:1$/)
     k.ok(e.length === 2, `E2E kolo 1 dvakrát (před a po dorovnání), je ${e.length}`)
     for (const x of e) { k.obsahuje(x, 'mění jen docs/', 'shodu i s pozdějším commitem jen v docs/'); k.obsahuje(x, C1, 'commit řezu') }

@@ -19,7 +19,7 @@ export default {
     const f = k.jeden('fix-thermo:kolečko')
     k.obsahuje(f, 'apps/a.ts'); k.obsahuje(f, 'packages/b.ts', 'soubor nápravy')
     const d = k.jeden('deploy:kolečko:1')
-    k.obsahuje(d, "git log --grep 'zápis nasazení'", 'bázi diffu')
+    k.obsahuje(d, "git log --first-parent --grep 'zápis nasazení'", 'bázi diffu')
     k.obsahuje(d, 'aplikace: <app>', 'řádek aplikací v health')
     k.neobsahuje(d, '4,5 minuty', 'čekací smyčku (patří do TVAR-DOKUMENTU)')
     const x = volani.find(z => /do 10 minut|skončí sama? do 10 minut/.test(z.prompt))

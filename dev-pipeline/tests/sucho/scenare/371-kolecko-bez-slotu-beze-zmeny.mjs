@@ -26,7 +26,7 @@ export default {
     k.obsahuje(k.jeden('deploy:kolečko:1'), 'a vrať dva nezávislé doklady, že běží. Cíle nasazení urči podle mapy cesta → cíl z runbooku', 'zadání nasazení bez věty o čistém stromu')
     for (const e of volani.filter(x => /^e2e:/.test(x.label))) {
       k.ok(!e.klice.includes('snimky'), `${e.label}: schéma E2E projektu bez slotu nese snimky`)
-      k.obsahuje(e, `Stránku pastí ověřování ${CWD}/docs/e2e/pasti.md, když existuje, přečti dřív, než začneš. Neověřuješ kód:`, 'zadání E2E bez vložené věty o slotu')
+      k.obsahuje(e, `Stránku pastí ověřování ${CWD}/docs/e2e/pasti.md, když existuje, přečti dřív, než začneš. Prohlížeč: každé volání \`agent-browser --session sucho-kol\`. Neověřuješ kód:`, 'zadání E2E bez vložené věty o slotu')
     }
     k.ok(v && !['slot', 'snimky_pocet', 'snimky'].some(p => p in v) && !(v.deploy && 'slot' in v.deploy), `návrat projektu bez slotu nese pole slotu: ${JSON.stringify(v && Object.keys(v).filter(p => /slot|snimky/.test(p)))}`)
     const soubor = souborVysledku(volani, 'závěr:kolečko')

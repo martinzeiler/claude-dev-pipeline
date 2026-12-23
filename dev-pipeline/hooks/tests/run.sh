@@ -7,6 +7,7 @@ set -uo pipefail
 export DEV_PIPELINE_CLAUDE_PID=0
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); hooks="$here/.."
 mkdir -p "$HOME/.cache/dev-pipeline-tests"; tmp=$(mktemp -d "$HOME/.cache/dev-pipeline-tests/run.XXXXXX") || exit 1; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
+export DEV_PIPELINE_TEZKY_KOREN="$tmp/koren"   # fronta těžkých příkazů mimo skutečnou společnou složku stroje
 proj="$tmp/proj"; mkdir -p "$proj/docs/vize" "$proj/docs/prd" "$proj/src"
 SID="sess-orch"; OTHER="sess-other"
 jq -n --arg s "$SID" '{session_id:$s, started:"2026-09-16T12:00:00Z", vize:"docs/vize/test.md", slug:"test"}' > "$proj/docs/.orchestrator-run"
@@ -776,7 +777,7 @@ case "$(DEV_PIPELINE_TEZKY_FORKY_SUITA=3 obal_cmd 'pnpm test')" in *$'&& {\nexpo
 out=$(frun "$(fr $SID ag1 dev-pipeline:implement 'pnpm test')")
 printf '%s' "$out" | jq -e --arg q "'" '.hookSpecificOutput | .permissionDecision == "allow" and .updatedInput.timeout == 600000 and .updatedInput.description == "test"
   and .updatedInput.run_in_background == true
-  and (.updatedInput.command | startswith("python3 " + $q) and contains("/scripts/tezky.py" + $q + " vezmi --vaha 4 --pid $$ --popis " + $q + "pnpm test" + $q + " && {\nexport VITEST_MAX_FORKS=2 VITEST_MAX_WORKERS=2\npnpm test\n}; __dp_rc=$?; python3 ") and endswith(" vrat --pid $$; (exit $__dp_rc)"))' >/dev/null && ok || ko "fr-obal: $out"
+  and (.updatedInput.command | startswith("python3 " + $q) and contains("/scripts/tezky.py" + $q + " vezmi --vaha 4 --pid $$ --popis " + $q + "pnpm test" + $q + " --max-cekani 1800 && {\nexport VITEST_MAX_FORKS=2 VITEST_MAX_WORKERS=2\npnpm test\n}; __dp_rc=$?; python3 ") and endswith(" vrat --pid $$; (exit $__dp_rc)"))' >/dev/null && ok || ko "fr-obal: $out"
 out=$(frun "$(fr $SID ag1 dev-pipeline:implement 'git commit -m "rez 05: x"')")
 printf '%s' "$out" | jq -e '.hookSpecificOutput.updatedInput | (.run_in_background != true) and (.command | contains(" --max-cekani 180 && {\ngit commit") and (contains("VITEST_MAX_") | not))' >/dev/null && ok || ko "fr-obal-commit: $out"
 out=$(frun "$(fr $SID ag1 dev-pipeline:implement 'npx vitest run')")
@@ -786,8 +787,8 @@ printf '%s' "$out" | jq -e '.hookSpecificOutput.updatedInput | (.run_in_backgrou
 out=$(frun "$(fr $SID ag1 dev-pipeline:implement 'true || pnpm test; echo BEZI; (exit 3)')"); obal=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.updatedInput.command')
 for sh in bash zsh; do
   command -v $sh >/dev/null 2>&1 || continue
-  o=$(TMPDIR="$tmp/tk" $sh -c "$obal" 2>&1); rc=$?
-  [ $rc -eq 3 ] && [ "$o" = BEZI ] && [ "$(TMPDIR="$tmp/tk" python3 "$hooks/../scripts/tezky.py" stav)" = '{"drzi": [], "fronta": []}' ] && ok || ko "fr-obal-bezi-$sh: rc=$rc $o"
+  o=$(TMPDIR="$tmp/tk" DEV_PIPELINE_TEZKY_KOREN="$tmp/tk" $sh -c "$obal" 2>&1); rc=$?
+  [ $rc -eq 3 ] && [ "$o" = BEZI ] && [ "$(TMPDIR="$tmp/tk" DEV_PIPELINE_TEZKY_KOREN="$tmp/tk" python3 "$hooks/../scripts/tezky.py" stav)" = '{"drzi": [], "fronta": []}' ] && ok || ko "fr-obal-bezi-$sh: rc=$rc $o"
 done
 [ -z "$(frun "$(fr $SID ag1 dev-pipeline:implement "$obal")")" ] && ok || ko "fr-obaleny-znovu"
 [ -z "$(frun "$(fr $SID ag1 dev-pipeline:implement 'git log --oneline -n 5')")" ] && ok || ko "fr-lehky-beze-zmeny"
@@ -811,9 +812,9 @@ vaha $'git commit -m "rez 05: a & b\n\ndetail"' 4
 vaha $'git commit -F - <<\'EOF\'\nrez 05: a & b\nEOF' 4
 vaha "pnpm vitest run src/a.test.ts -t 'a & b'" 1
 [ -z "$(frun "$(fr $SID ag1 dev-pipeline:implement 'pnpm dev > /tmp/dev.log 2>&1 &')")" ] && ok || ko "fr-pozadi-lehky"
-# --- tezky.py: rozpočet, přísné FIFO, mrtvý PID, vypršení (stav v dočasném TMPDIR, krok 0,2 s)
+# --- tezky.py: rozpočet, přísné FIFO, mrtvý PID, vypršení (stav v dočasné složce, krok 0,2 s)
 ROZ=6; MAXC=300
-tk() { TMPDIR="$tmp/tk" DEV_PIPELINE_TEZKY_KROK=0.2 DEV_PIPELINE_TEZKY_ROZPOCET=$ROZ DEV_PIPELINE_TEZKY_MAX_CEKANI=$MAXC python3 "$hooks/../scripts/tezky.py" "$@"; }
+tk() { TMPDIR="${TKT:-$tmp/tk}" DEV_PIPELINE_TEZKY_KOREN="${TKK:-$tmp/tk}" DEV_PIPELINE_TEZKY_KROK=0.2 DEV_PIPELINE_TEZKY_ROZPOCET=$ROZ DEV_PIPELINE_TEZKY_MAX_CEKANI=$MAXC python3 "$hooks/../scripts/tezky.py" "$@"; }
 sleep 60 & p1=$!; sleep 60 & p2=$!; sleep 0 & pd=$!; wait $pd
 ROZ=4; tk vezmi --vaha 3 --pid $p1 --popis prvni
 ( tk vezmi --vaha 3 --pid $p2 --popis druhy; echo "rc=$?" > "$tmp/tk2" ) & bg=$!
@@ -831,6 +832,20 @@ tk vrat --pid $p1
 ROZ=4; MAXC=2; tk vezmi --vaha 9 --pid $p1 --popis velky; rc=$?
 [ $rc -eq 0 ] && [ "$(tk stav | jq -c '[.drzi[].vaha]')" = "[4]" ] && ok || ko "tk-nad-rozpoctem: rc=$rc $(tk stav)"
 tk vrat --pid $p1
+# jedna fronta pro celý stroj: příkaz ze sandboxu a mimo něj mají jiný TMPDIR, rozpočet mají společný
+mkdir -p "$tmp/tkA" "$tmp/tkB"; ROZ=4; MAXC=0.5
+TKT="$tmp/tkA" tk vezmi --vaha 4 --pid $p1 --popis "kontrola jedné složky"; TKT="$tmp/tkB" tk vezmi --vaha 4 --pid $p2 --popis "kontrola druhé složky" 2>/dev/null; rc=$?
+[ $rc -eq 75 ] && [ "$(TKT="$tmp/tkB" tk stav | jq -c '[.drzi[].pid]')" = "[$p1]" ] && ok || ko "tk-spolecna-fronta: rc=$rc $(TKT="$tmp/tkB" tk stav)"
+TKT="$tmp/tkB" tk vrat --pid $p1; TKT="$tmp/tkB" tk vrat --pid $p2; TKT="$tmp/tkA" tk vrat --pid $p1
+[ "$(stat -f %Lp "$tmp/tk/claude-$(id -u)" 2>/dev/null)" = 700 ] && ok || ko "tk-prava-slozky: $(ls -ld "$tmp/tk"/claude-* 2>&1)"
+# společnou složku založit nejde: fronta běží dál nad TMPDIR
+: > "$tmp/neni-slozka"; TKK="$tmp/neni-slozka" TKT="$tmp/tkA" tk vezmi --vaha 1 --pid $p1 --popis zaloha 2>/dev/null
+[ "$(jq -c '[.drzi[].pid]' "$tmp/tkA/dev-pipeline-tezky/stav.json" 2>/dev/null)" = "[$p1]" ] && ok || ko "tk-zaloha-tmpdir: $(ls "$tmp/tkA" 2>&1)"
+# strop čekání z argumentu platí i nad výchozích 300 s (příkazy na pozadí), nastavená proměnná je strop obojího
+cekani() { env ${2:+DEV_PIPELINE_TEZKY_MAX_CEKANI=$2} python3 -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); import tezky
+tezky.vezmi = lambda *a: print(int(a[3])) or 0
+sys.exit(tezky.main())' "$hooks/../scripts" vezmi --vaha 1 --pid 1 --max-cekani "$1"; }
+[ "$(cekani 1800) $(cekani 60) $(cekani 0) $(cekani 1800 40)" = '1800 60 300 40' ] && ok || ko "tk-strop-cekani: $(cekani 1800) $(cekani 60) $(cekani 0) $(cekani 1800 40)"
 { kill $p1 $p2; wait $p1 $p2; } 2>/dev/null
 # --- dialog-v-behu.sh (PermissionRequest): v běhu každý dialog zamítne a zapíše do docs/.kontext.jsonl, jinde mlčí
 pr() { # sid agent_id agent_type nástroj příkaz → vstup PermissionRequest
@@ -1204,7 +1219,7 @@ o5=$(PATH="$tmp/pylog:$PATH" dkh on-stop.sh "$(dstop V1 true)")
 [ -z "$o1$o2$o3$o4$o5" ] && [ ! -e "$tmp/pylog/volani" ] && [ ! -e "$dkd" ] && ok || ko "dk-rychla-cesta: výstup „${o1}${o2}${o3}${o4}${o5}“, volání Pythonu: $(cat "$tmp/pylog/volani" 2>/dev/null)"
 # registrace třemi příkazy: první zápis stavu (pracuje) vzniká hned v hooku UserPromptSubmit
 o=$(dkh prompt-submit.sh "$(dps V1 '/dev-pipeline:vize nová funkce pro web')"); c=$(ctx "$o")
-printf '%s' "$c" | grep -q '^dev-pipeline dálkové řízení: session je registrovaná (druh vize' && [ "$(dst '[.session, .druh, .stav, .otazka]')" = '["V1","vize","pracuje",null]' ] && [ "$(dst 'keys | length')" = 12 ] && ok || ko "dk-registrace-vize: $o $(dst .)"
+printf '%s' "$c" | grep -q '^dev-pipeline dálkové řízení: session je registrovaná (druh vize' && [ "$(dst '[.session, .druh, .stav, .otazka]')" = '["V1","vize","pracuje",null]' ] && [ "$(dst 'keys | length')" = 14 ] && ok || ko "dk-registrace-vize: $o $(dst .)"
 o=$(dkh prompt-submit.sh "$(dps P1 '/dev-pipeline:povyseni --slot zk1')"); c=$(ctx "$o")
 printf '%s' "$c" | grep -q 'session je registrovaná (druh povyseni' && [ "$(dst '[.session, .druh, .stav]')" = '["P1","povyseni","pracuje"]' ] && ok || ko "dk-registrace-povyseni: $o $(dst .)"
 o=$(dkh prompt-submit.sh "$(dps B1 '/dev-pipeline:orchestrate docs/vize/x.md')"); c=$(ctx "$o")
@@ -1337,7 +1352,10 @@ handoff_o 'zastaveno: čeká na slot (zk1 obsazený jinou větví)'; o=$(dkh on-
 kdy0=$(dst -r .kdy); sleep 1; dkh prompt-submit.sh "$(dps O1 'dev-pipeline: zkontroluj stav běhu: spusť bash co-dela.sh')" > /dev/null; kdy1=$(dst -r .kdy)
 o=$(dkh on-stop.sh "$(dstop O1 false)"); [ "$(dst '[.stav, .duvod]')" = '["zastaveno","ceka-na-slot"]' ] && [ "$(dst -r .kdy)" = "$kdy0" ] && [ "$kdy1" != "$kdy0" ] && ok || ko "dk-orch-kdy-pres-cron: $kdy0 → $kdy1 → $(dst .)"
 handoff_o 'zastaveno: (g) nasazení selhalo mimo kód'; dkh on-stop.sh "$(dstop O1 false)" > /dev/null; [ "$(dst '[.stav, .duvod]')" = '["zastaveno","nasazeni"]' ] && ok || ko "dk-orch-zastaveno-g: $(dst .)"
-handoff_o 'hotovo'; o=$(dkh on-stop.sh "$(dstop O1 false)"); [ -z "$o" ] && [ "$(dst '[.stav, .duvod, .otazka]')" = '["hotovo",null,null]' ] && ok || ko "dk-orch-hotovo: $o $(dst .)"
+# konec běhu: „hotovo“ v handoffu před závěrečnou kontrolou stav nemění, platí až deklarace po smazání markeru
+handoff_o 'hotovo'; o=$(dkh on-stop.sh "$(dstop O1 false)"); [ -z "$o" ] && [ "$(dst '[.stav, .duvod, .otazka]')" = '["ceka-na-agenty",null,null]' ] && ok || ko "dk-orch-hotovo-s-markerem: $o $(dst .)"
+mv "$dko/docs/.orchestrator-run" "$tmp/dk-marker"; dpy stav "$dkp" hotovo > /dev/null; o=$(dkh on-stop.sh "$(dstop O1 false '[]')")
+[ -z "$o" ] && [ "$(dst '[.stav, .duvod, .otazka]')" = '["hotovo",null,null]' ] && ok || ko "dk-orch-hotovo: $o $(dst .)"; mv "$tmp/dk-marker" "$dko/docs/.orchestrator-run"
 # běžící setup (příznak v adresáři gitu): konec tahu projde v každém stavu a do stavu jde „běží setup“
 git -C "$dko" init -q; : > "$dko/.git/dev-pipeline-setup-bezi"; handoff_o 'čeká: výběr prvního řezu'
 o=$(dkh on-stop.sh "$(dstop O1 false)"); [ -z "$o" ] && [ "$(dst '[.stav, .poznamka]')" = '["ceka-na-agenty","běží setup"]' ] && ok || ko "dk-orch-setup: $o $(dst .)"
@@ -1378,6 +1396,10 @@ run dk-guard-read-jine-deny guard-run.sh "$(pre $SID '' Read file_path "$proj/do
 run dk-guard-otazka-heredoc guard-run.sh "$(pre $SID '' Bash command $'python3 '"$hooks"$'/../scripts/dalkove.py otazka '"$proj"$' --druh rozhodnuti --moznost \'a|Ano; pnpm test pustí brána\' --moznost \'b|Ne\' <<\'EOF\'\nŘez 05 selhal: pnpm test padl, curl vrátil 500. Jak dál?\nEOF')" allow
 run dk-guard-hlaseni guard-run.sh "$(pre $SID '' Bash command "python3 $hooks/../scripts/dalkove.py hlaseni $proj --druh zastaveni --text-soubor /tmp/dp-hlaseni.md --adresy-slotu")" allow
 run dk-guard-blast-slot guard-blast-radius.sh "$(br $SID "python3 $hooks/../scripts/dalkove.py slot vezmi $proj")" allow
+# srovnání s hlavní větví: orchestrátor vede skript sám (sloučení dělá skript) a čte jeho stav i výsledek ověření
+for d in stav zacni 'dokonci --bez-commitu' dokonci zahod; do run "srv-guard-${d%% *}" guard-run.sh "$(pre $SID '' Bash command "python3 $hooks/../scripts/srovnani.py ${d%% *} $proj")" allow; done
+run srv-guard-vysledek guard-run.sh "$(pre $SID '' Read file_path "$proj/docs/.dalkove/vysledek-srovnani.json")" allow
+run srv-guard-blast guard-blast-radius.sh "$(br $SID "python3 $hooks/../scripts/srovnani.py zahod $proj")" allow
 # příkazy, které orchestrátorovi předepisuje próza skillu (hlášení a otázka heredocem, odpověď, odpověď z terminálu, stav
 # slotu, deklarace hotovo): guard běhu je pustí a nic z nich nebere jako čtení projektu nebo spuštění projektu
 DKP="python3 $hooks/../scripts/dalkove.py"
@@ -1814,7 +1836,7 @@ echo '{"kontrola":"env CI=1 node ./scripts/provoz/nasad.mjs kontrola"}' > "$proj
 vaha 'env CI=1 node ./scripts/provoz/nasad.mjs kontrola' 99; vaha 'node scripts/provoz/nasad.mjs kontrola' 99
 # celý rozpočet i nad výchozí čtyři: vedle kontroly se už nic nevejde
 sleep 30 & kp=$!; mkdir -p "$tmp/tezky8"
-o=$(TMPDIR="$tmp/tezky8" DEV_PIPELINE_TEZKY_ROZPOCET=8 python3 "$hooks/../scripts/tezky.py" vezmi --vaha 99 --pid $kp; TMPDIR="$tmp/tezky8" DEV_PIPELINE_TEZKY_ROZPOCET=8 python3 "$hooks/../scripts/tezky.py" stav | jq '.drzi[0].vaha')
+o=$(export TMPDIR="$tmp/tezky8" DEV_PIPELINE_TEZKY_KOREN="$tmp/tezky8" DEV_PIPELINE_TEZKY_ROZPOCET=8; python3 "$hooks/../scripts/tezky.py" vezmi --vaha 99 --pid $kp; python3 "$hooks/../scripts/tezky.py" stav | jq '.drzi[0].vaha')
 kill $kp; wait $kp 2>/dev/null; [ "$o" = 8 ] && ok || ko "fr-kontrola-rozpocet: $o"
 case "$(obal_cmd 'pnpm check')" in *'export VITEST_MAX_FORKS=2'*) ok ;; *) ko "fr-check-strop" ;; esac
 echo '{"kontrola":"pnpm check"}' > "$proj/docs/.run-args.json"
@@ -1830,4 +1852,54 @@ c=$(ctx "$(dkh prompt-submit.sh "$(dps V9 'dalkove: zprava 0001')")")
 printf '%s\n' "$c" | grep -qxF '> Přidejte tam i telefon.' && printf '%s' "$c" | grep -q 'zpráva 0001 z vlákna, mimo otázku' && ok || ko "dk-zprava: $c"
 c=$(ctx "$(dkh prompt-submit.sh "$(dps V9 'dalkove: zprava 0001 a pokyn navíc')")"); ! printf '%s' "$c" | grep -q 'zpráva 0001' && ok || ko "dk-zprava-text-navic: $c"
 proza zprava "$DKP zprava $proj 0001"
+
+# ---------- kam subagent zapíše (1.16.0, spec A1): relativní zápis po cd do neexistující složky a zápis agenta PRD mimo dokumenty
+zv() { # typ nástroj klíč hodnota [mimo sandbox] → vstup PreToolUse subagenta
+  pre $SID agZ "$2" "$3" "$4" | jq --arg ty "$1" --arg m "${5:-}" '. + {agent_type:$ty} | if $m != "" then .tool_input.dangerouslyDisableSandbox = true else . end'
+}
+zb() { run "zapis-$1" guard-run.sh "$(zv "dev-pipeline:$3" Bash command "$4" "${6:-}")" "$2" "${5:-}"; } # název čekáno typ příkaz [text] [mimo]
+mkdir -p "$tmp/tmpdir/je"; nic="dp-nic-$$"; sbx="/tmp/claude-$(id -u)/dp-sbx-$$"
+# doslovný tvar z přepisu běhu hotel-poptavka (agent-aeea13c02e67c3bac): složku založil v sandboxu, mimo něj má TMPDIR jinou hodnotu
+incident='cd "$TMPDIR/'$nic'"; echo $TMPDIR; cat > run.sh <<EOF
+B="agent-browser --session k3zapr"
+\$B --allow-file-access open "file://$TMPDIR/k3/a.html"
+\$B eval '"'mer()'"'
+\$B close
+EOF
+gtimeout 100 bash run.sh 2>&1 | tail -30'
+zb incident deny prd "$incident" 'neexistuje, `cd` tedy selže' mimo
+zb incident-implement deny implement "$incident" 'neexistuje' mimo
+if mkdir -p "$sbx" 2>/dev/null; then
+  zb slozka-sandboxu allow implement "cd \"\$TMPDIR/dp-sbx-$$\"; echo x > run.sh"
+  zb slozka-sandboxu-mimo deny implement "cd \"\$TMPDIR/dp-sbx-$$\"; echo x > run.sh" 'jinou hodnotu' mimo
+  rmdir "$sbx"
+fi
+zb novy-radek deny implement $'cd /tmp/'$nic$'\necho x > run.sh' 'neexistuje'
+zb retez-prerusen deny implement "cd /tmp/$nic && ls; echo x > run.sh" 'neexistuje'
+zb tee deny implement "cd src/$nic; date | tee log.txt" 'neexistuje'
+zb slozka-je allow implement 'cd "$TMPDIR/je"; echo x > run.sh' '' mimo
+zb retez allow implement "cd /tmp/$nic && echo x > run.sh"
+zb exit allow implement "cd /tmp/$nic || exit 1; echo x > run.sh"
+zb exit-blok allow implement "cd /tmp/$nic || { echo chybí; exit 1; }; echo x > run.sh"
+zb set-e allow implement "set -euo pipefail; cd /tmp/$nic; echo x > run.sh"
+zb zalozena allow implement "mkdir -p /tmp/$nic/a; cd /tmp/$nic/a; echo x > run.sh"
+zb zalozena-klonem allow implement "git clone -q /r /tmp/$nic; cd /tmp/$nic/apps; echo x > run.sh"
+zb neznama allow implement 'cd "$NEZNAMA/x"; echo x > run.sh'
+zb jen-cteni allow implement "cd /tmp/$nic; ls 2>/dev/null; rg x 2>&1 | head"
+zb absolutne allow implement "cd /tmp/$nic; echo x > /tmp/run.sh"
+zb projekt allow implement 'cd src; echo x > novy.ts'
+zb prd-koren deny prd $'cat > run.sh <<KONEC\nx\nKONEC' 'jen do docs/.vyhled/, docs/prd/'
+zb prd-src deny prd-check 'cd src && cp small.ts kopie.ts' '(cesta: src/kopie.ts)'
+zb prd-sed deny prd "sed -i '' 's/1/2/' src/small.ts" 'src/small.ts'
+zb prd-python deny prd $'python3 - <<\'KONEC\'\nopen("docs/journal.md", "a").write("x")\nKONEC' 'docs/journal.md'
+zb prd-vyhled allow prd $'mkdir -p docs/.vyhled/prd && cat > docs/.vyhled/prd/rez-02.md <<KONEC\nif a > b: x\nKONEC'
+zb prd-dokument allow prd "sed -i '' 's/1/2/' docs/prd/rez-01.md && cp docs/prd/rez-01.md $proj/docs/e2e/x.md && echo x >> docs/vize-spory.md"
+zb prd-mimo-projekt allow prd 'cd "$TMPDIR/je" && echo x > run.sh && echo y > /tmp/y.txt' '' mimo
+zb prd-cteni allow prd 'rg -n "a > b" src 2>/dev/null | head -5; pnpm vitest run src/x.test.ts > /tmp/v.log 2>&1'
+run zapis-write-prd-deny guard-run.sh "$(zv dev-pipeline:prd Write file_path "$proj/run.sh")" deny 'jen do docs/.vyhled/'
+run zapis-write-prd-obchazka guard-run.sh "$(zv dev-pipeline:prd Write file_path "$proj/docs/prd/../../run.sh")" deny
+run zapis-write-prd-allow guard-run.sh "$(zv dev-pipeline:prd Write file_path "$proj/docs/.vyhled/prd/rez-02.md")" allow
+run zapis-write-prd-tmp guard-run.sh "$(zv dev-pipeline:prd-check Write file_path "/private/tmp/x/run.sh")" allow
+run zapis-write-implement guard-run.sh "$(zv dev-pipeline:implement Write file_path "$proj/src/novy.ts")" allow
+run zapis-orchestrator guard-run.sh "$(pre $SID '' Bash command "cd /tmp/$nic; echo x > docs/x.md")" allow
 echo "pass=$pass fail=$fail"; [ $fail -eq 0 ]

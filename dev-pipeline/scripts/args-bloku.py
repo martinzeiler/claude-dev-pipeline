@@ -10,7 +10,7 @@ Použití:
   args-bloku.py stavba  <cwd> <NN> --prd-run <runId> [--doplnit '<json>' | --doplnit @soubor.json]
   args-bloku.py stavba  <cwd> <NN> --prd-vysledek <soubor> [--doplnit …]           (záložní cesta)
   args-bloku.py prd     <cwd> <NN> [--puvodni-run <runId> | --puvodni-vysledek <soubor>] [--doplnit …]
-  args-bloku.py kolecko <cwd> [--doplnit …]
+  args-bloku.py kolecko <cwd> [--srovnani] [--doplnit …]
   args-bloku.py rozhodnuti <cwd> --text '<doslovná citace majitele>'
   args-bloku.py prepocet <soubor>
   (stavba, prd i kolecko navíc [--i-kdyz-bezi])
@@ -33,13 +33,24 @@ kořene) patří do docs/.run-args.json: skript je ze stavby z výsledku PRD vyn
 bloku vloží všechna neprázdná pole docs/.run-args.json; pole souboru (z výsledku PRD, z minulého volání, z --doplnit) mají
 přednost. vize z docs/.orchestrator-run jen tehdy, když ji .run-args.json nemá.
 Stálé pole `slot` (projekt se zkušebním slotem: běh nasazuje na slot, ne na produkci) je objekt {tabulka, stav, doklad,
-jmeno}: `tabulka` (cesta k JSON tabulce slotů od kořene projektu) a `stav` (příkaz stavu slotu) jsou neprázdné řetězce,
-`doklad` (vzor cesty dokladů slotu se zástupkou <slot>) a `jmeno` (slot určený tím, kdo běh spouští) volitelné řetězce;
+jmeno, rezervuj, pust}: `tabulka` (cesta k JSON tabulce slotů od kořene projektu) a `stav` (příkaz stavu slotu) jsou neprázdné řetězce,
+`doklad` (vzor cesty dokladů slotu se zástupkou <slot>) a `jmeno` (slot určený tím, kdo běh spouští) volitelné řetězce,
+`rezervuj` a `pust` volitelné příkazy rezervace projektu bez jména slotu a větve;
 jiný typ, chybějící nebo prázdné povinné pole a neznámý klíč končí kódem 2 (v docs/.run-args.json, v --doplnit i při
 prepocet): blok bez čitelného pole by nasazoval jako projekt bez slotu. Tytéž pole čte scripts/dalkove.py (slot vezmi).
 
 Stálé pole `kontrola` (řetězec): příkaz celé kontroly projektu, který jde pustit nad necommitnutým stromem a jehož doklad bere
 nasazovací nástroj projektu; brána bloků pak měří jen jím a nasazení ho neopakuje.
+
+Stálé pole `srovnani` {precislovani, obnova_slotu}: příkazy projektu pro scripts/srovnani.py. Do souborů bloků nejde, jen se
+tu ověří tvar (jednoduchý příkaz bez zástupky jména slotu, bez --zapis).
+
+Větev bez hlavní větve: v projektu se slotem `stavba` a `kolecko` ověří (scripts/srovnani.py, prekazka), že větev obsahuje
+hlavní větev, ta nenese nepushnuté commity a srovnání je dokončené; když ne, args nesloží a skončí kódem 7: nasazení na slot by
+brána projektu odmítla. `kolecko --srovnani` (ověření srovnané hotové vize) složí args z commitnutého srovnání: pole srovnani:
+{commit, soubory, rezy} = sloučení, soubory v konfliktu a změněné oběma stranami, řezy k ověření (po kolizi migrací všechny řezy
+běhu, databáze slotu je nová); k tomu totéž ze srovnání před ním, které nikdo neověřil. Fáze, dluh ani bez_review takový soubor
+nenese a --doplnit je nepřidá.
 
 Projekt se slotem nebo s polem kontrola píše PRD, scénáře a nové spory řezu do gitignorované složky docs/.vyhled/ (PRD dalšího
 řezu vzniká souběžně se stavbou, jejíž kontrola a nasazení chtějí strom beze změny). `stavba` proto před složením args dokumenty
@@ -97,6 +108,8 @@ varky_dluhu, které nejsou celé číslo 0 až 5 a 0 až 3, končí kódem 2.
 
 `hypotezy.nasazeni` v --doplnit stavby a kolečka: pokyny orchestrátora k nasazení (řetězec do 1 500 znaků, jde do zadání
 deploye doslova; ve stavbě se slučuje s hypotezy z bloku PRD); jiný typ nebo delší text skončí kódem 2.
+Kolečko bere jen objekt {text, nasazeni}: `text` (řetězec do 2 000 znaků) jde do zadání code-review a E2E jako přednostní
+nález orchestrátora. Pole, řetězec i jiný klíč skončí kódem 2 s ukázkou: blok by je nenačetl a skončil na „opis nesedí“.
 
 prepocet: po ruční úpravě souboru args (docs/.stavba-NN.json, docs/.prd-NN.json, docs/.kolecko.json) přepočítá `_pole`
 a `_delky` nad tím, co soubor nese; prázdné hodnoty vypustí a tvar polí ověří stejně jako při skládání (obnova v souboru,
@@ -115,7 +128,8 @@ Výstup: docs/.stavba-NN.json, docs/.prd-NN.json, docs/.kolecko.json; na stdout 
 obsah nevypisuje; pod ním případné řádky „pozor: …“ (soubor je zapsaný, řádek říká, co ověřit).
 Návratové kódy: 0 zapsáno; 2 špatné argumenty nebo nevalidní JSON; 3 výsledek bloku PRD nenalezen nebo nedokončený
 (vypíše záložní cestu); 4 výsledek patří jinému řezu; 5 výsledek bloku PRD není schválené PRD pro stavbu (ok: false, konec
-po architektovi s návrhem rozdělit řez, bez prd_path); 6 blok téhož řezu v session běží.
+po architektovi s návrhem rozdělit řez, bez prd_path); 6 blok téhož řezu v session běží; 7 větev neobsahuje hlavní větev,
+nejdřív srovnání (skills/orchestrate/SROVNANI.md).
 """
 import glob
 import importlib.util
@@ -568,14 +582,19 @@ def prazdne(v):
 APP_PRISTUP_MAX = 1500
 POKYN_MAX = 1500
 NASAZENI_MAX = 1500              # hypotezy.nasazeni: pokyny orchestrátora k nasazení, stejná mez jako app_pristup
+HYPOTEZY_TEXT_MAX = 2000         # hypotezy.text kolečka: přednostní nálezy orchestrátora do zadání code-review a E2E
 FAZE_KOLECKA = ("thermo", "kolo 1", "dluh", "bezpecnost")   # args kolečka `faze`; bez pole běží všechny
 DLUH = ("beh", "vse")            # args kolečka `dluh`: položky follow-ups vzniklé v běhu, nebo všech vizí
 ROZHODNUTI_STROP = 8000
 PLATI = ("vzdy", "pri-zasahu")   # deploy_podminky[].plati; bez pole platí podmínka vždy (výchozí řeší blok stavby)
 OBNOVA_KLICE = ("od_faze", "znacka", "pokus", "bez_cache", "app_pristup", "rozhodnuti_majitele", "pokyn_orchestratora", "jen_kriteria")
-# Stálé pole `slot`: tabulka slotů projektu a příkaz stavu slotu povinně, vzor dokladů slotu a určený slot volitelně.
+# Stálé pole `slot`: tabulka slotů projektu a příkaz stavu slotu povinně, vzor dokladů slotu, určený slot a příkazy
+# rezervace volitelně. Za příkazy připojuje jméno slotu a větev scripts/dalkove.py.
 SLOT_POVINNE = ("tabulka", "stav")
-SLOT_VOLITELNE = ("doklad", "jmeno")
+SLOT_REZERVACE = ("rezervuj", "pust")
+SLOT_VOLITELNE = ("doklad", "jmeno") + SLOT_REZERVACE
+SROVNANI_PRIKAZY = ("precislovani", "obnova_slotu")   # stálé pole `srovnani`: příkazy projektu pro scripts/srovnani.py
+SLOZENY_PRIKAZ = re.compile(r"[;&|<>`]|\$\(")
 
 
 def delka_utf16(s):
@@ -640,7 +659,7 @@ def over_kontrola(v, odkud):
         return
     if not isinstance(v, str) or not v.strip() or "\n" in v or len(v) > 300:
         chyba(2, f"kontrola ({odkud}) musí být jeden příkaz (řetězec do 300 znaků na jednom řádku)")
-    if re.search(r"[;&|<>`]|\$\(", v):
+    if SLOZENY_PRIKAZ.search(v):
         # fronta-tezkych.sh pozná jen jeden příkaz: složený by běžel mimo ni nebo se stropem procesů
         chyba(2, f"kontrola ({odkud}) musí být jediný příkaz bez &&, ;, roury a přesměrování; víc kroků slož do skriptu projektu")
 
@@ -664,7 +683,60 @@ def over_slot(v, odkud):
     for k in SLOT_VOLITELNE:
         if k in v and not isinstance(v[k], str):
             chyba(2, f"{odkud}: slot.{k} musí být řetězec (doklad = vzor cesty dokladů slotu se zástupkou <slot>, jmeno = slot "
-                     "určený tím, kdo běh spouští); bez hodnoty klíč vynech")
+                     "určený tím, kdo běh spouští, rezervuj a pust = příkazy rezervace slotu); bez hodnoty klíč vynech")
+    rezervace = [k for k in SLOT_REZERVACE if (v.get(k) or "").strip()]
+    if len(rezervace) == 1:
+        chyba(2, f"{odkud}: slot.{rezervace[0]} nejde bez druhého z dvojice {' a '.join(SLOT_REZERVACE)}: rezervace, kterou nemá "
+                 "co zrušit, by slot držela napořád")
+    for k in rezervace:
+        if "<" in v[k] or "--vetev" in v[k]:
+            chyba(2, f"{odkud}: slot.{k} je příkaz bez jména slotu a větve (připojí je scripts/dalkove.py), ne „{v[k]}“")
+
+
+def over_prikazy_srovnani(v):
+    """Stálé pole srovnani: vadný tvar se pozná při každém skládání args, ne až uprostřed sloučení."""
+    if v is None:
+        return
+    kde = "docs/.run-args.json: srovnani"
+    if not isinstance(v, dict):
+        chyba(2, f"{kde} musí být objekt {{{', '.join(SROVNANI_PRIKAZY)}}}, ne {json.dumps(v, ensure_ascii=False)[:80]}")
+    cizi = sorted(str(k) for k in v if k not in SROVNANI_PRIKAZY)
+    if cizi:
+        chyba(2, f"{kde} nese neznámé klíče {', '.join(cizi)}; povolené: {', '.join(SROVNANI_PRIKAZY)}")
+    for k, p in v.items():
+        if not isinstance(p, str) or not p.strip() or "--zapis" in p or SLOZENY_PRIKAZ.search(p):
+            chyba(2, f"{kde}.{k} musí být jediný příkaz bez --zapis a bez jména slotu (doplní je scripts/srovnani.py), ne "
+                     f"{json.dumps(p, ensure_ascii=False)[:120]}")
+
+
+def modul(jmeno):
+    cesta = os.path.join(os.path.dirname(os.path.abspath(__file__)), jmeno + ".py")
+    spec = importlib.util.spec_from_file_location(jmeno.replace("-", "_") + "_pro_args", cesta)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def over_hlavni_vetev(cwd, druh):
+    """Kód 7, když větev běhu na slot není srovnaná s hlavní; jiné projekty nasazují samy z main a kontrola se jich netýká."""
+    ra = run_args(cwd)
+    if not ra.get("slot") or ra.get("deploy_mode") == "commit-only":
+        return
+    p = modul("srovnani").prekazka(cwd)
+    if p:
+        chyba(7, f"{druh}: {p[1]}. Nasazení na slot by neprošlo: postupuj podle skills/orchestrate/SROVNANI.md pluginu a args slož znovu")
+
+
+def srovnani_z_dokladu(cwd):
+    """Pole srovnani kolečka {commit, soubory | skupiny a rozbor, rezy} z posledního commitnutého srovnání téhle větve."""
+    s = modul("srovnani")
+    try:
+        pole = s.k_overeni(cwd)
+    except s.Zastaveno as e:
+        chyba(2, f"kolecko --srovnani: {e}")
+    if not pole:
+        chyba(2, f"kolecko --srovnani: {s.STAV} nenese commitnuté srovnání téhle větve; nejdřív srovnani.py zacni a dokonci")
+    return pole
 
 
 def over_obnovu(ob):
@@ -703,8 +775,22 @@ def over_podminky(v):
                      f"{json.dumps(x['plati'], ensure_ascii=False)}; bez pole platí podmínka vždy")
 
 
-def over_hypotezy(v, odkud):
-    """hypotezy.nasazeni jde do zadání deploye doslova: řetězec pod stropem, jinak chyba (ne tiché useknutí)."""
+def over_hypotezy(v, odkud, kolecko=False):
+    """hypotezy.nasazeni jde do zadání deploye doslova: řetězec pod stropem, jinak chyba (ne tiché useknutí). Kolečko zná jen
+    {text, nasazeni}, ostatní tvary (ve stavbě a v PRD platné) by jeho blok zahodil."""
+    if kolecko and not prazdne(v):
+        ukazka = 'v kolečku je hypotezy objekt {"text": "<co ověřit přednostně>", "nasazeni": "<pokyn k nasazení>"}, obojí nepovinné'
+        if not isinstance(v, dict):
+            chyba(2, f"{odkud}: {ukazka}; ne {json.dumps(v, ensure_ascii=False)[:80]}")
+        cizi = sorted(k for k in v if k not in ("text", "nasazeni"))
+        if cizi:
+            chyba(2, f"{odkud}: hypotezy nese neznámé pole {', '.join(cizi)}; {ukazka}")
+        t = v.get("text")
+        if t is not None and not isinstance(t, str):
+            chyba(2, f"{odkud}: hypotezy.text musí být řetězec; {ukazka}")
+        if t and len(t) > HYPOTEZY_TEXT_MAX:
+            chyba(2, f"{odkud}: hypotezy.text má {len(t)} znaků, strop je {HYPOTEZY_TEXT_MAX}; delší nález zapiš do "
+                     "docs/reviews/ a v textu na něj odkaž")
     if not isinstance(v, dict) or "nasazeni" not in v or v["nasazeni"] is None:
         return
     n = v["nasazeni"]
@@ -717,11 +803,7 @@ def over_hypotezy(v, odkud):
 
 def vize_check():
     """scripts/vize-check.py jako modul: rozbor řádku Velikost běhu (velikost_behu) a stropy várek jsou jen tam."""
-    cesta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vize-check.py")
-    spec = importlib.util.spec_from_file_location("vize_check_pro_args", cesta)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
+    return modul("vize-check")
 
 
 def varky_udrzby(cwd, marker):
@@ -767,6 +849,18 @@ def over_kolecko(data, odkud):
     if oc not in (None, "") and not (isinstance(oc, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", oc)):
         chyba(2, f"{odkud}: od_commitu musí být hash commitu (7 až 40 šestnáctkových znaků), od kterého se počítají položky "
                  f"běhu, ne {json.dumps(oc, ensure_ascii=False)[:80]}")
+    if data.get("srovnani") is not None:
+        s = data["srovnani"]
+        retezce = lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v)   # noqa: E731
+        tvar = isinstance(s, dict) and set(s) <= {"commit", "soubory", "rezy", "skupiny", "rozbor"} \
+            and re.fullmatch(r"[0-9a-f]{40}", str(s.get("commit"))) and all(retezce(s.get(k, [])) for k in ("soubory", "rezy")) \
+            and isinstance(s.get("rozbor", ""), str) and isinstance(s.get("skupiny", []), list) \
+            and all(isinstance(x, dict) and isinstance(x.get("nazev"), str) and retezce(x.get("soubory")) for x in s.get("skupiny", []))
+        if not tvar:
+            chyba(2, f"{odkud}: srovnani skládá jen kolecko --srovnani ({{commit, soubory, rezy}}), ne --doplnit")
+        navic = [k for k in ("faze", "dluh", "od_commitu", "rezim", "bez_review") if data.get(k)]
+        if navic:
+            chyba(2, f"{odkud}: ověření srovnání (srovnani) má rozsah dané samo; {', '.join(navic)} k němu nepatří")
     if data.get("dluh") == "beh" and not data.get("od_commitu"):
         chyba(2, f"{odkud}: dluh \"beh\" potřebuje od_commitu (start_commit z docs/.orchestrator-run); bez něj dej dluh \"vse\"")
 
@@ -819,8 +913,9 @@ def prepocet(argv):
     over_slot(data.get("slot"), cil)
     over_kontrola(data.get("kontrola"), cil)
     over_podminky(data.get("deploy_podminky"))
-    over_hypotezy(data.get("hypotezy"), cil)
-    if data.get("rez") == "kolecko" or os.path.basename(cil) == ".kolecko.json":
+    kolecko = data.get("rez") == "kolecko" or os.path.basename(cil) == ".kolecko.json"
+    over_hypotezy(data.get("hypotezy"), cil, kolecko)
+    if kolecko:
         over_kolecko(data, cil)
     puvodni = sorted(k for k in data if k not in ("_pole", "_delky"))
     data = bez_prazdnych(data)
@@ -887,7 +982,10 @@ def main(argv):
         rest = rest[1:]
     opt = {}
     i_kdyz_bezi = "--i-kdyz-bezi" in rest
-    rest = [x for x in rest if x != "--i-kdyz-bezi"]
+    srovnani = "--srovnani" in rest
+    rest = [x for x in rest if x not in ("--i-kdyz-bezi", "--srovnani")]
+    if srovnani and druh != "kolecko":
+        chyba(2, f"{druh}: --srovnani patří jen ke kolečku")
     while rest:
         k = rest[0]
         if k not in ("--prd-run", "--prd-vysledek", "--puvodni-run", "--puvodni-vysledek", "--doplnit") or len(rest) < 2:
@@ -949,13 +1047,16 @@ def main(argv):
         over_slot(d.get("slot"), "--doplnit")
         over_kontrola(d.get("kontrola"), "--doplnit")
         over_podminky(d.get("deploy_podminky"))
-        over_hypotezy(d.get("hypotezy"), "--doplnit")
+        over_hypotezy(d.get("hypotezy"), "--doplnit", druh == "kolecko")
         dr = d.get("rez")
         if dr is not None and druh != "kolecko" and nn(dr) != NN:
             chyba(4, f"--doplnit nese rez {nn(dr)}, ne {NN}")
     over_app_pristup(run_args(cwd).get("app_pristup"), "docs/.run-args.json")
     over_slot(run_args(cwd).get("slot"), "docs/.run-args.json")
     over_kontrola(run_args(cwd).get("kontrola"), "docs/.run-args.json")
+    over_prikazy_srovnani(run_args(cwd).get("srovnani"))
+    if druh != "prd":
+        over_hlavni_vetev(cwd, druh)
     args_behu = None
     if "--puvodni-run" in opt or "--puvodni-vysledek" in opt:
         if druh != "prd":
@@ -982,7 +1083,13 @@ def main(argv):
     if "plan_row" in d:
         data.pop("plan_row", None)  # nový řádek plánu nahrazuje starý celý, neslučuje se s ním
     pozor = []
-    if druh == "kolecko":
+    if srovnani:
+        data["srovnani"] = srovnani_z_dokladu(cwd)
+        s = data["srovnani"]
+        skupiny = s.get("skupiny") or []
+        pozn += f" (srovnani {s['commit'][:12]}: souborů {len(s.get('soubory') or [c for x in skupiny for c in x['soubory']])}" \
+                + (f" ve skupinách {len(skupiny)}" if skupiny else "") + f", řezy {', '.join(s['rezy']) or 'žádné'})"
+    elif druh == "kolecko":
         br = bez_review_z_vysledku(cwd)
         if br:
             data["bez_review"] = br
@@ -1015,13 +1122,13 @@ def main(argv):
         if data.get("rezim") == "udrzba":
             pozn += (f" (údržbový běh: faze {', '.join(data.get('faze') or ['všechny'])}; dluh {data.get('dluh') or 'vse'}; várky "
                      f"čitelnosti {data.get('varky_citelnosti', 'výchozí')}, várky oprav {data.get('varky_dluhu', 'výchozí')})")
-        if not data.get("dluh"):
+        if not data.get("dluh") and not srovnani:
             pozor.append("docs/.orchestrator-run nenese start_commit (starší setup nebo spuštění mimo běh): soubor kolečka je bez "
                          "dluh a od_commitu a blok vezme dluh všech vizí; pro položky běhu dej --doplnit "
                          "'{\"dluh\": \"beh\", \"od_commitu\": \"<hash>\"}'")
         # Lehká cesta pouští z kolečka jen bezpečnostní čtení (faze: ["bezpecnost"]); bez pole by blok pustil všechny fáze.
         # Cestu drží handoff (přechod na plnou zapisuje orchestrátor tam), marker nese cestu ze setupu.
-        cesta = cesta_handoffu(cwd)[0] or str(marker.get("cesta") or "")
+        cesta = "" if srovnani else cesta_handoffu(cwd)[0] or str(marker.get("cesta") or "")
         if cesta == "lehka" and not data.get("faze"):
             pozor.append("běh je na lehké cestě a soubor kolečka nemá faze: blok pustí všechny fáze (thermo, kolo 1, dluh, "
                          "bezpecnost); lehké finále pouští jen --doplnit '{\"faze\": [\"bezpecnost\"]}'")
@@ -1052,7 +1159,7 @@ def main(argv):
     data = bez_prazdnych(data)
     # Stálá pole běhu do souboru bloku (spec H1): pole souboru mají přednost, .run-args.json doplní chybějící.
     for k, v in run_args(cwd).items():
-        if k not in ("_pole", "_delky", "obnova") and k not in data and not prazdne(v):
+        if k not in ("_pole", "_delky", "obnova", "srovnani") and k not in data and not prazdne(v):
             data[k] = v
     data = s_poli_a_delkami(data)
 

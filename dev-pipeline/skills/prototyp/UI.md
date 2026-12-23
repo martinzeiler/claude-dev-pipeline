@@ -53,7 +53,7 @@ Ke každé variantě napiš **jednu větu**, čím se liší v rozhodnutí. Kdy�
 ## 3. Ukaž to
 
 - Každou variantu ve **dvou stavech**: s reálným plným obsahem a prázdnou. U formulářů přidej stav s chybou validace.
-- Screenshot per varianta a stav — jako subagent je vracej **popisem**, ne jako obrázek do kontextu hlavního vlákna (jeden base64 screenshot je přes 100k tokenů).
+- Screenshot každé varianty a stavu ulož do souboru a dej uživateli cestu; na dálku jde jako příloha otázky (`--soubor`, `../vize/DALKOVE.md`).
 - Napiš uživateli **URL k proklikání**, ne jen obrázky. Rozhoduje se to interakcí.
 
 ## 4. Verdikt

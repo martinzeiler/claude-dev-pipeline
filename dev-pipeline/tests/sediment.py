@@ -25,29 +25,30 @@ import re
 import sys
 
 ROZPOCET = {
-    "skills/orchestrate/SKILL.md": 3500,
-    "skills/orchestrate/KONTRAKT.md": 2000,
+    "skills/orchestrate/SKILL.md": 3530,
+    "skills/orchestrate/KONTRAKT.md": 2120,
     "skills/orchestrate/TVAR-DOKUMENTU.md": 1500,
-    "skills/orchestrate/FINALE.md": 900,
-    "skills/orchestrate/OBNOVA.md": 500,
+    "skills/orchestrate/FINALE.md": 1040,
+    "skills/orchestrate/OBNOVA.md": 560,
     "skills/orchestrate/PO-COMPACTU.md": 300,
     "skills/orchestrate/CESTA.md": 700,
     "skills/orchestrate/UDRZBA.md": 500,
     "skills/orchestrate/KROK-NA-POZADI.md": 300,
     "skills/orchestrate/DALKOVE.md": 750,
-    "skills/orchestrate/SLOT.md": 750,
+    "skills/orchestrate/SLOT.md": 950,
+    "skills/orchestrate/SROVNANI.md": 580,
     "skills/vize/SKILL.md": 3400,
     "skills/vize/CERSTVE-OCI.md": 900,
     "skills/vize/CESTA.md": 500,
     "skills/vize/DALKOVE.md": 750,
-    "skills/povyseni/SKILL.md": 800,
+    "skills/povyseni/SKILL.md": 900,
     "skills/review-kolecko/SKILL.md": 900,
     "skills/review-kolecko/SKEN.md": 400,
     "agents/prd.md": 2000,
     "agents/prd-check.md": 1200,
-    "agents/deploy.md": 1300,
+    "agents/deploy.md": 1320,
     "agents/thermo-nuclear-review.md": 1500,
-    "agents/e2e-verifier.md": 1100,
+    "agents/e2e-verifier.md": 1120,
     "agents/implement.md": 1000,
     "agents/fix.md": 800,
     "standardy/SLOVNIK-NAVRHU.md": 300,
@@ -69,6 +70,9 @@ VZORY = [
     ("verze", re.compile(r"\b1\.\d+\.\d+\b")),
 ]
 VZOR_HTML = ("HTML komentář", re.compile(r"<!--"))
+
+# Pravidlo, které smí stát v textech pro model jen na jednom místě (jeho změna se jinak na druhém zapomene).
+JEDNOU = [("náhrada modelu na limitu", re.compile(r"běžel na Opusu"))]
 
 MNOZINA = (("skills", ".md", True), ("agents", ".md", False), ("standardy", ".md", False),
            ("workflows", ".js", False), ("hooks", ".sh", False), ("scripts", ".sh", False), ("scripts", ".py", False))
@@ -348,6 +352,12 @@ def main(argv):
             for klic, hodnota in popisy_workflow(text).items():
                 if slova(hodnota) > POPIS_WORKFLOW:
                     nalezy.append((rel, 1, f"meta.{klic} {slova(hodnota)} slov, strop {POPIS_WORKFLOW}", hodnota[:110]))
+
+    if not jen:
+        for jmeno, rx in JEDNOU:
+            mista = [rel for rel in vsechny if rel.endswith(".md") for r in nacti(os.path.join(root, rel)).splitlines() if rx.search(r)]
+            if len(mista) != 1:
+                nalezy.append((mista[-1] if mista else "skills", 1, f"pravidlo ({jmeno}) má stát právě jednou, stojí {len(mista)}×: {', '.join(mista) or 'nikde'}", ""))
 
     if tabulka:
         print("rozpočet slov (soubor · dnes / strop):")

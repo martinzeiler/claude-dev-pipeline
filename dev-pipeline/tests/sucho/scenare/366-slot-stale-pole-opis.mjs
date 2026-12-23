@@ -50,7 +50,7 @@ export default {
       over('opis sedí', await beh(blok, soubor, soubor), 1, (m, r) => {
         const a = r.volani.find(x => x.label === b.args)
         m.pole(a, ['slot'], 'ARGS'); m.rovno(a && a.schema.properties.slot.type, 'object', 'ARGS.slot.type')
-        m.rovno(a && Object.keys(a.schema.properties.slot.properties), ['tabulka', 'stav', 'doklad', 'jmeno'], 'ARGS.slot klíče')
+        m.rovno(a && Object.keys(a.schema.properties.slot.properties), ['tabulka', 'stav', 'doklad', 'jmeno', 'rezervuj', 'pust'], 'ARGS.slot klíče')
       })
       // Agent pole vynechal, ačkoli ho _pole jmenuje: nové načtení ho jmenuje.
       over('pole vynecháno', await beh(blok, bezSlotu, soubor), 2, (m, r) => m.obsahuje(r.volani.filter(x => x.label === b.args)[1], b.chybelo, 'druhé načtení jmenuje chybějící pole'))

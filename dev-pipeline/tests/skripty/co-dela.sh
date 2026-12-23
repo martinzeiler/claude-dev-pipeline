@@ -42,6 +42,7 @@ jq -n '{rez:"05", casti:[{id:"K1", nazev:"evidence nákladů"}, {id:"K2", nazev:
   jq -cn '{ts:"2026-10-06T08:08:00Z", rez:"-", aid:"", typ:"orchestrator", udalost:"dialog", nastroj:"Write", prikaz:"/p/.claude/settings.json"}'
 } > "$proj/docs/.kontext.jsonl"
 
+export DEV_PIPELINE_TEZKY_KOREN="$tmp/koren" TMPDIR="$tmp"   # fronta těžkých příkazů mimo skutečnou společnou složku stroje
 cd_run() { (cd "$proj" && CLAUDE_CONFIG_DIR="$tmp/cfg" bash "$plugin/scripts/co-dela.sh" "$@" 2>&1); }
 
 o=$(cd_run)
@@ -386,6 +387,64 @@ sed -i '' 's/^# Údržbový běh /# Běh vize /' "$ud/docs/handoff.md"; o=$(ud_r
 [ "$(printf '%s\n' "$o" | sed -n 1p)" = 'Údržbový běh udrzba-2026-12-17' ] && ok || ko "udrzba-podle-radku-cesta: $o"
 sed -i '' 's/^cesta: údržba$/cesta: plná/' "$ud/docs/handoff.md"; o=$(ud_run)
 [ "$(printf '%s\n' "$o" | sed -n 1p)" = 'Běh udrzba-2026-12-17 · handoff bez tabulky plánu' ] && ok || ko "vize-bez-tabulky: $o"
+
+# běh čeká na jednorázový cron, který restart session zruší: výpis řekne, co ověřit a co dělat, když chybí; jiný stav nic
+for v in 'zastaveno: hlavní větev není pushnutá (obnova cronem)|1' 'zastaveno: odklad řez 02 do 2026-12-17T22:00 (obnova cronem)|1' 'zastaveno: čeká na slot (řez 02)|0' 'běží agent fix (task 1)|0'; do
+  sed -i '' -e '/^\**[Ss]tav běhu/d' "$ud/docs/handoff.md"; printf '**Stav běhu:** %s\n' "${v%|*}" >> "$ud/docs/handoff.md"
+  for t in --kratce ''; do o=$(ud_run $t); [ "$(printf '%s\n' "$o" | grep -c '^obnova cronem: ověř v CronList jednorázový úkol\. Chybí-li .*, udělej krok ze stavu běhu hned; je-li ve stavu čas, který ještě nenastal, založ úkol znovu\.$')" = "${v##*|}" ] && ok || ko "obnova-cronem $t ${v%|*}: $o"; done
+done
+# řádek má kdo číst: po restartu bod 4 PO-COMPACTU.md, v pravidelném cronu sekce Cron skillu
+for f in PO-COMPACTU SKILL; do grep -q '`obnova cronem:`' "$plugin/skills/orchestrate/$f.md" && ok || ko "obnova-cronem-text $f"; done
+
+# doběhlý blok, který stav běhu pořád vede jako běžící (ztracená notifikace): cesta k jeho výsledku; přednost má soubor
+# .output ze složky úloh, po jejím smazání stavový soubor běhu
+jq -n '{status:"completed", taskId:"w7", workflowName:"blok-prd", args:{rez:"08"}, result:{ok:true}}' > "$us/workflows/wf_prd-8.json"
+touch -t 202612170900 "$us/workflows/wf_prd-8.json"
+ulohy="$tmp/ulohy/claude-$(id -u)/$(basename "$(dirname "$us")")/sess-ud/tasks"; mkdir -p "$ulohy"; echo '{"result":{"ok":true}}' > "$ulohy/w7.output"
+stav_ud() { sed -i '' -e '/^\**[Ss]tav běhu/d' "$ud/docs/handoff.md"; printf 'stav běhu: %s\n' "$1" >> "$ud/docs/handoff.md"; o=$(CLAUDE_CODE_TMPDIR="$tmp/ulohy" ud_run ${2:-}); }
+nezprac() { printf '%s\n' "$o" | grep '^nezpracovaný výsledek: ' || true; }
+fyz() { (cd "$(dirname "$1")" && printf '%s/%s' "$(pwd -P)" "$(basename "$1")"); }
+for t in --kratce ''; do
+  stav_ud 'běží workflow blok-kolecko (task w1) + blok-prd řez 08 (task w7)' $t
+  [ "$(nezprac)" = "nezpracovaný výsledek: PRD řezu 08 · $(fyz "$ulohy/w7.output") (čti jq .result)" ] && ok || ko "nezpracovany $t: $o"
+done
+for v in 'běží workflow blok-prd řez 08 (task w77)' 'běží workflow blok-kolecko (task w1)' 'čeká: výběr řezu (po blok-prd task w7)' 'hotovo'; do
+  stav_ud "$v"; [ -z "$(nezprac)" ] && ok || ko "nezpracovany-navic „${v}“: $o"
+done
+rm -rf "$tmp/ulohy"; stav_ud 'běží workflow blok-prd řez 08 (wf_prd-8)' --kratce
+[ "$(nezprac)" = "nezpracovaný výsledek: PRD řezu 08 · $(fyz "$us/workflows/wf_prd-8.json") (čti jq .result)" ] && ok || ko "nezpracovany-bez-uloh: $o"
+rm -f "$us/workflows/wf_prd-8.json"
+for f in PO-COMPACTU SKILL; do grep -q '`nezpracovaný výsledek:`' "$plugin/skills/orchestrate/$f.md" && ok || ko "nezpracovany-text $f"; done
+
+# samostatní agenti (1.16.0): za odpovědí doběhlého agenta bývá v přepisu příloha hooku, konec říká finished v meta.json
+sam="$us/subagents"
+samostatny() { # samostatny <id> <popis> <meta navíc> <řádky přepisu…>
+  local id=$1 popis=$2 navic=$3; shift 3
+  printf '%s\n' "$@" > "$sam/agent-$id.jsonl"
+  jq -cn --arg d "$popis" --argjson n "$navic" '{agentType:"dev-pipeline:vize-validator", description:$d} + $n' > "$sam/agent-$id.meta.json"
+}
+KONEC='{"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"hotovo"}]}}'
+PRACE='{"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]}}'
+PRILOHA='{"type":"attachment","attachment":{"type":"hook_success","hookEvent":"SubagentStop"}}'
+samostatny sam1 'validator dobehl' '{"finished":true}' "$KONEC" "$PRILOHA"
+samostatny sam2 'validator znovu pusteny' '{"finished":true}' "$KONEC" "$PRILOHA"
+samostatny sam3 'agent bez pole dobehl' '{}' "$KONEC" "$PRILOHA"
+samostatny sam4 'agent bez pole pracuje' '{}' "$PRACE" "$PRILOHA"
+touch -t 202612220900 "$sam/agent-sam2.meta.json"
+o=$(ud_run)
+printf '%s' "$o" | grep -q 'validator dobehl' && ko "samostatny-finished: $o" || ok
+printf '%s' "$o" | grep -q 'validator znovu pusteny' && ok || ko "samostatny-obnoveny: $o"
+printf '%s' "$o" | grep -q 'agent bez pole dobehl' && ko "samostatny-priloha-na-konci: $o" || ok
+printf '%s' "$o" | grep -q 'agent bez pole pracuje' && ok || ko "samostatny-pracuje: $o"
+
+# fronta těžkých příkazů ze společné složky stroje (1.16.0): status line i výpis ji vidí, i když mají jiný TMPDIR než příkaz
+sleep 60 & drzi=$!; sleep 60 & ceka=$!
+fronta="$tmp/koren/claude-$(id -u)/dev-pipeline-tezky"; mkdir -p "$fronta"; : > "$fronta/zamek"
+jq -cn --argjson d $drzi --argjson c $ceka --argjson t "$(date +%s)" '{drzi:[{pid:$d, vaha:4, popis:"pnpm check", od:$t}], fronta:[{pid:$c, vaha:2, popis:"pnpm build", od:$t}]}' > "$fronta/stav.json"
+o=$(TMPDIR="$tmp/jiny" cd_run); printf '%s' "$o" | grep -q '^fronta těžkých příkazů: drží pnpm check (4) · čeká 1' && ok || ko "fronta-spolecna: $o"
+o=$(jq -cn --arg t "$sess.jsonl" '{transcript_path:$t}' | (cd "$proj" && TMPDIR="$tmp/jiny" CLAUDE_CONFIG_DIR="$tmp/cfg" bash "$plugin/scripts/co-dela.sh" --status 2>&1))
+printf '%s' "$o" | grep -q ' · fronta 1' && ok || ko "fronta-spolecna-status: $o"
+kill $drzi $ceka; wait $drzi $ceka 2>/dev/null
 
 echo "co-dela: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

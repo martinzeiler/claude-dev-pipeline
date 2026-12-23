@@ -3,6 +3,8 @@
 // se počty skládají ze seznamů kritérií: každý verifikátor jmenuje svých 10 značek PASS, celkem je 30 různých kritérií.
 import { argsStavby, kontrola, parsujLabel, e2ePass, odSkupiny, CWD } from '../stuby.mjs'
 
+const SLUG = argsStavby({}).vize.replace(/^.*\//, '').replace(/\.md$/, '')
+
 const SEKCE = [{ nazev: 'Sekce Alfa', kriterii: 10 }, { nazev: 'Sekce Beta', kriterii: 10 }, { nazev: 'Sekce Gama', kriterii: 5 }, { nazev: 'Sekce Delta', kriterii: 5 }]
 const SKUPINY = { a: ['Sekce Alfa'], b: ['Sekce Beta'], c: ['Sekce Gama', 'Sekce Delta'] }
 
@@ -25,6 +27,8 @@ export default {
       for (const s of SEKCE.map(x => x.nazev)) (sekce.includes(s) ? k.obsahuje : k.neobsahuje)(e[p], s)
       k.obsahuje(e[p], `[E2E-${p}]`, `prefix dat [E2E-${p}]`)
       k.obsahuje(e[p], `e2e-${p}`, `report verifikátoru ${p}`)
+      // prohlížeče jsou společné celému počítači: jméno nese vizi, řez i část, aby si je dva běhy nevzaly
+      k.obsahuje(e[p], `agent-browser --session ${SLUG}-r05-${p}\``, `vlastní okno prohlížeče ${p}`)
     }
     k.rovno(v && v.e2e && [v.e2e.celkem, v.e2e.pass], [30, 30], 'návrat.e2e celkem a pass (kritéria tří verifikátorů)')
     return k.chyby

@@ -16,7 +16,7 @@ Vize (všechny sekce po sekcích, včetně Plánu řezů, Mantinelů a Povolení
 
 ## Postup
 
-1. **Vize bod po bodu proti realitě.** Projdi nasazenou aplikaci v `agent-browser` jako náročný uživatel: každý Cíl a scénář reálně vyzkoušej.
+1. **Vize bod po bodu proti realitě.** Projdi nasazenou aplikaci v `agent-browser --session <slug vize>-validator` jako náročný uživatel: každý Cíl a scénář reálně vyzkoušej.
 2. **Cíle a plán.** Per Cíl: splněno, částečně, chybí. Změny plánu z handoffu posuď: měnily cestu, nebo cíl? Řez vypuštěný nebo přidaný bez důvodu vázaného na Cíl je nález pro uživatele.
 3. **Zákazy a rozsah.** Projdi vizi na zákazy (Ne-cíle i próza) a u každého dolož, že věc v aplikaci není. Ověř, že v produktu nejsou UI plochy, které vize nejmenuje, žádné lešení (řádky plánu označené k odstranění) a žádné mantinely, přepínače ani stropy navíc proti sekci Mantinely.
 4. **Detaily, na které vize nemyslela.** Prázdné, chybové a načítací stavy, validace, konzistence názvosloví a formátování, diakritika, drobná tření. Vize je minimum, ne strop.

@@ -340,6 +340,8 @@ const ramec = [
   // Konzervativní volba je definovaná v pravidlech dokumentů (spec 1.8.0 § 2.1): menší zásah do kódu a dat, ne menší splnění zadání.
   `Běh je autonomní: uživatele se neptáš. Rozpor nebo chybějící rozhodnutí ve vizi zapiš do ${DOK}/vize-spory.md s citací řádku vize (tvar a definice konzervativní volby: ${pravidlaBehu || 'pravidla dokumentů běhu'}, sekce Vize-spory; obsahová, právní a etická rozhodnutí nejsou tvoje: udělej, co vize říká, riziko zapiš jako otázku s návrhem „ponechat“) a pokračuj.`,
   'docs/handoff.md je stav orchestrátora, ne tvůj vstup: nečti ho; co máš vědět, je v tomto zadání.',
+  // Skript agenta PRD v kořeni projektu (1.16.0, spec A1): cd do složky ze sandboxu mimo něj selhalo a zápis dopadl do projektu.
+  'V projektu píšeš jen dokumenty ze zadání. Pomocné soubory piš do scratchpadu a po `cd` dej `|| exit 1`: když složka chybí, zápis by skončil v projektu.',
   // Monitor v agentovi Workflow nečeká: v běhu web-rijen 0 notifikací za celý běh, verify ho zavolal 308× naprázdno (spec 1.6.0 § 1.10).
   'Tah končí jen strukturovaným návratem. Na proces na pozadí čekáš v tomtéž tahu: spusť ho přes `run_in_background` a kontroluj smyčkou s pevným počtem iterací (`for i in $(seq 1 26); do …; sleep 10; done`). Jedno čekací volání trvá nejvýš 4,5 minuty. Smyčka bez stropu je zakázaná. `Monitor` v agentovi Workflow nečeká (notifikace nedorazí), nepoužívej ho.',
   'Soubor, který pojmenováváš sám, pojmenuj česky podle vzoru rez-NN-<co>.md; Claude Code subagentům blokuje zápis markdownu se jmény summary, findings, analysis a report-….',
@@ -361,19 +363,19 @@ const PRD_SCHEMA = {
     e2e_path: str(`absolutní cesta k ${DOK}/e2e/rez-NN.md`),
     cil: str('cíl řezu jednou větou'),
     kriteria: { type: 'integer', description: 'počet akceptačních kritérií celého řezu' },
-    souhrn: str('souhrn pro orchestrátora, max 20 řádků: rozsah (co ano / co ne), body vize, dotčené UI plochy, zápisy do živých systémů, rizika, odchylky od plánu'),
+    souhrn: str('souhrn, podle kterého orchestrátor PRD schvaluje (PRD sám nečte): miř na ~900 znaků, nad 1 200 ho blok usekne, nejdůležitější první; rozsah (co ano / co ne), body vize, dotčené UI plochy, zápisy do živých systémů, rizika, odchylky od plánu'),
     lesen: { type: 'boolean', description: 'řez staví lešení (zkušební UI nebo nástroj mimo produktové plochy vize)' },
     lesen_popis: str('co je lešení, za jakou přístupovou hranicí sedí a kdy se odstraní'),
     zapis_do_ziveho: { type: 'boolean', description: 'řez zapisuje do živého vnějšího systému' },
     // Povolení se cituje účelem a hranicemi, ne výčtem operací a mezí (1.12.0, spec A4, A6).
-    zapis_popis: str('do jakého systému a pod jakým účtem řez zapisuje, k jakému účelu a v jakých hranicích, a které Povolení z vize to dovoluje (citace doslova); počet zápisů neuváděj'),
+    zapis_popis: str('do jakého systému a pod jakým účtem řez zapisuje, k jakému účelu a v jakých hranicích, a které Povolení z vize to dovoluje (citace doslova); počet zápisů neuváděj; nad 400 znaků blok text usekne'),
     runtime_dopad: { type: 'boolean', description: 'false = řez bez runtime dopadu (jen testy, tooling, dokumentace)' },
     migrace: { type: 'boolean', description: 'true = řez přidává nebo mění migraci databáze (schéma nebo data); false = bez migrace' },
     bezpecnostni_dosah: { type: 'object', required: ['ano'], properties: { ano: { type: 'boolean', description: 'true = změna řezu sáhne na přihlášení, oprávnění nebo vstupy od návštěvníka' }, duvod: str('jednou větou: čeho se změna dotkne, nebo proč se těch ploch nedotkne') }, description: 'bezpečnostní dosah řezu podle toho, co PRD mění' },
     soubory: arr('jen u řezu bez částí (casti prázdné): soubory, které řez mění nebo zakládá, cesty od kořene projektu; u řezu s částmi nech prázdné, soubory nesou části'),
     nove_ui_plochy: arr('UI plochy, které PRD zavádí a vize je v seznamu UI ploch nejmenuje (prázdné = žádné)'),
     pokryte_body_vize: arr('čísla Cílů a požadavků vize, které řez plní (C1, F3, …)'),
-    odchylky_od_planu: str('v čem se PRD liší od řádku plánu a proč; prázdné = bez odchylky'),
+    odchylky_od_planu: str('v čem se PRD liší od řádku plánu a proč, nad 600 znaků blok text usekne; prázdné = bez odchylky'),
     spory: arr('nové záznamy ve vize-spory.md, každý jednou větou'),
     nove_pojmy: arr('termíny projektu, které PRD zavádí a docs/pojmy.md je nemá (termín: 1 věta); prázdné = žádné'),
     prostredi: { type: 'array', items: { type: 'object', required: ['kriterium', 'duvod'], properties: { kriterium: str('ID a název kritéria'), duvod: str('proč ho běh nezměří: chybí měřicí stanoviště jiné než stroj běhu, cizí služba, síť') } }, description: 'kritéria nad sítí, výkonem nebo cizí službou, která projekt nemá odkud změřit; PRD je vede jako „prostředí“ a orchestrátor se zeptá majitele; prázdné = žádné' },
@@ -431,11 +433,11 @@ const CHECK_SCHEMA = {
   required: ['verdikt', 'nalezu', 'blokujicich', 'report_path'],
   properties: {
     verdikt: { type: 'string', enum: ['ready', 'needs-fixes'] },
-    nalezu: { type: 'integer' },
+    nalezu: { type: 'integer', description: 'počet nálezů BLOKUJE a OVĚŘIT PRVNÍ; DROBNÉ se nepočítají' },
     blokujicich: { type: 'integer' },
     osy: arr('osy, na kterých nález padl (A úplnost vůči vizi, B technická validita, C kritéria, D rozsah, E optimalita)'),
     report_path: str('absolutní cesta k plnému reportu'),
-    nalezy_ids: arr('identifikátory nálezů v reportu (N1, N2, …), blokující první'),
+    nalezy_ids: arr('identifikátory nálezů v reportu (N1, N2, …), blokující první, bez DROBNÝCH (D1, D2, …)'),
     nalezy_kostra: arr('jen kontrola části: identifikátory nálezů, jejichž oprava patří do kostry (text kritéria, Kontrakt, řádek části v tabulce Části)'),
     odhad_casti: { type: 'integer', description: 'jen kontrola části: tvůj vlastní odhad změněných řádků části včetně testů, fixtur a měřidel (přesun a rozdělení souboru dvakrát, data zvlášť)' },
     regrese: { type: 'integer', description: 'jen delta kolo: počet nálezů, které vznikly až zapracováním (měření, ne verdikt)' },
@@ -733,7 +735,7 @@ Follow-ups a spory: z ${followUps} a ${spory} čti jen záznamy, které se dotý
 Doklad před nasazením: když řez nese migraci, která mění, přesouvá nebo maže existující data, nebo je nevratná, když kritérium potřebuje jako protějšek stav, který nasazení sdíleného backendu přepíše, nebo když populaci nad daty, která řez mění, je třeba zmrazit před prvním zápisem${appPristup ? ', nebo když pokyny majitele k prostředí žádají doklad před každou migrací' : ''}, napiš do PRD sekci „Doklad před nasazením“ (co přesně se před nasazením zachytí: tabulky, počty, vzorky, zmrazená populace, dotazy jen pro čtení) a vrať doklad_pred: true; u aditivní migrace a u řezu, který nic z toho nepotřebuje, doklad nepředepisuj. Doklad jde vždy do docs/e2e/rez-${NN}-doklad-pred.md (pořizuje ho blok stavby nad commitem řezu před nasazením); docs/e2e/rez-${NN}-pred.md je výstup kroku před nasazením, ne doklad.
 ${krokyCislovane} ${krokyPred}
 E2E scénáře piš v sekcích, které jsou na sobě nezávislé (žádná sekce nezávisí na datech, která jiná sekce vytváří nebo maže); když scénáře mají aspoň dvě sekce, vrať v e2e_sekce každou sekci s počtem kritérií, která ověřuje, odhadem minut verifikace (doba_min, podle sekce Doba a kroků scénáře), bez_soubehu: true, když ji scénář nedovoluje měřit souběžně s jinou sekcí (zátěž produkce, měření výkonu), a oblasti (oblasti PRD, kterých se sekce dotýká; stavba po opravě přeměřuje jen dotčené sekce); blok stavby podle nich skládá souběžné verifikátory.
-Části: odhadni změněné řádky celého řezu včetně testů, fixtur a měřidel (odhad_radku); přesun a rozdělení souboru počítej dvakrát (smazání i přidání), data (JSON, překlady) počítej zvlášť a do velikosti části jen tehdy, když je část píše ručně. Řez do ~2 k řádků je malý: napiš PRD celé jako dosud a vrať casti: [] (jedna část není rozdělení). Větší řez rozděl na části, každou ~500–${PREROSTLA} změněných řádků podle tvého odhadu včetně testů, fixtur a měřidel (skutečnost bývá ${SKUTECNOST_NASOBEK}× tvůj odhad: část nad ~${PREROSTLA} řádků v tvém odhadu rozděl; část pod ~500 řádků nezakládej: přidej ji k části se stejnými soubory nebo do Kontraktu), s vlastními soubory (disjunktními: žádný soubor ve dvou částech, sdílené věci patří do Kontraktu), vlastními kritérii a závislostmi (zavisi_na, bez cyklu), a napiš kostru: frontmatter navíc s casti: K1,K2,…; cíl, rozsah, všechna kritéria s ID (AK1, AK2, …), zákazy, UI plochu, doklad, „Pozor na“, sekci „Nasazení a kroky po něm“, když řez po nasazení něco potřebuje (patří do kostry, ne do části: deploy ji čte jen z kostry); sekci „## Kontrakt“ (sdílené typy, schéma a migrace, signatury rozhraní mezi částmi, registrace tras; kontrakt_potreba: true, když z ní vzniká kód, který musí stát před částmi) a sekci „## Části“ s tabulkou | část | název | soubory a oblasti | kritéria | odhad řádků vč. testů | závisí na | poznámka | a pod ní nejdelší cestou závislostí se součtem odhadů na ní (Nejdelší cesta: K1 → K3 → K4, ~2 800 ř.): části na ní stavějí za sebou, a cesta přes 3 a víc částí nad ~${PREROSTLA} ř. je vada, posuň rozhraní do Kontraktu, ať části jdou souběžně. Kontrakt nese typy, rozhraní, schéma a migrace a sdílené konstanty, chování (logika, validace, skripty) patří částem; odhadni i jeho řádky (kontrakt_odhad_radku), strop ~${PREROSTLA} jako u části: Kontrakt staví jeden agent před všemi částmi. Technický postup, precedent, pasti a mapu symbolů jednotlivých částí do kostry nepiš: napíšou je souběžně autoři částí do docs/prd/rez-${NN}-cast-K.md, každý nad kostrou a kódem své oblasti; kód proto čti jen tolik, kolik potřebuješ na rozdělení a Kontrakt. Postup u řezu s částmi: hned po rozdělení zapiš osnovu kostry (nadpisy, tabulka Části s odhady, Kontrakt, kritéria) dřív, než začneš číst kód částí, teprve pak doplňuj ostatní sekce a E2E scénáře; přílohy vize (docs/vize/<slug>/) čti jen grepem podle bodů řezu. Když 1,5 × součet odhadů částí přesahuje ~${ROZDELIT_RADKU} řádků nebo částí je přes ${ROZDELIT_CASTI}, vrať rozdelit_navrh (jak řez rozdělit na dva podle rizika a závislostí) a kostru přesto napiš: blok skončí po tobě a orchestrátor rozhodne, jestli řez rozdělí, nebo pokračuje autory částí nad tvou kostrou.
+Části: odhadni změněné řádky celého řezu včetně testů, fixtur a měřidel (odhad_radku); přesun a rozdělení souboru počítej dvakrát (smazání i přidání), data (JSON, překlady) počítej zvlášť a do velikosti části jen tehdy, když je část píše ručně. Řez do ~2 k řádků je malý: napiš PRD celé a vrať casti: [] (jedna část není rozdělení). Větší řez rozděl na části, každou ~500–${PREROSTLA} změněných řádků podle tvého odhadu včetně testů, fixtur a měřidel (skutečnost bývá ${SKUTECNOST_NASOBEK}× tvůj odhad: část nad ~${PREROSTLA} řádků v tvém odhadu rozděl; část pod ~500 řádků nezakládej: přidej ji k části se stejnými soubory nebo do Kontraktu), s vlastními soubory (disjunktními: žádný soubor ve dvou částech, sdílené věci patří do Kontraktu), vlastními kritérii a závislostmi (zavisi_na, bez cyklu), a napiš kostru: frontmatter navíc s casti: K1,K2,…; cíl, rozsah, všechna kritéria s ID (AK1, AK2, …), zákazy, UI plochu, doklad, „Pozor na“, sekci „Nasazení a kroky po něm“, když řez po nasazení něco potřebuje (patří do kostry, ne do části: deploy ji čte jen z kostry); sekci „## Kontrakt“ (sdílené typy, schéma a migrace, signatury rozhraní mezi částmi, registrace tras; kontrakt_potreba: true, když z ní vzniká kód, který musí stát před částmi) a sekci „## Části“ s tabulkou | část | název | soubory a oblasti | kritéria | odhad řádků vč. testů | závisí na | poznámka | a pod ní nejdelší cestou závislostí se součtem odhadů na ní (Nejdelší cesta: K1 → K3 → K4, ~2 800 ř.): části na ní stavějí za sebou, a cesta přes 3 a víc částí nad ~${PREROSTLA} ř. je vada, posuň rozhraní do Kontraktu, ať části jdou souběžně. Kontrakt nese typy, rozhraní, schéma a migrace a sdílené konstanty, chování (logika, validace, skripty) patří částem; odhadni i jeho řádky (kontrakt_odhad_radku), strop ~${PREROSTLA} jako u části: Kontrakt staví jeden agent před všemi částmi. Technický postup, precedent, pasti a mapu symbolů jednotlivých částí do kostry nepiš: napíšou je souběžně autoři částí do docs/prd/rez-${NN}-cast-K.md, každý nad kostrou a kódem své oblasti; kód proto čti jen tolik, kolik potřebuješ na rozdělení a Kontrakt. Postup u řezu s částmi: hned po rozdělení zapiš osnovu kostry (nadpisy, tabulka Části s odhady, Kontrakt, kritéria) dřív, než začneš číst kód částí, teprve pak doplňuj ostatní sekce a E2E scénáře; přílohy vize (docs/vize/<slug>/) čti jen grepem podle bodů řezu. Když 1,5 × součet odhadů částí přesahuje ~${ROZDELIT_RADKU} řádků nebo částí je přes ${ROZDELIT_CASTI}, vrať rozdelit_navrh (jak řez rozdělit na dva podle rizika a závislostí) a kostru přesto napiš: blok skončí po tobě a orchestrátor rozhodne, jestli řez rozdělí, nebo pokračuje autory částí nad tvou kostrou.
 Na kód odkazuj souborem a jménem symbolu, nikdy číslem řádku.
 ${appPristup ? `Pokyny majitele k prostředí (přístup, nasazení, doklady): ${appPristup}\n` : ''}Soubory: ${DOK}/prd/rez-${NN}-<slug>.md a ${DOK}/e2e/rez-${NN}.md (frontmatter a formát podle pravidel běhu a tvé instrukce). Nic jiného needituj. Kontrolu PRD dělá jiný agent.`
   prd = await runSePredavkou(prdPrompt, { label: `prd:řez ${NN}`, phase: 'PRD', agentType: 'dev-pipeline:prd', schema: PRD_SCHEMA, model: 'opus', effort: 'high' })
@@ -817,7 +819,7 @@ const vadnaKriteria = 'kritérium tvaru „právě tyto N jmenované soubory/vý
 const spolecneK1 = `Spor nebo předpoklad (Odchylky, Rizika, záznam vize-spory, který PRD jmenuje) bez citace řádku vize, podle kterého autor jel, je BLOKUJE: nález řekne, co má autor ve vizi najít. doklad_pred: true bez sekce „Doklad před nasazením“ s dotazy je BLOKUJE. Doklad pod jiným jménem souboru než docs/e2e/rez-${NN}-doklad-pred.md je BLOKUJE (docs/e2e/rez-${NN}-pred.md je výstup kroku před nasazením, ne doklad). Doklad před nasazením: PRD ho předepisuje právě tehdy, když migrace mění, přesouvá nebo maže existující data, nebo je nevratná, když kritérium potřebuje jako protějšek stav, který nasazení sdíleného backendu přepíše, nebo když populaci nad daty, která řez mění, je třeba zmrazit před prvním zápisem${appPristup ? ', nebo když pokyny majitele žádají doklad před každou migrací' : ''}; chybějící i zbytečný doklad je nález. Kroky sekce „Nasazení a kroky po něm“ jsou číslovaný seznam (číslo kroku je jeho id, podle něj deploy páruje kroky mezi nasazeními); nečíslovaný krok je nález; podmíněný krok bez větve „nevztahuje se“ (co deploy vrátí, když podmínka nenastala) je nález; krok před nasazením nezávislý na kódu řezu (měření stavu před změnou, příprava dat), který PRD dává deployi místo implementaci nebo části, je nález. Sekce E2E scénářů musí být vzájemně nezávislé (žádná nezávisí na datech jiné) a každá nese počet kritérií, odhad minut, bez_soubehu a oblasti. Follow-ups a vize-spory čti jen grepem podle bodů vize, modulů a cest řezu, ne celé.${predpokladKontrakt}${appPristup ? ` Pokyny majitele k prostředí: ${appPristup}` : ''}${standardy ? ` ${standardy}` : ''}`
 // Kolo 1 jen proti kódu a prostředí (spec 1.8.0 § 2.11, experiment): osy úplnosti, rozsahu a optimality patří refreshi ve stavbě;
 // návrat jen BLOKUJE a OVĚŘIT PRVNÍ; u blokujícího nálezu navržené znění, které zapracování aplikuje.
-const vystupK1 = 'Osy úplnosti vůči vizi, rozsahu a optimality v kole 1 nekontroluj (patří refreshi ve stavbě). Vracíš jen BLOKUJE a OVĚŘIT PRVNÍ; formulační a stylové nálezy nepiš ani do reportu. U každého BLOKUJE napiš do reportu navržené znění (text, který má v PRD stát, ne popis změny); do hlavičky reportu počet nálezů podle osy.'
+const vystupK1 = 'Osy úplnosti vůči vizi, rozsahu a optimality v kole 1 nekontroluj (patří refreshi ve stavbě). Vracíš jen BLOKUJE a OVĚŘIT PRVNÍ; formulační a stylové nálezy nepiš ani do reportu. Skutečnou vadu, na které stavba neselže (chybějící odhad doby, strop počtu zápisů, zbytečný doklad), zapiš jen do reportu jako DROBNÉ (D1, D2, …) s navrženým zněním: do počtů, nalezy_ids ani verdiktu nepatří. U každého BLOKUJE napiš do reportu navržené znění (text, který má v PRD stát, ne popis změny); do hlavičky reportu počet nálezů podle osy.'
 // Návrh ověřuje ten, kdo ho píše (spec 1.7.0, rozbor-prd návrh 3): v běhu sonnet-5-5 bylo 6 z 8 blokujících regresí zapracování
 // převzatým návrhem kontroly, který kontrola sama nespustila (r04 K3 N1, N2; „další pokus řezu“ jako krok nasazení; AK36).
 const navrhKontroly = 'Návrh, který mění znění kritéria, příkaz měřidla, regex, predikát, rozhraní nebo zavádí krok, pokus či větev, spusť nad dnešním stromem (predikát nad každým typem dat, kterého se týká) a výsledek uveď u návrhu; mechanismus běhu (pokus, krok nasazení, pořadí E2E) ověř proti pravidlům běhu. Nespuštěný návrh označ „návrh neověřen: <proč>“: zapracování ho převezme doslova.'
@@ -833,7 +835,7 @@ PRD: ${prd.prd_path} · E2E: ${prd.e2e_path} · řádek plánu: ${JSON.stringify
 Report zapiš do ${reportCesta(kolo)} ${vratJen} ${navrhKontroly}
 ${kolo !== 1 ? delta(zmenena, blok) : !casti.length
     ? `Kolo 1 kontroluje jen to, co jde ověřit proti kódu a prostředí: osa B technická validita proti skutečnému kódu (Serena: symboly, trasy, schéma existují, postup sedí s architekturou a doktrínou CLAUDE.md, precedent v repu) a osa C měřitelnost a splnitelnost kritérií: každé kritérium s měřidlem (rg, počet, skript, dotaz) SPUSŤ teď nad dnešním stromem a výsledek zapiš do reportu; ${vadnaKriteria}. ${vystupK1} ${spolecneK1}`
-    : `Kostra nese kritéria, Kontrakt a tabulku Části; technický postup částí je v jejich souborech a kontrolují ho souběžně kontroly částí (osa B není tvoje). Kolo 1 kontroluje jen to, co jde ověřit proti kódu a prostředí: osu C (měřitelnost a splnitelnost všech kritérií: ${vadnaKriteria}; měřidla SPUSŤ teď nad dnešním stromem jen u kritérií, která žádná část nemá, kritéria částí změří kontroly částí) a dělení částí: tabulku Části a Kontrakt, žádný soubor ve dvou částech (sdílený soubor patří do Kontraktu), každé kritérium má svou část, Kontrakt pokrývá, co části potřebují sdílet (sdílené typy, schéma a migrace, signatury rozhraní mezi částmi, registrace tras), odhad každé části ~500–${PREROSTLA} změněných řádků včetně testů, fixtur a měřidel v odhadu architekta (část nad ~${PREROSTLA} jmenuj jen jako neblokující nález: blok ji dělí před autory, po nich se počet částí nemění; skutečnost bývá ${SKUTECNOST_NASOBEK}× odhad), závislosti bez cyklu; nejdelší cesta závislostí podle tabulky je ${cestaText(casti) || 'bez závislostí'}: cesta přes 3 a víc částí nad ~${PREROSTLA} ř. v odhadu architekta je nález „posuň rozhraní do Kontraktu“ (části na ní stavějí za sebou); Kontrakt nese typy, rozhraní, schéma a sdílené konstanty do ~${PREROSTLA} řádků (odhad architekta ${Number(prd.kontrakt_odhad_radku) || 'chybí'}), přerostlý Kontrakt nebo Kontrakt s chováním (logika, validace, skripty), které patří částem, je nález. Soubory částí čti jen tam, kde to potřebuješ k úplnosti Kontraktu.${kontraktDoplnit.length ? ` Autoři částí hlásí, co Kontrakt nepokrývá (hypotézy, ověř): ${spojCele(kontraktDoplnit)}.` : ''} ${vystupK1} ${spolecneK1}`}${casti.length ? kostraCteni(false) : ''}`
+    : `Kostra nese kritéria, Kontrakt a tabulku Části; technický postup částí je v jejich souborech a kontrolují ho souběžně kontroly částí (osa B není tvoje). Kolo 1 kontroluje jen to, co jde ověřit proti kódu a prostředí: osu C (měřitelnost a splnitelnost všech kritérií: ${vadnaKriteria}; měřidla SPUSŤ teď nad dnešním stromem jen u kritérií, která žádná část nemá, kritéria částí změří kontroly částí) a dělení částí: tabulku Části a Kontrakt, žádný soubor ve dvou částech (sdílený soubor patří do Kontraktu), každé kritérium má svou část, Kontrakt pokrývá, co části potřebují sdílet (sdílené typy, schéma a migrace, signatury rozhraní mezi částmi, registrace tras), odhad každé části ~500–${PREROSTLA} změněných řádků včetně testů, fixtur a měřidel v odhadu architekta (část nad ~${PREROSTLA} jmenuj jen jako DROBNÉ: blok ji dělí před autory, po nich se počet částí nemění; skutečnost bývá ${SKUTECNOST_NASOBEK}× odhad), závislosti bez cyklu; nejdelší cesta závislostí podle tabulky je ${cestaText(casti) || 'bez závislostí'}: cesta přes 3 a víc částí nad ~${PREROSTLA} ř. v odhadu architekta je nález „posuň rozhraní do Kontraktu“ (části na ní stavějí za sebou); Kontrakt nese typy, rozhraní, schéma a sdílené konstanty do ~${PREROSTLA} řádků (odhad architekta ${Number(prd.kontrakt_odhad_radku) || 'chybí'}), přerostlý Kontrakt nebo Kontrakt s chováním (logika, validace, skripty), které patří částem, je nález. Soubory částí čti jen tam, kde to potřebuješ k úplnosti Kontraktu.${kontraktDoplnit.length ? ` Autoři částí hlásí, co Kontrakt nepokrývá (hypotézy, ověř): ${spojCele(kontraktDoplnit)}.` : ''} ${vystupK1} ${spolecneK1}`}${casti.length ? kostraCteni(false) : ''}`
 const checkCastPrompt = (kolo, c, zmenena, blok) => `${ramec}
 
 Úkol: prd-check kolo ${kolo} části ${c.id} (${c.nazev}) řezu ${NN}.
@@ -841,7 +843,30 @@ Kostra PRD: ${prd.prd_path} · PRD části: ${c.prd_path} · soubory a oblasti �
 Report zapiš do ${reportCesta(kolo, c)} ${vratJen} ${navrhKontroly}
 ${kolo !== 1 ? delta(zmenena, blok) : `Z kostry čti Kontrakt, řádek části v tabulce Části, kritéria části a společné sekce; sekce a soubory jiných částí ne. Kontroluj osu B: technickou validitu PRD části proti skutečnému kódu (Serena): jmenované soubory a symboly existují, postup sedí s architekturou a doktrínou CLAUDE.md, precedent v repu a důvod odchylky, pasti; osu C nad kritérii části: každé kritérium s měřidlem (rg, počet, skript, dotaz) SPUSŤ teď nad dnešním stromem a výsledek zapiš do reportu, ${vadnaKriteria}; a soulad s Kontraktem: část mění jen své soubory, sdílené věci bere z Kontraktu a nic sdíleného mimo Kontrakt nezavádí. Kontrakt a tabulku Části posuzuj jen v tom, co tvoje část z Kontraktu používá nebo co jí chybí; obecnou úplnost a strukturu Kontraktu kontroluje kostra. Osy úplnosti, rozsahu a optimality nekontroluj (patří refreshi ve stavbě). ${vystupK1}${standardy ? ` ${standardy}` : ''} Nálezy, jejichž oprava patří do kostry (text kritéria, Kontrakt, řádek části v tabulce Části), vrať navíc v nalezy_kostra: část kostru needituje, zapracuje je zapracování kostry. Odhadni sám změněné řádky části včetně testů, fixtur a měřidel (přesun a rozdělení souboru dvakrát, data zvlášť) a vrať je v odhad_casti: část nad ~${STROP_CASTI} řádků jde stavbě i při verdiktu ready.${predpokladKontrakt}`}${kostraCteni(true, c.kriteria)}`
 const CHECK = { agentType: 'dev-pipeline:prd-check', schema: CHECK_SCHEMA, model: 'opus', effort: 'high' }
-const logCheck = (kdo, k) => { if (k) log(`${kdo}: ${k.verdikt}, ${k.nalezu} nálezů, ${k.blokujicich} blokujících${Number(k.regrese) > 0 ? `, regresí ${k.regrese}` : ''}`) }
+// Značka DROBNÉ (1.16.0): vada, na které stavba neselže, je jen v reportu. Drží to blok, ne jen zadání: identifikátory D1, D2 a verdikt
+// needs-fixes, za kterým žádný jiný nález není, by jinak pustily zapracování, deltu nebo refresh ve stavbě. Víc blokujících než
+// identifikátorů mimo D je rozpor: kontrola DROBNÉ sama počítá jako blokující. Platí přísnější, nic se nevyřadí.
+const bezDrobnych = k => {
+  if (!k) return null
+  const drobne = seznam(k.nalezy_ids).filter(id => /^D\d+$/i.test(id))
+  const ids = seznam(k.nalezy_ids).filter(id => !drobne.includes(id))
+  const o = { ...k }
+  if (drobne.length && Number(k.blokujicich) > ids.length) {
+    o.verdikt = 'needs-fixes'
+    o.rozpor = `blokujících ${k.blokujicich}, bez značky D jen ${ids.length}: ${drobne.join(', ')} zůstává nálezem`
+    return o
+  }
+  if (drobne.length) {
+    o.drobnych = drobne.length
+    o.nalezy_ids = ids
+    o.nalezy_kostra = seznam(k.nalezy_kostra).filter(id => !drobne.includes(id))
+    o.nalezu = Math.max(ids.length, (Number(k.nalezu) || 0) - drobne.length)
+  }
+  if (o.verdikt === 'needs-fixes' && !ids.length && o.nalezu === 0 && !Number(o.blokujicich) && !objekty(k.overit_prvni).length) o.verdikt = 'ready'
+  return o
+}
+const drobneZapracuj = 'nálezy DROBNÉ z téhož reportu oprav při té příležitosti'
+const logCheck = (kdo, k) => { if (k) log(`${kdo}: ${k.verdikt}, ${k.nalezu} nálezů, ${k.blokujicich} blokujících${Number(k.regrese) > 0 ? `, regresí ${k.regrese}` : ''}${k.drobnych ? `; DROBNÝCH ${k.drobnych} zůstává jen v reportu` : ''}${k.rozpor ? `; rozpor (${k.rozpor})` : ''}`) }
 let k1 = null, k2 = null
 const k1C = {}, k2C = {}
 if (rezim === 'novy') {
@@ -850,8 +875,8 @@ if (rezim === 'novy') {
   const [kk, ...kc] = await parallelOdNejdelsiho([null, ...casti], c => c ? c.odhad_radku : 1e12, c => c
     ? runSePredavkou(checkCastPrompt(1, c), { ...CHECK, label: `prd-check:řez ${NN}:část ${c.id}:1`, phase: 'Kontrola' })
     : runSePredavkou(checkPrompt(1), { ...CHECK, label: `prd-check:řez ${NN}:1`, phase: 'Kontrola' }))
-  k1 = kk || null
-  casti.forEach((c, i) => { k1C[c.id] = kc[i] || null })
+  k1 = bezDrobnych(kk)
+  casti.forEach((c, i) => { k1C[c.id] = bezDrobnych(kc[i]) })
   if (agentiDole) return bezAgentu()
   // Bez jediné kontroly (1.12.0, spec F3) blok nové PRD nevrací: ok: true s kontrola: null vypadalo jako schválitelné PRD, ačkoli PRD nikdo
   // proti kódu neověřil. Zapracování se nespouští; orchestrátor blok pustí znovu přes resumeFromRunId. Jedna chybějící kontrola z více
@@ -888,7 +913,7 @@ if (kostraFixNutny) {
   const zdroje = [
     rezim === 'zapracovani' ? `Nálezy orchestrátora (schválení souhrnu PRD): ${spojCele(nalezyOrch)}.` : '',
     dokladBezSekce ? 'Nález bloku: PRD vrací doklad_pred: true, ale nemá sekci „Doklad před nasazením“ s dotazy (vráceno bez doklad_popis); doplň ji (co se před nasazením zachytí: tabulky, počty, vzorky, dotazy jen pro čtení) a vrať doklad_popis, nebo vrať doklad_pred: false s důvodem.' : '',
-    k1 && k1.verdikt === 'needs-fixes' ? `Report: ${k1.report_path} (nálezy ${seznam(k1.nalezy_ids).join(', ') || 'všechny'}).` : '',
+    k1 && k1.verdikt === 'needs-fixes' ? `Report: ${k1.report_path} (nálezy ${seznam(k1.nalezy_ids).join(', ') || 'všechny'}; ${drobneZapracuj}).` : k1 ? `Report kontroly bez vytýkaných nálezů: ${k1.report_path} (jen ${drobneZapracuj}, když v něm jsou).` : '',
     doKostry.length ? `Nálezy kontrol částí, jejichž oprava patří do kostry: ${doKostry.map(x => `${x.c.id}: ${x.k.report_path} (${x.ids.join(', ')})`).join(' | ')}.` : '',
     kontraktDoplnit.length ? `Autoři částí hlásí, co Kontrakt nepokrývá a část to potřebuje sdílet (každé ověř, co platí, doplň do Kontraktu): ${spojCele(kontraktDoplnit)}.` : '',
   ].filter(Boolean).join(' ')
@@ -970,7 +995,7 @@ if (rezim === 'novy' && casti.length) {
     if (!kostraFixNutny) phase('Zapracování')
     const fixCastPrompt = ({ c, k, kostrou, vlastni, sNalezy }) => `${ramec}
 
-Úkol: zapracování PRD části ${c.id} (${c.nazev}) řezu ${NN}. ${sNalezy ? `Nálezy kontroly části: report ${k.report_path} (nálezy ${vlastni.join(', ') || 'všechny'}${kostrou.length ? `; ${kostrou.join(', ')} zapracovává kostra, ty přeskoč` : ''}). ` : ''}${kostraZmenena.length ? `Kostra se při zapracování změnila v místech: ${spojCele(kostraZmenena, 6000)}; sjednoť svou část s kostrou (Kontrakt, řádek části v tabulce Části, kritéria části). ` : ''}Kostra PRD: ${prd.prd_path} · PRD části: ${c.prd_path} · soubory a oblasti části: ${c.soubory.join(', ')} · kritéria části: ${c.kriteria.join(', ')}
+Úkol: zapracování PRD části ${c.id} (${c.nazev}) řezu ${NN}. ${sNalezy ? `Nálezy kontroly části: report ${k.report_path} (nálezy ${vlastni.join(', ') || 'všechny'}${kostrou.length ? `; ${kostrou.join(', ')} zapracovává kostra, ty přeskoč` : ''}; ${drobneZapracuj}). ` : k && k.report_path ? `Report kontroly části: ${k.report_path} (jen ${drobneZapracuj}, když v něm jsou). ` : ''}${kostraZmenena.length ? `Kostra se při zapracování změnila v místech: ${spojCele(kostraZmenena, 6000)}; sjednoť svou část s kostrou (Kontrakt, řádek části v tabulce Části, kritéria části). ` : ''}Kostra PRD: ${prd.prd_path} · PRD části: ${c.prd_path} · soubory a oblasti části: ${c.soubory.join(', ')} · kritéria části: ${c.kriteria.join(', ')}
 Z kostry čti Kontrakt, svůj řádek v Částech, svá kritéria a společné sekce; sekce a soubory jiných částí nečti.${kostraCteni(true, c.kriteria)} Každý nález je hypotéza: ověř proti kódu a kostře; co míří vedle, nezapracuj a uveď v odmitnute s důvodem. ${navrhHypoteza} Rozsah části nerozšiřuj. Kostru ani soubory jiných částí needituj: co Kontrakt nepokrývá, vrať v kontrakt_doplnit. Na kód odkazuj souborem a jménem symbolu, nikdy číslem řádku. Vrať seznam změněných míst (sekce PRD části) a aktualizovaný souhrn části.`
     const vysl = await parallelOdNejdelsiho(kFix, x => x.vlastni.length || Number(x.k && x.k.nalezu) || 0, x => runSePredavkou(fixCastPrompt(x), { label: `prd-fix:řez ${NN}:část ${x.c.id}`, phase: 'Zapracování', agentType: 'dev-pipeline:prd', schema: CAST_SCHEMA, model: 'opus', effort: 'high' }))
     kFix.forEach((x, i) => {
@@ -1012,9 +1037,10 @@ if (delty.length) {
     ? runSePredavkou(checkCastPrompt(2, d.c, d.zmenena.length ? d.zmenena : ['celé PRD části (agent změněná místa neuvedl)'], d.blok), { ...CHECK, label: `prd-check:řez ${NN}:část ${d.c.id}:2`, phase: 'Delta kontrola' })
     : runSePredavkou(checkPrompt(2, d.zmenena.length ? d.zmenena : ['celé PRD (agent změněná místa neuvedl)'], d.blok), { ...CHECK, label: `prd-check:řez ${NN}:2`, phase: 'Delta kontrola' }))
   delty.forEach((d, i) => {
-    if (d.c) k2C[d.c.id] = vysl[i] || null
-    else k2 = vysl[i] || null
-    logCheck(`prd-check 2 (delta)${d.c ? ` část ${d.c.id}` : ''}`, vysl[i])
+    const k = bezDrobnych(vysl[i])
+    if (d.c) k2C[d.c.id] = k
+    else k2 = k
+    logCheck(`prd-check 2 (delta)${d.c ? ` část ${d.c.id}` : ''}`, k)
   })
 }
 
@@ -1138,6 +1164,7 @@ return navratBloku({
     regrese: dokumenty.reduce((n, d) => n + (d.k2 ? Number(d.k2.regrese) || 0 : 0), 0),
     reporty: `${cwd}/docs/reviews/rez-${NN}-prd-check-*kolo-*.md`,
     bez_kontroly: dokumenty.filter(d => !posl(d) && !(rezim === 'zapracovani' && d.id)).map(d => d.id || (casti.length ? 'kostra' : 'PRD')),
+    ...(zkontrolovane.some(d => posl(d).drobnych) ? { drobnych: zkontrolovane.reduce((s, d) => s + (posl(d).drobnych || 0), 0) } : {}),
     ...(zapracovanoBezKontroly.length ? { zapracovano_bez_kontroly: zapracovanoBezKontroly.length } : {}),
   } : null,
   hypotezy: hypotezyStavby,
@@ -1166,7 +1193,7 @@ async function nactiArgs(volani) {
       profil: s(''), prd_lehke: { type: 'boolean' }, kontrakt_prd: s(''), kontrakt_rez: s(''), mapa_vize: s('mapa sekcí vize'),
       kriticke_cesty_seznam: s('cesta k seznamu kritických cest projektu'), kontrola: s('příkaz celé kontroly projektu přesně jako v souboru'),
       // Zkušební slot projektu (jako ve stavbě a v kolečku): stálé pole běhu, objekt; opis hlídá seznam _pole i délka v _delky.
-      slot: { type: 'object', properties: { tabulka: s(''), stav: s(''), doklad: s(''), jmeno: s('') }, description: 'zkušební slot projektu, celý objekt beze změny' },
+      slot: { type: 'object', properties: { tabulka: s(''), stav: s(''), doklad: s(''), jmeno: s(''), rezervuj: s(''), pust: s('') }, description: 'zkušební slot projektu, celý objekt beze změny' },
       // Režim nasazení potřebuje blok jen v projektu se slotem (commit-only projekt na slot nenasazuje): kontrola opisu ho žádá jen tam.
       deploy_mode: s('režim nasazení projektu přesně jako v souboru'),
       rezim: s(''), prd_path: s(''), e2e_path: s(''), nalezy: { type: 'array', items: { type: 'string' } },

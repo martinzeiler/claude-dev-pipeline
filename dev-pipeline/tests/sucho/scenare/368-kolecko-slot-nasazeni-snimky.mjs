@@ -28,7 +28,7 @@ export default {
     k.navrat(v, { ok: true, vysledek: 'hotovo', review_passed: true, slot: SLOT_JMENO, snimky_pocet: 4, snimky: CEKANE })
     k.rovno(v && v.deploy && v.deploy.stav, 'success', 'návrat.deploy.stav')
     const d1 = k.jeden('deploy:kolečko:1'), d2 = k.jeden('deploy:kolečko:2')
-    const VEZMI = `pusť mimo sandbox \`python3 ${PLUGIN}/scripts/dalkove.py slot vezmi ${CWD}\``
+    const VEZMI = `pusť mimo sandbox \`python3 ${PLUGIN}/scripts/dalkove.py slot vezmi ${CWD} --nasazeni\``
     for (const d of [d1, d2]) for (const t of ['V projektu se zkušebním slotem jde nasazení kolečka na slot: produkce se nedotýkej, větev do main neslučuj a příkaz nasazení z runbooku spouštěj výhradně s prostředím slotu.',
       `Dřív než cokoli jiného (před oknem i commitem) ${VEZMI}`,
       'Při kódu 0 vypíše řádek „slot: <jméno> …“ a adresy slotu: slot patří tomuto běhu, i když ho nástroj projektu vede jako obsazený',
@@ -39,7 +39,7 @@ export default {
       'commitni ji zprávou „docs: dokumenty běhu“ a nasazení pusť znovu, nejvýš dvakrát.',
       'Poslední řádek příkazu nasazení a řádek zkoušky kritických cest opiš do zápisu nasazení doslova.']) k.obsahuje(d, t)
     if (d1) k.ok(d1.prompt.indexOf(VEZMI) > 0 && d1.prompt.indexOf(VEZMI) < d1.prompt.indexOf('Po kontrole okna (níž) commit zbylých změn'), 'slot vezmi stojí před commitem kolečka')
-    k.pole(d1, ['slot'], 'DEPLOY'); k.rovno(d1 && d1.schema.properties.stav.enum, ['success', 'failed', 'commit-only', 'odlozeno', 'bez-slotu'], 'DEPLOY.stav')
+    k.pole(d1, ['slot'], 'DEPLOY'); k.rovno(d1 && d1.schema.properties.stav.enum, ['success', 'failed', 'commit-only', 'odlozeno', 'bez-slotu', 'srovnat-main'], 'DEPLOY.stav')
     // Commit bez nasazení (po fázích oprav a v závěru) slot nebere.
     const commity = volani.filter(x => /^commit:kolečko:/.test(x.label))
     k.ok(commity.length > 0, 'kolečko bez commitu bez nasazení')

@@ -34,7 +34,7 @@ export default {
     k.obsahuje(d1, 'jen když runbook mapu nemá, platí záloha git diff --stat <báze>..HEAD -- apps packages a importy změněných balíčků', 'pravidlo apps packages jen jako záloha')
     k.obsahuje(d1, 'každý spuštěný nasazovací příkaz vrať doslova v prikazy (cil, prikaz)', 'příkazy doslova')
     k.obsahuje(d1, 'po nasazení pořiď za každý nasazený cíl doklad prostředí, který runbook předepisuje', 'doklad prostředí')
-    k.obsahuje(d1, 'u každého cíle řádek „příkaz: <nasazovací příkaz doslova>“', 'řádek příkazu v zápisu nasazení')
+    k.obsahuje(d1, 'u každého cíle řádek „příkaz: <nasazovací příkaz doslova>“ s hodnotou tajemství nahrazenou jménem proměnné', 'řádek příkazu v zápisu nasazení')
     k.neobsahuje(d1, 'Co nasadit, urči podle git diff --stat <báze>..HEAD -- apps packages', 'staré pravidlo jako hlavní')
     k.pole(d1, ['prikazy', 'kriticke_cesty'], 'DEPLOY')
     const pr = d1 && d1.schema.properties.prikazy

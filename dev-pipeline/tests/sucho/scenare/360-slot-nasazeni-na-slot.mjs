@@ -16,7 +16,7 @@ export default {
     k.navrat(v, { ok: true, vysledek: 'hotovo', pokusy: 1, deploy: 'success', slot: SLOT_JMENO, snimky_pocet: 0 })
     k.rovno(v && v.nasazeni && v.nasazeni.map(x => x.slot), [SLOT_JMENO], 'historie nasazení nese slot')
     const d = k.jeden('deploy:řez 05:1')
-    const VEZMI = `spusť mimo sandbox \`python3 ${PLUGIN}/scripts/dalkove.py slot vezmi ${CWD}\``
+    const VEZMI = `spusť mimo sandbox \`python3 ${PLUGIN}/scripts/dalkove.py slot vezmi ${CWD} --nasazeni\``
     for (const t of ['Běh nasazuje na zkušební slot projektu: na produkci nesaháš, do main nic neslučuješ a nasazovací příkaz runbooku pouštíš jen s prostředím slotu.',
       `Jako úplně první krok, před oknem, podmínkami i commitem, ${VEZMI}`,
       'Kód 0: výstup nese řádek „slot: <jméno> …“ a pod ním adresy slotu; slot drží tento běh, i když ho nástroj projektu hlásí jako obsazený',
@@ -32,7 +32,7 @@ export default {
     // Slot se bere dřív než cokoli jiného: věta stojí před pokyny ke commitu i před pravidlem odkladu.
     if (d) k.ok(d.prompt.indexOf(VEZMI) > 0 && d.prompt.indexOf(VEZMI) < d.prompt.indexOf('Jeden commit na vize větvi') && d.prompt.indexOf(VEZMI) < d.prompt.indexOf('Nese-li runbook, pokyn nebo zadání zakázané okno'), 'slot vezmi stojí před commitem a před pravidlem odkladu')
     k.pole(d, ['slot', 'stav', 'kriticke_cesty'], 'DEPLOY')
-    k.rovno(d && d.schema.properties.stav.enum, ['success', 'failed', 'commit-only', 'odlozeno', 'bez-slotu'], 'DEPLOY.stav')
+    k.rovno(d && d.schema.properties.stav.enum, ['success', 'failed', 'commit-only', 'odlozeno', 'bez-slotu', 'srovnat-main'], 'DEPLOY.stav')
     const soubor = souborVysledku(volani, 'uzavření:řez 05')
     k.rovno(soubor && [soubor.slot, soubor.snimky, soubor.nasazeni[0].slot], [SLOT_JMENO, [], SLOT_JMENO], 'soubor výsledku: slot, snimky, slot v historii nasazení')
     for (const x of volani.filter(x => /^(implement|review|thermo|verify):/.test(x.label))) k.ok(!VETY_SLOTU.test(x.prompt), `${x.label}: zadání mimo nasazení a E2E zmiňuje slot`)

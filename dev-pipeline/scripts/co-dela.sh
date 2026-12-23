@@ -6,7 +6,10 @@
 #   co-dela.sh                 orchestrátor v cronu: session z docs/.orchestrator-run v aktuálním cwd, plný výpis
 #   co-dela.sh --kratce        tvar pro cron „zkontroluj stav běhu“: hlavička běhu (vize, hotové řezy), per blok řez, pokus,
 #                              fáze i/N s trváním a hotové fáze, živí agenti bez šumu argumentů, hotové a selhané bloky za 30 min;
-#                              plný i krátký výpis končí řádkem scripts/xprotectd.py (jen macOS)
+#                              plný i krátký výpis končí řádkem scripts/xprotectd.py (jen macOS) a u stavu běhu
+#                              „zastaveno: … (obnova cronem)“ řádkem „obnova cronem: …“ (co ověřit a udělat, když úkol chybí);
+#                              doběhlý blok, který stav běhu v handoffu podle ID tasku (nebo wf_…) pořád vede jako běžící,
+#                              má řádek „nezpracovaný výsledek: <blok> · <soubor> (čti jq .result)“
 #   co-dela.sh --status        segment pro status line; JSON status line na stdin (transcript_path), bez nového řádku;
 #                              za časem „· fronta N“, jen když ve frontě těžkých příkazů něco čeká
 #   co-dela.sh --bezici        běžící bloky Workflow jako JSON [{wf, name, rez, zombie}] (args-bloku.py nepustí druhý běh
@@ -183,15 +186,18 @@ HOTOVO_OKNO = 30 * 60         # dokončené Workflow, které --kratce ještě p�
 # Journal o víc sekund novější než stavový soubor = Workflow obnovený pod stejným ID a běží (stavový soubor přerušeného
 # běhu leží do konce obnoveného); u doběhlých Workflow končí journal i stavový soubor do 1 s.
 OBNOVA = 5
-def _tezky_tmp():
-    # Stejný adresář jako tezky.py: cron nemá TMPDIR, na macOS je uživatelský temp z getconf, jinak by fronta vypadala prázdná.
+def _tezky_slozka():
+    # Stejná složka jako tezky.py (_adresar): společná celému stroji, jinak TMPDIR; cron ho nemá, na macOS je z getconf.
+    spolecna = os.path.join(os.environ.get("DEV_PIPELINE_TEZKY_KOREN") or "/tmp", f"claude-{os.getuid()}", "dev-pipeline-tezky")
+    if os.access(os.path.join(spolecna, "zamek"), os.W_OK):
+        return spolecna
     t = os.environ.get("TMPDIR")
     if not t and sys.platform == "darwin":
         import subprocess
         try: t = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True).stdout.strip()
         except OSError: t = ""
-    return t or "/tmp"
-TEZKY_STAV = os.path.join(_tezky_tmp(), "dev-pipeline-tezky", "stav.json")
+    return os.path.join(t or "/tmp", "dev-pipeline-tezky")
+TEZKY_STAV = os.path.join(_tezky_slozka(), "stav.json")
 
 def tail_lines(path, nbytes):
     """Poslední řádky souboru bez čtení celku; první řádek zahodí, když je uříznutý."""
@@ -388,8 +394,14 @@ def last_record(path):
     recs = list(jsonl(tail_lines(path, 48 * 1024)))
     return recs[-1] if recs else None
 
-def agent_finished(rec):
-    """Samostatný agent skončil: poslední záznam je odpověď asistenta bez rozdělané práce."""
+def agent_finished(path, meta):
+    """Samostatný agent skončil. Claude Code to píše do agent-<id>.meta.json (finished: true); přepis novější o víc než
+    OBNOVA znamená agenta znovu puštěného. Bez pole (starší verze, běžící agent) rozhoduje poslední záznam konverzace:
+    odpověď asistenta bez rozdělané práce. Přílohy hooků se přeskakují, za odpovědí doběhlého agenta bývají skoro vždy."""
+    if meta.get("finished") is True:
+        t, m = mtime(path), mtime(path[: -len(".jsonl")] + ".meta.json")
+        return not (t and m and t - m > OBNOVA)
+    rec = next((r for r in reversed(list(jsonl(tail_lines(path, 48 * 1024)))) if r.get("type") in ("assistant", "user")), None)
     if not rec or rec.get("type") != "assistant":
         return False
     m = rec.get("message") or {}
@@ -588,7 +600,9 @@ def handoff_info():
     def hotovy(r):
         cell = r[i_stav] if i_stav is not None and i_stav < len(r) else " ".join(r)
         return bool(re.search(r"hotov|done|✓", cell, re.I))
-    return {"slug": slug, "rows": rows, "udrzba": udrzba, "hotovo": sum(1 for r in rows if hotovy(r)), "celkem": len(rows),
+    stav = re.search(r"^[*_\s]*stav běhu[*_\s]*:[*_\s]*(.*)$", txt, re.M | re.I)
+    cronem = bool(stav and re.match(r"zastaveno\b.*\(obnova cronem\)", stav.group(1), re.I))
+    return {"slug": slug, "stav": stav.group(1) if stav else "", "obnova_cronem": cronem, "rows": rows, "udrzba": udrzba, "hotovo": sum(1 for r in rows if hotovy(r)), "celkem": len(rows),
             "nazev": {rez_klic(r[0]): (r[i_nazev] if i_nazev < len(r) else "") for r in rows}}
 
 def phases_of(script_path):
@@ -858,13 +872,13 @@ if mode == "bezici":
 # ---------- samostatní agenti ----------
 standalone, opustene = [], 0
 for tp in transkripty_agentu(workflow=False):
-    if agent_finished(last_record(tp)):
+    meta = load_json(tp[: -len(".jsonl")] + ".meta.json") or {}
+    if agent_finished(tp, meta):
         continue
     last = mtime(tp) or now
     if now - last > OPUSTENY:
         opustene += 1
         continue
-    meta = load_json(tp[: -len(".jsonl")] + ".meta.json") or {}
     popis = one_line(meta.get("description") or meta.get("agentType") or os.path.basename(tp), 60)
     standalone.append({
         "aid": os.path.basename(tp)[len("agent-"):-len(".jsonl")], "label": popis, "stav_label": popis,
@@ -1037,6 +1051,28 @@ def vysledek_bloku(wf, st):
     rt = restarty_text(restarty_hotove(wf, st), s_casem=False)
     return f"✓ {jmeno} {detail}".rstrip() + (f" ({', '.join(extra)})" if extra else "") + (f" · {rt}" if rt else "")
 
+def nezpracovane():
+    """[(blok, soubor s výsledkem)] doběhlých Workflow, které stav běhu v handoffu pořád vede jako běžící: notifikace se
+    ztratila. Výsledek je v poli result souboru …/tasks/<id>.output ve složce úloh session; po restartu stroje, který ji
+    maže, v témže poli stavového souboru běhu."""
+    stav = (ctx or {}).get("stav") or ""
+    if not stav.startswith("běží workflow"):
+        return []
+    out = []
+    for _, wf, st in sorted(finished, key=lambda x: x[0]):
+        tid = str(st.get("taskId") or "")
+        if not any(i and re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", stav) for i in (tid, wf)):
+            continue
+        ulohy = [os.path.join(z, f"claude-{os.getuid()}", os.path.basename(os.path.dirname(k)), os.path.basename(k), "tasks", tid + ".output")
+                 for z in (os.environ.get("CLAUDE_CODE_TMPDIR"), "/private/tmp", "/tmp") if z and tid for k in koreny]
+        stavove = [os.path.join(k, "workflows", wf + ".json") for k in koreny]
+        soubor = next((p for p in ulohy + stavove if os.path.exists(p)), None)
+        args = st.get("args") if isinstance(st.get("args"), dict) else {}
+        if soubor:
+            # stavový soubor pod cestou, kterou orchestrátorovi pustí guard-run.sh (projects účtu bývá odkaz do ~/.claude)
+            out.append((blok_jmeno(st.get("workflowName") or "workflow", args.get("rez")), os.path.realpath(soubor)))
+    return out
+
 def agent_line(a, indent):
     hlava = f"{indent}{a['label']}"
     if a["model"]:
@@ -1142,6 +1178,12 @@ if kratce and len(out) > 12:
 xp = xprotectd_radek()   # až po zkrácení: rada na restart nesmí vypadnout z dlouhého výpisu
 if xp:
     out.append(xp)
+for blok, soubor in nezpracovane():
+    out.append(f"nezpracovaný výsledek: {blok} · {soubor} (čti jq .result)")
+if ctx and ctx["obnova_cronem"]:
+    # Restart session jednorázový cron zruší a stav běhu v handoffu zůstane: bez téhle kontroly by na něj běh čekal navždy.
+    out.append("obnova cronem: ověř v CronList jednorázový úkol. Chybí-li (restart session ho ruší), udělej krok ze stavu běhu hned; "
+               "je-li ve stavu čas, který ještě nenastal, založ úkol znovu.")
 print("\n".join(out))
 PY
 exit 0

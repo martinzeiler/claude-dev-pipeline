@@ -3,7 +3,7 @@
 import { argsKolecko, kontrola, hash, CWD, S } from '../stuby.mjs'
 
 const SEC = hash('fix(security) 38')
-const VETA = 'může už existovat (git log --grep): nový nedělej, vrať jejich hashe'
+const VETA = 'může už existovat (git log --first-parent --grep): nový nedělej, vrať jejich hashe'
 
 export default {
   nazev: 'kolečko: commit vlny selže po fix(security)',

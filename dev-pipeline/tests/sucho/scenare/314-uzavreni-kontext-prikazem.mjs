@@ -20,6 +20,8 @@ export default {
     k.obsahuje(uz, veta(`${PLUGIN}/scripts/co-dela.sh`), 'příkaz pro pole kontext')
     k.neobsahuje(uz, 'v poli kontext vrať jen nejvyšší hodnotu', 'ruční skládání kontextu')
     k.obsahuje(uz, 'předávky bloku stavby: 0 (ze zadání)', 'číslo předávek bloku do journalu'); k.obsahuje(uz, 'obě čísla předávek zapiš do journalu s popiskem', 'čísla předávek do journalu zůstávají')
+    // Do journalu jde týž řádek: zadání po agentovi nechce druhé, ruční počítání z docs/.kontext.jsonl.
+    k.obsahuje(uz, 'řádek kontextu řezu z příkazu níže beze změny', 'řádek kontextu do journalu'); k.neobsahuje(uz, 'z docs/.kontext.jsonl', 'ruční počítání kontextu pro journal')
     k.ok(uz && /výstup příkazu ze zadání \(co-dela\.sh --kontext-rezu\) beze změny, jeden řádek/.test(uz.schema.properties.kontext.description), `popis pole kontext: ${uz && uz.schema.properties.kontext.description}`)
 
     // Režim selhání nese týž příkaz.

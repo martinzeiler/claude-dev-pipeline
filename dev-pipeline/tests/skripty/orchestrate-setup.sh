@@ -133,10 +133,14 @@ nova_session sess-2; date +%s > "$r/docs/.cron-od"; setup
 novy_repo trvale; setup
 printf '# Vize w\n\n## Plán řezů\n\n| # | název | stav |\n|---|---|---|\n| 01 | první | |\n' > "$r/docs/vize/w.md"
 printf '# Pasti projektu\n\n- past jedna\n' > "$r/docs/e2e/pasti.md"; echo '# E2E 01' > "$r/docs/e2e/rez-01.md"; echo '# PRD 01' > "$r/docs/prd/rez-01-x.md"
+printf '%s\n' '- ~~[řez 01 · api] [oprava] první řádek' '  prostřední' '  poslední~~ VYŘEŠENO 2026-12-01: řez 02' '- [řez 01 · web] [oprava] otevřená' >> "$r/docs/follow-ups.md"
 git -C "$r" add -A; git -C "$r" commit -q -m 'vize v: řez 01, vize w'; nova_session sess-3; setup docs/vize/w.md
 [ $rc -eq 0 ] && printf '%s' "$o" | grep -qF 'archiv: v → docs/archive/v' && ok || ko "trvale-archiv: rc=$rc $o"
 [ "$(cat "$r/docs/e2e/pasti.md" 2>/dev/null)" = "$(printf '# Pasti projektu\n\n- past jedna')" ] && [ ! -e "$r/docs/archive/v/e2e/pasti.md" ] && ok || ko "trvale-pasti: $(ls "$r/docs/e2e" "$r/docs/archive/v/e2e" 2>&1)"
 [ -f "$r/docs/archive/v/e2e/rez-01.md" ] && [ ! -e "$r/docs/e2e/rez-01.md" ] && [ -f "$r/docs/archive/v/prd/rez-01-x.md" ] && [ -z "$(git -C "$r" status --porcelain)" ] && ok || ko "trvale-ostatni: $(git -C "$r" status --porcelain) $(ls "$r/docs/e2e")"
+# uzavřená položka follow-ups na víc řádků jde do archivu celá
+o=$(cat "$r/docs/archive/v/follow-ups-uzavrene.md" 2>&1)
+[ "$(printf '%s\n' "$o" | wc -l | tr -d ' ')" = 3 ] && printf '%s' "$o" | grep -q 'prostřední' && ! grep -q 'prostřední' "$r/docs/follow-ups.md" && grep -q 'otevřená' "$r/docs/follow-ups.md" && ok || ko "archiv-uzavrene: $o"
 # v docs/e2e zůstal jen trvalý soubor: další vize kvůli němu nezakládá prázdný archiv e2e
 printf '# Vize z\n\n## Plán řezů\n\n| # | název | stav |\n|---|---|---|\n| 01 | první | |\n' > "$r/docs/vize/z.md"
 git -C "$r" add -A; git -C "$r" commit -q -m 'vize z'; nova_session sess-4; setup docs/vize/z.md
@@ -210,6 +214,18 @@ for e in docs/.limit docs/.hlidac docs/.hlidac.log; do grep -qxF "$e" "$r/.gitig
 [ -z "$(git -C "$r" status --porcelain)" ] && [ -f "$r/docs/.hlidac.log" ] && ok || ko "hlidac-cisty-strom: $(git -C "$r" status --porcelain)"
 printf '%s\n' "$o" | grep -qxF "hlídač limitu: bash $plugin/scripts/limit-watcher.sh $(cd "$r" && pwd -P)" && ok || ko "hlidac-radek: $(printf '%s\n' "$o" | grep 'hlídač')"
 printf '%s' "$o" | grep -qF 'nastavení: autocompact 400k (claude --autocompact)' && ok || ko "hlidac-autocompact-z-identity: $o"
+# práh jen v nastavení projektu (session z Orcy přepínač nemá): platí před uživatelským; dřív setup hlásil „autocompact CHYBÍ“
+setup_bez_prahu() { o=$(cd "$r" && env -u CLAUDE_PID -u CLAUDE_CODE_AUTO_COMPACT_WINDOW HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/cfg" bash "$plugin/scripts/orchestrate-setup.sh" docs/vize/v.md 2>&1); rc=$?; }
+novy_repo prah-projektu; mkdir -p "$r/.claude"; echo '{"autoCompactWindow": 400000}' > "$r/.claude/settings.local.json"
+printf '%s\n' '.claude/settings.local.json' > "$r/.git/info/exclude"; setup_bez_prahu
+[ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF 'nastavení: autocompact 400000 (.claude/settings.local.json projektu)' && ! printf '%s\n' "$o" | grep '^nastaveni_chybi:' | grep -q autocompact && ok || ko "prah-projektu: rc=$rc $(printf '%s\n' "$o" | grep -E 'autocompact|chybi')"
+echo '{"autoCompactWindow": 900000}' > "$tmp/cfg/settings.json"; nova_session sess-prah; setup_bez_prahu
+printf '%s\n' "$o" | grep -qxF 'nastavení: autocompact 400000 (.claude/settings.local.json projektu)' && ok || ko "prah-projektu-pred-uzivatelem: $(printf '%s\n' "$o" | grep autocompact)"
+rm -f "$r/.claude/settings.local.json"; echo '{"autoCompactWindow": 300000}' > "$r/.claude/settings.json"
+git -C "$r" add .claude/settings.json; git -C "$r" commit -q -m nastaveni; nova_session sess-prah2; setup_bez_prahu
+printf '%s\n' "$o" | grep -qxF 'nastavení: autocompact 300000 (.claude/settings.json projektu)' && ok || ko "prah-projektu-spolecny: $(printf '%s\n' "$o" | grep autocompact)"
+rm -f "$tmp/cfg/settings.json"; novy_repo prah-nikde; setup_bez_prahu
+printf '%s\n' "$o" | grep '^nastaveni_chybi:' | grep -q 'autocompact (spusť claude --autocompact 400k)' && ok || ko "prah-nikde: $o"
 # identita ze starší verze hooku (jen session_id): pole v markeru jsou, PID null
 novy_repo hlidac-stara-identita; setup
 [ "$(jq -c '[.claude_args, .claude_pid, .config_dir]' "$r/docs/.orchestrator-run")" = '["",null,""]' ] && ok || ko "hlidac-marker-bez-identity: $(cat "$r/docs/.orchestrator-run")"
@@ -429,6 +445,99 @@ novy_repo dalkove-jina-slozka; mkdir -p "$r/docs/.dalkove-jine"; echo x > "$r/do
 novy_repo dalkove-registrace; python3 -I "$plugin/scripts/dalkove.py" registruj "$r" --session sess-setup --druh beh > /dev/null
 [ -z "$(git -C "$r" status --porcelain -- docs/.dalkove)" ] && grep -qxF 'docs/.dalkove/' "$r/.git/info/exclude" && ok || ko "dalkove-registrace-exclude: $(git -C "$r" status --porcelain)"
 setup; [ $rc -eq 0 ] && [ "$(jq -r '.druh + " " + .stav' "$r/docs/.dalkove/stav.json")" = 'beh pracuje' ] && [ -z "$(git -C "$r" status --porcelain)" ] && grep -qxF 'docs/.dalkove/' "$r/.gitignore" && ok || ko "dalkove-registrace-setup: rc=$rc $(git -C "$r" status --porcelain) $o"
+
+# --- srovnání doběhlé vize s hlavní větví (--srovnani): finále smazalo marker a založilo docs/.vize-done. Setup vezme běh, větev a vizi
+# z handoffu, nic nearchivuje, vrátí marker (start_commit z historie, cesta z handoffu) a stav nastaví na srovnání
+novy_repo srovnani; setup; sc=$(jq -r .start_commit "$r/docs/.orchestrator-run")
+sed -i '' -e 's/^stav běhu:.*/stav běhu: hotovo/' -e 's/^cesta:.*/cesta: lehká/' "$r/docs/handoff.md"; echo x > "$r/docs/prd/rez-01-a.md"; echo zpráva > "$r/docs/zaverecna-zprava.md"
+git -C "$r" add -A; git -C "$r" commit -q -m 'konec běhu: v'; rm "$r/docs/.orchestrator-run"; touch "$r/docs/.vize-done"; echo '{"slot":{}}' > "$r/docs/.run-args.json"
+nova_session sess-srv; setup --srovnani
+[ $rc -eq 0 ] && [ "$(posledni)" = 'hotovo: rc=0' ] && [ "$(vetev)" = vize/v ] && [ ! -d "$r/docs/archive" ] && [ -f "$r/docs/prd/rez-01-a.md" ] && [ -f "$r/docs/zaverecna-zprava.md" ] && [ ! -e "$r/docs/.vize-done" ] && [ -f "$r/docs/.run-args.json" ] && ok || ko "srovnani: rc=$rc $o"
+[ "$(jq -c '[.session_id, .slug, .branch, .vize, .cesta, .start_commit]' "$r/docs/.orchestrator-run")" = "[\"sess-srv\",\"v\",\"vize/v\",\"docs/vize/v.md\",\"lehka\",\"$sc\"]" ] && ok || ko "srovnani-marker: $(cat "$r/docs/.orchestrator-run")"
+[ "$(stav)" = 'stav běhu: čeká: srovnání s hlavní větví' ] && grep -qxF 'session: sess-srv' "$r/docs/handoff.md" && [ "$(zprava)" = 'běh: srovnání vize v (dokumenty běhu)' ] && [ -z "$(git -C "$r" status --porcelain)" ] && ok || ko "srovnani-handoff: $(stav) $(zprava) $(git -C "$r" status --porcelain)"
+# živý marker (restart uprostřed srovnání): jen navázání, stav zůstává
+sed -i '' 's/^stav běhu:.*/stav běhu: běží workflow blok-kolecko (task w9)/' "$r/docs/handoff.md"; nova_session sess-srv2; setup --srovnani
+[ $rc -eq 0 ] && [ "$(stav)" = 'stav běhu: běží workflow blok-kolecko (task w9)' ] && [ "$(jq -r .predchozi_session "$r/docs/.orchestrator-run")" = sess-srv ] && ok || ko "srovnani-navazani: rc=$rc $(stav) $o"
+# údržbový běh má v handoffu svůj dokument a větev; bez handoffu, bez větve (povýšená) a s argumentem navíc není co srovnávat
+novy_repo_u srovnani-udrzba; setup_u 2026-12-17; rm "$r/docs/.orchestrator-run"; sed -i '' 's/^stav běhu:.*/stav běhu: hotovo/' "$r/docs/handoff.md"; nova_session sess-srv3; setup --srovnani
+[ $rc -eq 0 ] && [ "$(jq -c '[.slug, .branch, .cesta, .vize]' "$r/docs/.orchestrator-run")" = '["udrzba-2026-12-17","udrzba/2026-12-17","udrzba","docs/udrzba.md"]' ] && [ "$(stav)" = 'stav běhu: čeká: srovnání s hlavní větví' ] && ok || ko "srovnani-udrzba: rc=$rc $(cat "$r/docs/.orchestrator-run") $o"
+novy_repo srovnani-bez-handoffu; setup --srovnani; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'docs/handoff.md nenese běh ani jeho větev' && [ ! -e "$r/docs/.orchestrator-run" ] && ok || ko "srovnani-bez-handoffu: rc=$rc $o"
+novy_repo srovnani-povysena; setup; sed -i '' 's#^branch: vize/v #branch: vize/smazana #' "$r/docs/handoff.md"; nova_session sess-srv4; setup --srovnani; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'větev vize/smazana běhu v neexistuje' && ok || ko "srovnani-povysena: rc=$rc $o"
+
+# --- běhy téhož projektu ve dvou pracovních složkách: strop živých běhů na počítači (DEV_PIPELINE_BEHU_NA_STROJI, výchozí 1)
+novy_repo dve-slozky; setup; hlavni=$r; git -C "$hlavni" worktree add -q -b druha "$tmp/dve-slozky-wt" 2>/dev/null
+druha_slozka() { # druhá pracovní složka s vlastní vizí w, session a čistým stromem
+  r="$tmp/dve-slozky-wt"; h="$tmp/dve-slozky-hook"; mkdir -p "$r/docs/vize"; sed 's/první/druhý/' "$hlavni/docs/vize/v.md" > "$r/docs/vize/w.md"; jq -n '{session_id:"sess-w"}' > "$r/docs/.orchestrator-session"
+}
+stav_hlavni() { sed -i '' "s/^stav běhu:.*/stav běhu: $1/" "$hlavni/docs/handoff.md"; }
+druha_slozka; setup docs/vize/w.md
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'už běží běhů: 1, strop je 1 (proměnná DEV_PIPELINE_BEHU_NA_STROJI)' && printf '%s' "$o" | grep -qE '^v ve složce .*/dve-slozky \(stav běhu: čeká: výběr prvního řezu\)$' && [ ! -e "$r/docs/.orchestrator-run" ] && [ -z "$(git -C "$r" status --porcelain -- .gitignore)" ] && ok || ko "strop-behu-1: rc=$rc $o"
+export DEV_PIPELINE_BEHU_NA_STROJI=nesmysl; setup docs/vize/w.md; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'strop je 1 ' && ok || ko "strop-behu-nesmysl: rc=$rc $o"
+export DEV_PIPELINE_BEHU_NA_STROJI=2; setup docs/vize/w.md; unset DEV_PIPELINE_BEHU_NA_STROJI
+[ $rc -eq 0 ] && [ "$(vetev)" = vize/w ] && [ "$(git -C "$hlavni" symbolic-ref --short HEAD)" = vize/v ] && [ "$(jq -r .slug "$hlavni/docs/.orchestrator-run")" = v ] && ok || ko "strop-behu-2: rc=$rc $o"
+# navázání na vlastní běh se na strop neptá, i když vedle něj běží jiný
+jq -n '{session_id:"sess-w2"}' > "$r/docs/.orchestrator-session"; setup docs/vize/w.md; [ $rc -eq 0 ] && printf '%s' "$o" | grep -q 'navázání' && ok || ko "strop-behu-navazani: rc=$rc $o"
+# stojící běh (čeká na připomínky, na slot, na uživatele) se nepočítá
+for s in 'zastaveno: čeká na připomínky ke slotu zk1' 'hotovo'; do
+  rm -f "$r/docs/.orchestrator-run"; stav_hlavni "$s"; jq -n '{session_id:"sess-w3"}' > "$r/docs/.orchestrator-session"; setup docs/vize/w.md
+  [ $rc -eq 0 ] && ok || ko "strop-behu-stojici „$s“: rc=$rc $o"
+done
+# srovnání hotové vize vedle běžícího běhu strop jen ohlásí: lidé na ně čekají
+rm -f "$r/docs/.orchestrator-run"; stav_hlavni 'čeká: výběr prvního řezu'; sed -i '' 's/^stav běhu:.*/stav běhu: hotovo/' "$r/docs/handoff.md"; nova_session sess-w4; setup --srovnani
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -qF 'pozor: na tomto počítači už běží běhů: 1, strop je 1 ' && [ "$(stav)" = 'stav běhu: čeká: srovnání s hlavní větví' ] && ok || ko "strop-behu-srovnani: rc=$rc $o"
+# dva starty naráz: jiný setup drží zámek a ještě nezapsal marker; tenhle počká a jeho běh už do stropu započítá
+rm -f "$r/docs/.orchestrator-run"; mv "$hlavni/docs/.orchestrator-run" "$tmp/marker-v"; nova_session sess-w5
+python3 -I -c 'import fcntl, os, sys, time
+f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_EX); open(sys.argv[2], "w").close()
+while not os.path.exists(sys.argv[3]): time.sleep(0.05)' "$hlavni/.git/dev-pipeline-setup.zamek" "$tmp/drzi" "$tmp/pust" &
+until [ -e "$tmp/drzi" ]; do sleep 0.05; done
+( setup docs/vize/w.md; printf '%s\n' "$rc" "$o" > "$tmp/druhy-start" ) &
+sleep 3; [ ! -e "$tmp/druhy-start" ] && [ ! -e "$r/docs/.orchestrator-run" ] && ok || ko "strop-zamek-neceka: $(cat "$tmp/druhy-start")"
+mv "$tmp/marker-v" "$hlavni/docs/.orchestrator-run"; touch "$tmp/pust"; wait
+[ "$(head -1 "$tmp/druhy-start")" = 2 ] && grep -qF 'už běží běhů: 1, strop je 1 ' "$tmp/druhy-start" && [ ! -e "$r/docs/.orchestrator-run" ] && ok || ko "strop-dva-starty: $(cat "$tmp/druhy-start")"
+# zámek po setupu nezůstane, ani když ho zastavil strop
+python3 -I -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1], "w"), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$hlavni/.git/dev-pipeline-setup.zamek" 2>/dev/null && ok || ko 'strop-zamek-zustal'
+
+# --- restart session uprostřed srovnání: setup nechá otevřené sloučení být (index, větev, commity, řešené soubory), převezme jen marker
+novy_repo rozdelane; setup; git -C "$r" branch -q -f main HEAD~1 2>/dev/null || git -C "$r" branch -q main HEAD~1
+git -C "$r" checkout -q main; mkdir -p "$r/docs"; printf '# Běh vize b\nstav běhu: hotovo\n' > "$r/docs/handoff.md"; echo b > "$r/kod.ts"; git -C "$r" add docs/handoff.md kod.ts; git -C "$r" commit -q -m 'běh b'
+git -C "$r" checkout -q vize/v; echo v > "$r/kod.ts"; git -C "$r" add kod.ts; git -C "$r" commit -q -m 'rez 01: v'
+sr=$(HOME="$tmp/home" python3 -I "$plugin/scripts/srovnani.py" zacni "$r" 2>&1); printf '%s\n' "$sr" | tail -1 | grep -q '^srovnani: konflikty · .*kod.ts$' && ok || ko "rozdelane-zacni: $sr"
+printf '<<<<<<< HEAD\nv\n=======\nvb\n>>>>>>> b\n' > "$r/kod.ts"   # agent konflikt zrovna řeší
+otisk() { git -C "$r" rev-parse HEAD MERGE_HEAD; git -C "$r" symbolic-ref HEAD; git -C "$r" ls-files -s | shasum; cat "$r/kod.ts"; grep -v '^session:' "$r/docs/handoff.md"; }
+pred=$(otisk); n=$(behu)
+for p in docs/vize/v.md --srovnani; do
+  nova_session "sess-$p"; setup "$p"
+  [ $rc -eq 0 ] && [ "$(otisk)" = "$pred" ] && [ "$(behu)" = "$n" ] && printf '%s' "$o" | grep -q '^srovnání: sloučení [0-9a-f]* je rozdělané, setup nic necommituje' && [ "$(jq -r .session_id "$r/docs/.orchestrator-run")" = "sess-$p" ] && grep -qxF "session: sess-$p" "$r/docs/handoff.md" && [ ! -e "$r/docs/.orchestrator-session" ] && ok || ko "rozdelane-navazani $p: rc=$rc $o $(otisk)"
+done
+# zacni zabité mezi sloučením a složením dokumentů: handoff ve stromě je směs, běh určuje commit
+jq '.stav = "zacato"' "$r/docs/.dalkove/srovnani.json" > "$tmp/z" && cp "$tmp/z" "$r/docs/.dalkove/srovnani.json"; { echo '<<<<<<< HEAD'; cat "$r/docs/handoff.md"; } > "$tmp/h" && cp "$tmp/h" "$r/docs/handoff.md"; pred=$(otisk); nova_session sess-smes; setup --srovnani
+[ $rc -eq 0 ] && [ "$(otisk)" = "$pred" ] && [ "$(jq -c '[.session_id, .slug, .branch]' "$r/docs/.orchestrator-run")" = '["sess-smes","v","vize/v"]' ] && ok || ko "rozdelane-smes: rc=$rc $o"
+# otevřené sloučení, které srovnani.py nezačal, setup nepřikryje commitem
+jq '.main = "0"' "$r/docs/.dalkove/srovnani.json" > "$tmp/z" && cp "$tmp/z" "$r/docs/.dalkove/srovnani.json"; cp "$tmp/h" "$r/docs/handoff.md"; printf 'vb\n' > "$r/kod.ts"; git -C "$r" add -A; pred=$(otisk); nova_session sess-cizi; setup
+[ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'je otevřené sloučení [0-9a-f]*, které k navázání běhu v nepatří' && [ "$(otisk)" = "$pred" ] && [ "$(jq -r .session_id "$r/docs/.orchestrator-run")" = sess-smes ] && ok || ko "rozdelane-cizi: rc=$rc $o"
+
+# --- nová větev uprostřed povýšení jiného běhu: nepushnutý kód z main si neodnese, nepushnutá vize a follow-ups projdou.
+# Hlavní složka drží main a stálé args se slotem, vize začíná v připojené složce založené z main.
+novy_repo start; hs=$r; gh() { git -C "$hs" "$@"; }; gh branch -M main; git clone -q --bare "$hs" "$tmp/start.git" 2>/dev/null; gh remote add origin "$tmp/start.git"; gh fetch -q origin; ZS=$(gh rev-parse HEAD)
+mkdir -p "$hs/docs"; echo '{"slot":{"tabulka":"sloty.json"}}' > "$hs/docs/.run-args.json"
+slozka_startu() { # nová složka z main s vizí v; výsledek setupu v $rc a $o
+  gh worktree remove --force "$tmp/start-wt" 2>/dev/null; gh branch -q -D slozka vize/v 2>/dev/null; gh worktree add -q -b slozka "$tmp/start-wt" main; r="$tmp/start-wt"; h="$tmp/start-hook"
+  [ -f "$r/docs/vize/v.md" ] || { mkdir -p "$r/docs/vize"; cp "$tmp/start-vize.md" "$r/docs/vize/v.md"; }
+}
+cp "$hs/docs/vize/v.md" "$tmp/start-vize.md"
+zastavi() { [ $rc -eq 2 ] && printf '%s\n' "$o" | grep -q "^srovnani: ceka · main nese nepushnuté commity $1.* majitel: .*git push origin main" && printf '%s' "$o" | grep -q 'nová větev vize/v by si ho odnesla; až bude pushnutý, spusť setup znovu' && ! git -C "$r" show-ref -q --verify refs/heads/vize/v && [ ! -e "$r/docs/.orchestrator-run" ] && [ -z "$(git -C "$r" status --porcelain -- .gitignore docs/handoff.md)" ] && [ "$(vetev)" = slozka ]; }
+mkdir -p "$hs/docs/vize"; echo '# Vize c' > "$hs/docs/vize/c.md"; echo '# Follow-ups' > "$hs/docs/follow-ups.md"; gh add docs/vize/c.md docs/follow-ups.md; gh commit -q -m 'vize: c'; DS=$(gh rev-parse HEAD)
+slozka_startu; nova_session sess-s1; setup; [ $rc -eq 0 ] && [ "$(vetev)" = vize/v ] && git -C "$r" merge-base --is-ancestor "$DS" HEAD && ! printf '%s' "$o" | grep -qE '^(srovnani:|pozor: .*nepushnut)' && ok || ko "start-jen-docs: rc=$rc $o"
+gh checkout -q -b vize/b; echo b > "$hs/b.ts"; gh add b.ts; gh commit -q -m 'rez 01: b'; gh checkout -q main; gh merge -q --no-ff -m 'merge: vize b' vize/b; MS=$(gh rev-parse HEAD)
+slozka_startu; nova_session sess-s2; setup; zastavi '(1): [0-9a-f]* merge: vize b' && ok || ko "start-nepushnute: rc=$rc $o"
+gh revert --no-edit -m 1 "$MS" > /dev/null; slozka_startu; nova_session sess-s3; setup; zastavi '(2): ' && ok || ko "start-revert: rc=$rc $o"
+# založená větev se při navázání neptá; projekt bez slotu main po povýšení nevrací, start proto nestojí
+gh reset -q --hard "$MS"; mv "$hs/docs/.run-args.json" "$tmp/start-args"; slozka_startu; nova_session sess-s4; setup; r1=$rc; mv "$tmp/start-args" "$hs/docs/.run-args.json"; nova_session sess-s5; setup
+[ $r1 -eq 0 ] && [ $rc -eq 0 ] && ! printf '%s' "$o" | grep -q '^srovnani:' && ok || ko "start-bez-slotu: $r1 rc=$rc $o"
+# složka založená během povýšení, které nástroj vrátil: kód v main není, setup ho ohlásí a rozhodnutí nechá na člověku
+slozka_startu; gh reset -q --hard "$DS"; nova_session sess-s6; setup; [ $rc -eq 0 ] && printf '%s\n' "$o" | grep -q '^pozor: nová větev ponese kód, který není v main, .*(1): [0-9a-f]* merge: vize b$' && ok || ko "start-vracene: rc=$rc $o"
+gh reset -q --hard "$MS"; gh push -q origin main; slozka_startu; nova_session sess-s7; setup; [ $rc -eq 0 ] && ! printf '%s' "$o" | grep -qE '^(srovnani:|pozor: nová)' && ok || ko "start-pushnute: rc=$rc $o"
 
 echo "orchestrate-setup: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

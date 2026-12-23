@@ -3,8 +3,9 @@
 
 Běh nasazuje na zkušební slot a do main neslučuje; na produkci jde větev tímto krokem, zvlášť a jen se svolením majitele.
 Skript nástroj projektu jen pouští a čte: jeho jméno nezná (příkaz dostane `plan` v --prikaz a uloží ho do stavu kroku)
-a pokyny z jeho posledního řádku neprovádí, jen je předává (stdout, hlášení). <cwd> je kořen pracovní složky (složka,
-ve které leží docs/); nástroj se pouští v ní, proto skript pouštěj mimo sandbox.
+a pokyny z jeho posledního řádku neprovádí, jen je předává (stdout, hlášení). <cwd> je kořen pracovní složky, ve které běh
+skončil (leží v ní docs/ i doklady slotu; smí to být připojená složka gitu, main rozbalený mít nemusí); nástroj se pouští
+v ní, proto skript pouštěj mimo sandbox. Po povýšení může složka stát na odpojeném main a větev být smazaná.
 
 Použití:
   povyseni.py plan   <cwd> --prikaz '<příkaz povýšení>' (--zprava-text T | --zprava-soubor F) [--slot S]
@@ -22,7 +23,11 @@ Přepínače --slot, --zprava a --zapis přidává k příkazu krok sám: --prik
 už nese (i jako --zapis=…, v uvozovkách nebo uvnitř vnořeného příkazu shellu), končí kódem 2 a nic se nepustí: plán by
 jinak pustil zápis na produkci bez otázky a bez svolení.
 
-plan    Slot z --slot, jinak z docs/.dalkove/slot.json (jeho větev musí být aktuální větev). Zprávu sloučení zapíše do
+plan    Slot z --slot, jinak z docs/.dalkove/slot.json (jeho větev musí být aktuální větev). Není-li větev srovnaná
+        s hlavní (scripts/srovnani.py, prekazka: chybí jí commit, hlavní větev nese nepushnutý kód nebo ji musí srovnat
+        člověk, srovnání není dokončené nebo ověřené), nástroj nepustí: vypíše řádek `srovnani: <druh> · …`, zapíše hlášení
+        druhu zastaveni a stav zastaveno s důvodem jine (u druhu zastaveno vada, bez poznámky: čekáním ani srovnáním se
+        nevyřeší), kód 10. Povýšení samo nic neslučuje. Zprávu sloučení zapíše do
         docs/.dalkove/povyseni/zprava.txt (gitignorované místo: brána nástroje chce čistý strom) a pustí příkaz bez
         --zapis (strop 30 minut, po něm plán ukončí: nic nemění), výstup průběžně do docs/.dalkove/povyseni/plan.txt.
         Poslední řádek `povyseni: plan`: zapíše hlášení druhu povyseni-plan (řádek plánu, pod ním konec výstupu v bloku
@@ -37,7 +42,8 @@ otazka  Jen po úspěšném plánu a nad stejným commitem. Zapíše otázku dru
 zapis   Nástroj se --zapis pustí jen tehdy, když platí všechno: stav kroku s otázkou existuje, běh skončil, HEAD a větev
         jsou stejné jako při plánu a `dalkove.py odpoved <cwd> <N> --json` vrátí přijatou odpověď (prijato, oprava,
         uz-doruceno) s oprávněním produkce a klíčem ano. Jiný klíč je svolení neudělené; odmítnutá, vadná nebo chybějící
-        odpověď znamená čekat. Zápis se pouští nejvýš jednou na plán, výstup průběžně do
+        odpověď znamená čekat. Potom se znovu ptá, jestli je větev srovnaná s hlavní: když mezi plánem a svolením na hlavní
+        větev něco přibylo, končí jako plan (kód 10, řádek `srovnani: …`, hlášení, stav) a nástroj se nepustí. Zápis se pouští nejvýš jednou na plán, výstup průběžně do
         docs/.dalkove/povyseni/zapis.txt. Podle posledního řádku:
           hotovo bez „push selhal“   výsledek hotovo, kód 0
           hotovo s „push selhal“     výsledek hotovo-push-selhal, kód 0 (produkce je nasazená), výhrada push-selhal do stavu
@@ -47,6 +53,8 @@ zapis   Nástroj se --zapis pustí jen tehdy, když platí všechno: stav kroku 
         Po hotovo a hotovo-push-selhal pustí záznam o drženém slotu (`dalkove.py slot pust`) a do stavu kroku zapíše
         `uvolnit: <slot>`: slot projektu sám neuvolňuje, řádek `uvolneni slotu: …` nástroje jen zopakuje. Po castecne,
         zastaveno a neznamy zapíše hlášení druhu zastaveni (řádek, příloha zapis.txt) a stav zastaveno s důvodem vada.
+        Zastavil-li nástroj dřív, než větev sloučil, a větev přitom srovnaná není (na hlavní větev něco přibylo až po
+        kontrole), nesou hlášení, stav i řádek `srovnani: …` na stdout totéž co u kódu 10; kód zůstává 8.
         Stdout vždy `výsledek: <výsledek>` a `řádek: <poslední řádek>`; co se po zápisu nepovedlo zapsat přes
         dalkove.py, říká řádek `pozor:` a výsledek ani jeho kód to nemění.
         Zápis trvá desítky minut: pouštěj ho na pozadí. Nástroj se --zapis běží oddělený od kroku (dvojí fork: jeho
@@ -75,10 +83,11 @@ přebijí DEV_PIPELINE_POVYSENI_STROP_PLAN a DEV_PIPELINE_POVYSENI_STROP_ZAPIS (
 
 Návratové kódy: 0 v pořádku · 2 chybný vstup nebo nesplněná podmínka (nic se nepouští, hláška na stderr říká proč)
 · 3 dalkove.py selhal tam, kde na něm krok stojí (hlášení plánu, otázka, čtení odpovědi) · 5 plán neprošel · 6 zápis běží
-déle než strop čekání a běží dál (výsledek zatím není) · 7 castecne · 8 zastaveno · 9 neznamy · 130 krok přerušen signálem
-(plán je ukončen, zápis běží dál).
+déle než strop čekání a běží dál (výsledek zatím není) · 7 castecne · 8 zastaveno · 9 neznamy · 10 větev není srovnaná
+s hlavní větví · 130 krok přerušen signálem (plán je ukončen, zápis běží dál).
 """
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -102,7 +111,7 @@ LIDSKY = {"castecne": "částečně: část aplikací je na produkci, část ne"
           "zastaveno": "zastaveno",
           "neznamy": "bez závěrečného řádku nástroje, stav produkce není znám"}
 PRIJATE = ("prijato", "oprava", "uz-doruceno")
-POKYNY = "Pokyny z řádku jsou pro majitele; krok povýšení je sám neprovádí."
+POKYNY = "Pokyny z řádku jsou pro majitele; krok povýšení provede jen návrat nepushnutého sloučení, když jeho příkaz řádek nese."
 PREPINACE_KROKU = ("--zapis", "--slot", "--zprava")
 SIGNALY = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 ZDEDENE_FD_STROP = 65536
@@ -178,7 +187,7 @@ def vetev_a_commit(cwd):
     """(větev, commit) pracovní složky; chybí-li jedno, povýšení nemá nad čím stát."""
     vetev, commit = git(cwd, "symbolic-ref", "--short", "-q", "HEAD"), git(cwd, "rev-parse", "HEAD")
     if not commit:
-        chyba(2, f"{cwd} není git repozitář s commitem; povýšení se pouští v hlavní složce projektu na větvi, kterou slot vyzkoušel")
+        chyba(2, f"{cwd} není git repozitář s commitem; povýšení se pouští ve složce, ve které běh skončil, na větvi, kterou slot vyzkoušel")
     if not vetev:
         chyba(2, "HEAD není na větvi (odpojený HEAD); povýšení se pouští na větvi, kterou slot vyzkoušel")
     return vetev, commit
@@ -530,6 +539,37 @@ def jiny_krok(cwd, kdo):
 
 # ---------- příkazy ----------
 
+def prekazka_srovnani(cwd):
+    """(druh, věta), proč větev není srovnaná s hlavní, nebo None (scripts/srovnani.py)."""
+    spec = importlib.util.spec_from_file_location("srovnani_pro_povyseni", os.path.join(os.path.dirname(os.path.abspath(__file__)), "srovnani.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.prekazka(cwd, i_neoverene=True)
+
+
+def rada_srovnani(druh):
+    return ("Povýšit půjde, až hlavní větev nebude napřed: potom spusť plán znovu, větev případně nejdřív srovná `/dev-pipeline:orchestrate "
+            "srovnani`." if druh in ("ceka", "zastaveno") else
+            "Větev srovná a znovu vyzkouší na slotu `/dev-pipeline:orchestrate srovnani` v téže složce. Pak přijde nový plán a nová otázka na svolení.")
+
+
+def stav_srovnani(cwd, druh):
+    if druh == "zastaveno":
+        return ["stav", cwd, "zastaveno", "--duvod", "vada"]
+    return ["stav", cwd, "zastaveno", "--duvod", "jine", "--poznamka",
+            "čeká na hlavní větev" if druh == "ceka" else "čeká na srovnání s hlavní větví"]
+
+
+def ohlas_srovnani(cwd, vetev, druh, veta, uvod=""):
+    """Kód 10: hlášení a stav pro čtenáře mimo session; výsledek řekne i to, co se zapsat nepovedlo."""
+    print(f"srovnani: {druh} · {vetev}: {veta}")
+    text = f"Povýšení větve {vetev} čeká: {veta}. {uvod}{rada_srovnani(druh)}\n"
+    for args, vstup in ((["hlaseni", cwd, "--druh", "zastaveni"], text), (stav_srovnani(cwd, druh), None)):
+        kod, out, err = dalkove(args, vstup=vstup)
+        print(out.strip() if kod == 0 else f"pozor: {args[0]} se nepovedl zapsat ({duvod_dalkove(kod, out, err)})")
+    return 10
+
+
 def plan(cwd, argv):
     opt = volby(argv, jednou=("--prikaz", "--zprava-text", "--zprava-soubor", "--slot"))
     prikaz = (opt.get("--prikaz") or "").strip()
@@ -575,6 +615,9 @@ def plan(cwd, argv):
             chyba(2, f"plan: slot {drzeny.get('slot')} v docs/.dalkove/slot.json drží větev {drzeny.get('vetev')}, ne aktuální "
                      f"{vetev}; přepni na větev, kterou slot vyzkoušel, nebo dej --slot <jméno slotu>")
         slot = str(drzeny["slot"]).strip()
+    prekazka = prekazka_srovnani(cwd)
+    if prekazka:
+        return ohlas_srovnani(cwd, vetev, *prekazka)
     # Spuštěný plán ruší předchozí plán i s jeho otázkou: svolení k dřívějšímu plánu se na nový nepřenáší.
     for jmeno in ("stav.json", "beh-zapisu.json", "zapis.stderr.txt", "konec-zapisu.json", "zapis.zije"):
         smaz(v_kroku(cwd, jmeno))
@@ -701,7 +744,7 @@ def vyhodnot(cwd, st, dodatecne=False):
     else:
         vysledek = slovo if slovo in ("castecne", "zastaveno") else "neznamy"
     navratovka = (nacti_json(v_kroku(cwd, "konec-zapisu.json")) or {}).get("navratovka")
-    slot, pozor, hlaseni = st.get("slot"), [], None
+    slot, pozor, hlaseni, prekazka = st.get("slot"), [], None, None
 
     def volej(args, co, vstup=None):
         kod, out, err = dalkove(args, vstup=vstup)
@@ -718,11 +761,17 @@ def vyhodnot(cwd, st, dodatecne=False):
         text += f"```\n{radek or '(výstup nástroje je prázdný)'}\n```\n\n{POKYNY}\n"
         text += (f"\nNávratovka nástroje: {navratovka}.\n" if isinstance(navratovka, int) else
                  "\nZáznam o konci nástroje chybí: jeho proces nejspíš někdo ukončil zvenčí (zabitý proces, restart stroje).\n")
+        # Na hlavní větev smí něco přibýt i mezi kontrolou v zapis a bránou nástroje: ta drží, ale důvod řekne jen svými slovy.
+        # Po sloučení už o srovnání nejde, i kdyby na hlavní větev přibylo cokoli.
+        if vysledek == "zastaveno" and git(cwd, "rev-list", "-n", "1", str(st.get("commit")), "^refs/heads/main"):
+            prekazka = prekazka_srovnani(cwd)
+        if prekazka:
+            text += f"\nNic se nesloučilo a větev není srovnaná s hlavní: {prekazka[1]}. {rada_srovnani(prekazka[0])}\n"
         if dodatecne:
             text += "\nVýsledek je vyhodnocen dodatečně z výstupu nástroje: krok, který zápis spustil, na jeho konec nedočkal.\n"
         hlaseni = cislo(volej(["hlaseni", cwd, "--druh", "zastaveni", "--soubor", f"{od_korene('zapis.txt')}|výstup povýšení"],
                               "hlášení o zastavení", vstup=text), "hlášení")
-        volej(["stav", cwd, "zastaveno", "--duvod", "vada"], "zápis stavu zastaveno")
+        volej(stav_srovnani(cwd, prekazka[0]) if prekazka else ["stav", cwd, "zastaveno", "--duvod", "vada"], "zápis stavu zastaveno")
     st.update({"vysledek": vysledek, "radek": radek, "navratovka": navratovka if isinstance(navratovka, int) else None,
                "kdy_zapisu": ted()})
     if vysledek in ("hotovo", "hotovo-push-selhal"):
@@ -733,6 +782,8 @@ def vyhodnot(cwd, st, dodatecne=False):
     pripoj_stderr(cwd, "zapis")
     print(f"výsledek: {vysledek}")
     print(f"řádek: {radek or '(výstup nástroje je prázdný)'}")
+    if prekazka:
+        print(f"srovnani: {prekazka[0]} · {st.get('vetev')}: {prekazka[1]}")
     uvolneni = [r.strip() for r in vystup.splitlines() if r.strip().startswith("uvolneni slotu:")]
     if uvolneni and "uvolnit" in st:
         print(uvolneni[-1])
@@ -807,6 +858,10 @@ def zapis(cwd, argv):
     over_stejny_commit(cwd, st)
     over_prikaz(str(st.get("prikaz") or ""), "zapis (příkaz uložený plánem; pusť plán znovu)")
     over_svoleni(cwd, st)
+    # Svolení mohlo přijít hodiny po plánu: co mezitím přibylo na hlavní větev, by nástroj odmítl až po spuštění, a jen svými slovy.
+    prekazka = prekazka_srovnani(cwd)
+    if prekazka:
+        return ohlas_srovnani(cwd, st["vetev"], *prekazka, uvod="Svolení se nepoužilo, na produkci se nic nezměnilo. ")
     # Záznam o spuštění vzniká výlučným založením souboru před nástrojem: zápis, o kterém se rozhodlo, se podruhé
     # nepustí, ani když krok vzápětí skončí. Číslo skupiny procesů do něj zapíše prostředník, než nástroj vznikne.
     zaznam = {"verze": VERZE, "pgid": None, "od": ted()}

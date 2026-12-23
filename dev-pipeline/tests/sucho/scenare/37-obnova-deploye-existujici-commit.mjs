@@ -2,7 +2,7 @@
 // fix(security) z přerušeného běhu může už existovat; ostatní fáze tu větu nemají (necommitují).
 import { argsStavby, kontrola } from '../stuby.mjs'
 
-const VETA = 'může už existovat (git log --grep): nový nedělej, vrať jejich hashe'
+const VETA = 'může už existovat (git log --first-parent --grep): nový nedělej, vrať jejich hashe'
 
 export default {
   nazev: 'obnova deploye: commit z přerušeného běhu',

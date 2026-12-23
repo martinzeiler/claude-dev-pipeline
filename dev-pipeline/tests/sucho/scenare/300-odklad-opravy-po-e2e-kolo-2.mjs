@@ -43,7 +43,7 @@ export default {
     const os = o.jeden('obnova-stav:řez 05')
     o.pole(os, ['e2e_kolo1', 'oprava_po_e2e'], 'OBNOVA_STAV'); o.obsahuje(os, 'e2e_kolo1 a oprava_po_e2e z téhož souboru celé a beze změny', 'obnova-stav vrací verdikty kola 1')
     const d = o.jeden('deploy:řez 05:2')
-    for (const t of [Z, '(oprava po E2E)', 'apps/sucho/automat.ts', 'může už existovat (git log --grep)']) o.obsahuje(d, t)
+    for (const t of [Z, '(oprava po E2E)', 'apps/sucho/automat.ts', 'může už existovat (git log --first-parent --grep)']) o.obsahuje(d, t)
     o.neobsahuje(d, '„po E2E“ do ní nepiš', 'zákaz „po E2E“ (E2E už proběhlo)')
     const e2 = o.jeden('e2e:řez 05:2')
     o.obsahuje(e2, 'přeměř VÝHRADNĚ kritéria, která v kole 1 selhala: AK3 Automat výmazu: 500 na /zbytky; u ostatních kritérií jen ověř', 'verifikátor dostane jen kritérium FAIL')

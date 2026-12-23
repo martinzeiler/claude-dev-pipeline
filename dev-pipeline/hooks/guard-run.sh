@@ -16,6 +16,8 @@
 # v .serena/project.yml. Obrázek nad DEV_PIPELINE_IMAGE_MAX_BYTES (výchozí 400 kB) nečtou celý: snímky se srovnávají
 # skriptem a čte se zmenšený náhled. Opakované čtení téhož úseku a měření čtení hlídá hlidac-kontextu.sh.
 # Subagenti nepouštějí čekací smyčku bez stropu (until nebo while se sleep bez počitadla, času ani break).
+# Zápis subagentů posuzuje guard_zapis.py: relativní zápis po `cd` do neexistující složky dopadne do projektu (všichni), agent
+# PRD a jeho kontrola píšou v projektu jen dokumenty.
 # Všichni v běhu: do docs/reviews/ nepíšou skripty (pomocný skript patří do scratchpadu agenta) a do auto-paměti
 # Claude Code (<config>/projects/*/memory/) nezapisují: rozhodnutí patří do vize-spory, stav do journalu.
 # Fail-open: cokoli nejednoznačného projde. Deny = JSON permissionDecision, exit 0.
@@ -25,8 +27,8 @@ input=$(cat)
 j() { printf '%s' "$input" | jq -r "$1 // empty" 2>/dev/null; }
 # Jedno volání jq pro hlavičku (příkaz s novými řádky jako \x1e): hook běží u každého nástroje v běhu a každé jq stojí
 # ~10 ms; session z markeru čte sed, marker je jednořádkový JSON hooku prompt-submit.
-IFS=$'\037' read -r tool sid agent_id cwd cmd0 fp0 off0 lim0 <<EOF
-$(printf '%s' "$input" | jq -r '[.tool_name, .session_id, .agent_id, .cwd, ((.tool_input.command? // "") | tostring | gsub("\n"; "\u001e")), (.tool_input.file_path? // ""), (.tool_input.offset? // ""), (.tool_input.limit? // "")] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)
+IFS=$'\037' read -r tool sid agent_id cwd cmd0 fp0 off0 lim0 typ0 <<EOF
+$(printf '%s' "$input" | jq -r '[.tool_name, .session_id, .agent_id, .cwd, ((.tool_input.command? // "") | tostring | gsub("\n"; "\u001e")), (.tool_input.file_path? // ""), (.tool_input.offset? // ""), (.tool_input.limit? // ""), .agent_type] | map(. // "" | tostring) | join("\u001f")' 2>/dev/null)
 EOF
 proj="${CLAUDE_PROJECT_DIR:-$cwd}"
 marker="$proj/docs/.orchestrator-run"
@@ -540,6 +542,46 @@ image_reason() {
   printf 'Obrázek %s má %s kB. Celé velké obrázky se nečtou: snímky porovnej skriptem (rozměry, hash, compare z ImageMagick, když je) a obrázek čti jen při neshodě nebo když kritérium žádá vizuální posouzení; před čtením ho zmenši na nejvýš 1 000 px (sips -Z 1000 na macOS, magick jinde) a čti náhled.' "$1" "$((IMG_BYTES / 1024))"
 }
 
+# Kam subagent zapíše: předfiltr bez podprocesů, rozbor příkazu dělá guard_zapis.py (týž lexer jako guard tajemství).
+ZAPIS_PRD=0
+case "${typ0:-}" in dev-pipeline:prd|dev-pipeline:prd-check) ZAPIS_PRD=1 ;; esac
+RE_CD='(^|[;&|({]|'"$NL"')[[:space:]]*cd[[:space:]]+("[^"]*"|'"'[^']*'"'|[^[:space:];&|)]+)'
+# Příkaz s `cd`, u kterého nejde bez rozboru říct, že složka existuje.
+cd_nejiste() {
+  local r=$1 d
+  case "$r" in *"cd "*[\;"$NL"]*) ;; *) return 1 ;; esac
+  while [[ $r =~ $RE_CD ]]; do
+    d=${BASH_REMATCH[2]}; r=${r#*"${BASH_REMATCH[0]}"}
+    d=${d#[\"\']}; d=${d%[\"\']}
+    case "$d" in *'$'*|*'`'*) return 0 ;; esac
+    [ -d "$(abspath "$d")" ] || return 0
+  done
+  return 1
+}
+sub_zapis() {
+  local r=$1 v
+  r=${r//2>&1/}; r=${r//>\/dev\/null/}; r=${r//> \/dev\/null/}
+  case "$r" in
+    *">"*|*"tee "*|*"touch "*|*"mkdir "*|*"cp "*|*"mv "*|*"ln "*|*"install "*|*"rsync "*|*"ditto "*|*" -"[ip]*|*"of="*|*"open("*|*"writeFile"*|*"appendFile"*|*".write_"*) ;;
+    *) return 0 ;;
+  esac
+  [ "$ZAPIS_PRD" = 1 ] || cd_nejiste "$1" || return 0
+  v=$(printf '%s' "$input" | CLAUDE_PROJECT_DIR="$proj" python3 -I "$plugin_root/hooks/guard_zapis.py" 2>/dev/null)
+  [ -n "$v" ] && deny "$v"
+  return 0
+}
+# Nástroje Write a Edit agenta PRD: tytéž cesty jako POVOLENE v guard_zapis.py.
+prd_write_ok() {
+  local p; p=$(abspath "$1")
+  case "$p" in
+    */../*) return 1 ;;
+    "$proj"/docs/.vyhled/*|"$proj"/docs/prd/*|"$proj"/docs/e2e/*|"$proj"/docs/reviews/*|"$proj"/docs/vize-spory.md) return 0 ;;
+    "$proj"/*) return 1 ;;
+  esac
+  return 0
+}
+PRD_WRITE="Agent PRD píše v projektu jen do docs/.vyhled/, docs/prd/, docs/e2e/, docs/reviews/ a docs/vize-spory.md. Vedle něj se staví jiný řez a jeho kontrola i nasazení chtějí strom beze změny; pomocný soubor patří do scratchpadu."
+
 case "$tool" in
   Write|Edit|MultiEdit|NotebookEdit)
     fp=$(j '.tool_input.file_path // .tool_input.notebook_path'); [ -n "$fp" ] && is_verify_marker_path "$fp" && deny "$VERIFY_MARK"
@@ -568,7 +610,11 @@ if [ -z "$agent_id" ]; then
 else
   case "$tool" in
     Read) sub_read ;;
-    Bash) [ -n "$cmd" ] && sub_bash "$cmd" ;;
+    Bash) [ -n "$cmd" ] && sub_zapis "$cmd" && sub_bash "$cmd" ;;
+    Write|Edit|MultiEdit|NotebookEdit)
+      if [ "$ZAPIS_PRD" = 1 ]; then
+        fp=$(j '.tool_input.file_path // .tool_input.notebook_path'); [ -n "$fp" ] && ! prd_write_ok "$fp" && deny "$PRD_WRITE (soubor: $fp)"
+      fi ;;
   esac
 fi
 exit 0

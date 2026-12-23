@@ -22,7 +22,7 @@ j() { jq -c "$1" "$2" 2>/dev/null; }
 radek() { printf '%s\n' "$1" | sed -n "${2}p"; }
 
 # Podvržený nástroj povýšení: <příkaz> povys --slot <slot> --zprava <soubor> [--zapis]. Tvar výstupu drží skutečný nástroj
-# projektu (řádky vetev:, push:, uvolneni slotu:, povyseni:). Běh bez --zapis řídí PODVRH_PLAN, běh se --zapis PODVRH_ZAPIS;
+# projektu (řádky vetev:, BRÁNA:, zmenena:, slouceni:, slouceno:, push:, uvolneni slotu:, povyseni: a jeho návratovky). Běh bez --zapis řídí PODVRH_PLAN, běh se --zapis PODVRH_ZAPIS;
 # každé volání připíše své argumenty do $PODVRH_LOG. hotovo opravdu sloučí větev do main se zprávou ze souboru --zprava.
 # Scénář ceka zapíše svůj pid do $PODVRH_BEZI a čeká na soubor $PODVRH_POKRACUJ (nejdéle 30 s).
 cat > "$tmp/nastroj.sh" <<'EOF'
@@ -38,20 +38,23 @@ vetev=$(git symbolic-ref --short -q HEAD); c=$(git rev-parse --short HEAD)
 echo "vetev: $vetev · commit $c · slot $slot"
 hotovo() { # dovětek řádku povyseni:, řádek pushe
   git switch -q main && git merge -q --no-ff -F "$zprava" "$vetev" && git branch -q -d "$vetev" || { echo "povyseni: zastaveno · sloučení selhalo"; exit 1; }
+  echo "slouceno: $vetev do main · $(git rev-parse --short HEAD) (strom shodný s $c)"
   echo "nasazeni: hotovo · api · production · tag $c-t1"; echo "nasazeni: hotovo · web · production · tag $c-t1"
   echo "$2"; echo "uvolneni slotu: node scripts/slot/slot.mjs uvolni $slot --zapis"
   echo "povyseni: hotovo · api $c-t1, web $c-t1 · main $(git rev-parse --short HEAD)$1"
 }
 if [ "$rezim" = plan ]; then
   case "${PODVRH_PLAN:-plan}" in
-    plan|varovani|ceka)
+    plan|varovani|ceka|posun-main)
+      if [ "${PODVRH_PLAN:-plan}" = posun-main ]; then p=$(git rev-parse --short main); git update-ref refs/heads/main refs/remotes/origin/main; echo "main: posunut vpřed na GitHub · $p → $(git rev-parse --short main)"; fi
       if [ "${PODVRH_PLAN:-plan}" = ceka ]; then echo $$ > "$PODVRH_BEZI"; for i in $(seq 1 300); do [ -e "$PODVRH_POKRACUJ" ] && break; sleep 0.1; done; fi
-      echo "api: produkce $c-p1 · slot $c-s1 · změněná"; echo "web: produkce $c-p1 · slot $c-s1 · změněná"
+      for a in api web; do echo "zmenena: $a · produkce 0a1b2c3d (tag 0a1b2c3d-p1) → slot $c (tag $c-s1)"; done
+      echo "nezmenena: admin · produkce 0a1b2c3d (tag 0a1b2c3d-p1) · slot $c (tag $c-s1)"
       echo "slouceni: $vetev do main (git merge --no-ff), commitů: 1"; echo "  $c feat: řez 01"
       echo "povyseni: plan · změněné api, web · s --zapis se $vetev sloučí do main a nasadí api, web"
       [ "${PODVRH_PLAN:-plan}" = varovani ] && echo "(node:4242) ExperimentalWarning: nástroj varuje až po svém posledním řádku" >&2
       exit 0;;
-    zastaveno) echo "vada: strom není čistý"; echo "vada: chybí doklad pnpm check pro commit $c"; echo "povyseni: zastaveno · brána neprošla (vad: 2)"; exit 1;;
+    zastaveno) echo "BRÁNA: strom není čistý"; echo "BRÁNA: chybí doklad pnpm check pro commit $c"; echo "povyseni: zastaveno · brána neprošla (vad: 2)"; exit 1;;
     bez-radku) echo "čtu stav produkce"; echo "Error: fetch failed" >&2; exit 1;;
     dlouhy) for i in $(seq 1 400); do echo "řádek výstupu $i s textem navíc, aby byl výstup plánu delší než strop hlášení"; done
       echo "povyseni: plan · změněné api · s --zapis se $vetev sloučí do main a nasadí api"; exit 0;;
@@ -61,10 +64,17 @@ fi
 case "${PODVRH_ZAPIS:-hotovo}" in
   hotovo) hotovo "" "push: hotovo · main je na GitHubu"; exit 0;;
   hotovo-push-selhal) hotovo "; push selhal, pushni main ručně" "push: selhal · git push origin main skončil 1; ověř, že main je na GitHubu, a pushni ručně"; exit 1;;
+  worktree) git switch -q --detach main && git merge -q --no-ff -F "$zprava" "$vetev" && git update-ref refs/heads/main HEAD && git branch -q -D "$vetev"
+    echo "povyseni: hotovo · api $c-t1 · main $(git rev-parse --short HEAD)"; exit 0;;
   castecne) echo "nasazeni: hotovo · api · production · tag $c-t1"; echo "nasazeni: vraceno · web · production · zkouška po přepnutí selhala"
     echo "push: hotovo · main je na GitHubu"; echo "povyseni: castecne · nasazeno api $c-t1, nenasazeno web · web vraceno"; exit 1;;
   zastaveno-1) echo "povyseni: zastaveno · brána neprošla (vad: 1)"; exit 1;;
   zastaveno-2) echo "povyseni: zastaveno · chybí doklad slotu pro web"; exit 2;;
+  main-se-pohnul) git branch -q -f main "$PODVRH_MAIN"   # na main přibylo až po kontrole kroku; brána chce main ve větvi jako skutečná
+    git merge-base --is-ancestor main HEAD || { echo "BRÁNA: větev neobsahuje main ($(git rev-parse --short main))"; echo "povyseni: zastaveno · brána neprošla (vad: 1)"; exit 1; };;
+  slouceno-zastaveno) git switch -q main && git merge -q --no-ff -F "$zprava" "$vetev"; m=$(git rev-parse --short HEAD)
+    echo "slouceno: $vetev do main · $m (strom shodný s $c)"; echo "nasazeni: vraceno · api · production · zkouška před přepnutím selhala"
+    echo "povyseni: zastaveno · api: vraceno, nic se nenasadilo; main $m se nepushnul a větev $vetev zůstala (sloučení je jen místně: nasazení zopakuješ z main, nebo ho vrátíš \`node scripts/provoz/nasad.mjs vrat-slouceni --slouceni $m --vetev $vetev\`)"; exit 1;;
   bez-radku) echo "nasazeni: hotovo · api · production · tag $c-t1"; exit 1;;
   radek-uprostred) echo "povyseni: hotovo · api $c-t1 · main $c"; echo "uklid: dočasné soubory smazány"; exit 0;;
   plan) echo "povyseni: plan · změněné api · s --zapis se $vetev sloučí do main a nasadí api"; exit 0;;
@@ -136,7 +146,7 @@ printf '%s\n' "$t" | grep -qxF "$PLAN_RADEK" && printf '%s\n' "$t" | grep -q 'v�
 novy
 o=$(PODVRH_PLAN=zastaveno plan_ok); rc=$?
 [ $rc -eq 5 ] && [ "$(radek "$o" 1)" = 'plán neprošel: povyseni: zastaveno · brána neprošla (vad: 2)' ] && [ "$(radek "$o" 2)" = 'výstup: docs/.dalkove/povyseni/plan.txt (návratovka nástroje 1)' ] && ok || ko "plan-zastaveno: rc=$rc $o"
-[ ! -e "$kr/stav.json" ] && [ "$(hlaseni)" = 0 ] && grep -q '^vada: strom není čistý$' "$kr/plan.txt" && ! printf '%s' "$o" | grep -q '^pozor:' && ok || ko "plan-zastaveno-nic-nezapsal: $(ls "$kr") $o"
+[ ! -e "$kr/stav.json" ] && [ "$(hlaseni)" = 0 ] && grep -q '^BRÁNA: strom není čistý$' "$kr/plan.txt" && ! printf '%s' "$o" | grep -q '^pozor:' && ok || ko "plan-zastaveno-nic-nezapsal: $(ls "$kr") $o"
 # složka, kterou git neignoruje (session se neregistrovala): neprošlý plán to řekne, brána vidí soubory kroku jako špinavý strom
 : > "$proj/.git/info/exclude"
 o=$(PODVRH_PLAN=zastaveno plan_ok); rc=$?; [ $rc -eq 5 ] && radek "$o" 3 | grep -q '^pozor: docs/.dalkove/ git neignoruje, brána nástroje proto vidí soubory kroku jako špinavý strom' && ok || ko "plan-zastaveno-neignorovana-slozka: rc=$rc $o"
@@ -164,6 +174,33 @@ novy; echo '{"session_id":"sess-beh"}' > "$proj/docs/.orchestrator-run"
 o=$(plan_ok); rc=$?
 [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'povyseni.py: docs/.orchestrator-run existuje: v této složce ještě neskončil běh' && [ ! -s "$log" ] && [ ! -e "$kr" ] && ok || ko "plan-s-markerem: rc=$rc $o"
 
+# 3b. větvi chybí hlavní větev (mezitím se povýšil jiný běh): kód 10, nástroj se nepustí, hlášení druhu zastaveni a stav zastaveno
+# s důvodem jine. Commit sloučení téže větve, který zbyl na main po zastaveném povýšení, jiný běh není: rozhoduje nástroj
+novy; git -C "$proj" switch -q main; echo c > "$proj/c.txt"; git -C "$proj" add c.txt; git -C "$proj" commit -qm 'jiný běh'; jiny=$(git -C "$proj" rev-parse HEAD); git -C "$proj" switch -q vize/x
+o=$(plan_ok); rc=$?
+[ $rc -eq 10 ] && [ "$(radek "$o" 1)" = "srovnani: nutne · vize/x: větev nemá commit ${jiny:0:12} hlavní větve, mezitím se povýšil jiný běh" ] && [ ! -s "$log" ] && [ ! -e "$kr/stav.json" ] && ok || ko "plan-bez-hlavni-vetve: rc=$rc $o"
+[ "$(j '[.druh, (.text | contains("/dev-pipeline:orchestrate srovnani"))]' "$proj/docs/.dalkove/hlaseni/0001.json")" = '["zastaveni",true]' ] && [ "$(j '[.stav, .duvod]' "$proj/docs/.dalkove/stav.json")" = '["zastaveno","jine"]' ] && ok || ko "plan-bez-hlavni-vetve-hlaseni: $(cat "$proj/docs/.dalkove/stav.json")"
+novy; git -C "$proj" switch -q main; git -C "$proj" merge -q --no-ff -m "$ZPRAVA" vize/x; git -C "$proj" switch -q vize/x
+o=$(plan_ok); rc=$?; [ $rc -eq 0 ] && [ -s "$log" ] && ok || ko "plan-vlastni-slouceni-na-main: rc=$rc $o"
+# main nese nepushnutý commit jiného běhu: srovnat zatím není s čím, plán se zopakuje. Commitnuté, ale neověřené srovnání se nepovýší.
+novy; git clone -q --bare "$proj" "$tmp/pv.git"; git -C "$proj" remote add origin "$tmp/pv.git"; git -C "$proj" switch -q main; echo c > "$proj/c.txt"; git -C "$proj" add c.txt; git -C "$proj" commit -qm 'jiný běh'; jiny=$(git -C "$proj" rev-parse HEAD); git -C "$proj" switch -q vize/x
+o=$(plan_ok); rc=$?; [ $rc -eq 10 ] && radek "$o" 1 | grep -q '^srovnani: ceka · vize/x: main nese nepushnuté commity (1): [0-9a-f]* jiný běh · ' && [ ! -s "$log" ] && [ "$(j '[.text | contains("spusť plán znovu"), contains("jiný běh")]' "$proj/docs/.dalkove/hlaseni/0001.json")" = '[true,true]' ] && ok || ko "plan-ceka: rc=$rc $o"
+# nepushnutá vize na main (jen docs/): není na co čekat, větev se s ní srovná
+git -C "$proj" push -q origin main; git -C "$proj" switch -q -c zkouska; git -C "$proj" merge -q --no-ff -m m main; git -C "$proj" switch -q main; mkdir -p "$proj/docs/vize"; echo '# c' > "$proj/docs/vize/c.md"; git -C "$proj" add -f docs/vize/c.md; git -C "$proj" commit -qm 'vize: c'; git -C "$proj" switch -q vize/x; pred=$(git -C "$proj" rev-parse HEAD); git -C "$proj" merge -q --ff-only zkouska
+o=$(plan_ok); rc=$?; [ $rc -eq 10 ] && radek "$o" 1 | grep -q '^srovnani: nutne · vize/x: větev nemá commit [0-9a-f]* hlavní větve, mezitím v ní přibyly dokumenty$' && [ "$(j '.text | contains("/dev-pipeline:orchestrate srovnani")' "$proj/docs/.dalkove/hlaseni/0002.json")" = true ] && ok || ko "plan-jen-docs: rc=$rc $o"
+git -C "$proj" reset -q --hard "$pred"; git -C "$proj" branch -q -f main "$jiny"
+git -C "$proj" merge -q --no-ff -m 'merge: srovnání' main; sl=$(git -C "$proj" rev-parse HEAD)
+jq -n --arg p "$pred" --arg m "$jiny" '{vetev:"vize/x", pred:$p, main:$m, overit:true, dokonceno:true}' > "$proj/docs/.dalkove/srovnani.json"
+o=$(plan_ok); rc=$?; [ $rc -eq 10 ] && radek "$o" 1 | grep -q "^srovnani: neovereno · vize/x: sloučení ${sl:0:8} " && [ ! -s "$log" ] && ok || ko "plan-neovereno: rc=$rc $o"
+jq -n --arg c "${sl:0:12}" '{overeno:$c}' > "$proj/docs/.dalkove/vysledek-srovnani.json"; o=$(plan_ok); rc=$?; [ $rc -eq 0 ] && [ -s "$log" ] && ok || ko "plan-overeno: rc=$rc $o"
+
+# na main zůstalo nedokončené povýšení téže větve a nad ním git pull: nástroj by odmítl, spraví to jen člověk. Řádek nese pokyn, stav vadu
+# bez poznámky, takže se plán ani srovnání samy neopakují
+novy; git clone -q --bare "$proj" "$tmp/pp.git"; git -C "$proj" remote add origin "$tmp/pp.git"; git clone -q -b main "$tmp/pp.git" "$tmp/pp"; echo c > "$tmp/pp/c.txt"; git -C "$tmp/pp" add c.txt; git -C "$tmp/pp" -c user.name=t -c user.email=t@t commit -qm 'jiný běh'; git -C "$tmp/pp" push -q origin main
+git -C "$proj" switch -q main; git -C "$proj" merge -q --no-ff -m "$ZPRAVA" vize/x; git -C "$proj" pull -q --no-rebase --no-edit origin main; git -C "$proj" switch -q vize/x; o=$(plan_ok); rc=$?
+[ $rc -eq 10 ] && radek "$o" 1 | grep -q '^srovnani: zastaveno · vize/x: main nese nedokončené povýšení téhle větve (.*; main musí srovnat člověk: ' && [ ! -s "$log" ] && [ ! -e "$kr/stav.json" ] && ok || ko "plan-main-rucne: rc=$rc $o"
+[ "$(j '[.druh, (.text | contains("až hlavní větev nebude napřed: potom spusť plán znovu"))]' "$proj/docs/.dalkove/hlaseni/0001.json")" = '["zastaveni",true]' ] && [ "$(j '[.stav, .duvod, .poznamka]' "$proj/docs/.dalkove/stav.json")" = '["zastaveno","vada",""]' ] && ok || ko "plan-main-rucne-stav: $(cat "$proj/docs/.dalkove/hlaseni/0001.json" "$proj/docs/.dalkove/stav.json")"
+
 # 4. slot: z --slot, jinak z docs/.dalkove/slot.json, jehož větev je aktuální větev; bez slotu kód 2
 novy; rm "$proj/docs/.dalkove/slot.json"
 o=$(plan_ok); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'slot není znám' && [ ! -s "$log" ] && ok || ko "plan-bez-slotu: rc=$rc $o"
@@ -184,7 +221,7 @@ printf 'Merge vize/x\n\nDva odstavce zprávy.\n' > "$tmp/zprava-sloučení.txt"
 o=$(pv plan "$proj" --prikaz "$PRIKAZ" --zprava-soubor "$tmp/zprava-sloučení.txt"); rc=$?
 [ $rc -eq 0 ] && cmp -s "$tmp/zprava-sloučení.txt" "$kr/zprava.txt" && ok || ko "plan-zprava-soubor: rc=$rc $o"
 mkdir -p "$tmp/bez-docs"; o=$(pv plan "$tmp/bez-docs" --prikaz "$PRIKAZ" --zprava-text x); [ $? -eq 2 ] && printf '%s' "$o" | grep -q '/docs neexistuje' && ok || ko "plan-bez-docs: $o"
-mkdir -p "$tmp/bez-gitu/docs"; o=$(cd "$tmp/bez-gitu" && GIT_CEILING_DIRECTORIES="$tmp" pv plan "$tmp/bez-gitu" --prikaz "$PRIKAZ" --zprava-text x --slot zk1); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'není git repozitář' && ok || ko "plan-bez-gitu: $o"
+mkdir -p "$tmp/bez-gitu/docs"; o=$(cd "$tmp/bez-gitu" && GIT_CEILING_DIRECTORIES="$tmp" pv plan "$tmp/bez-gitu" --prikaz "$PRIKAZ" --zprava-text x --slot zk1); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'není git repozitář s commitem; povýšení se pouští ve složce, ve které běh skončil' && ok || ko "plan-bez-gitu: $o"
 
 # 5b. příkaz, který už nese přepínač kroku (--zapis, --slot, --zprava; i s hodnotou za rovnítkem, v uvozovkách, složený
 # z uvozovek nebo ve vnořeném příkazu shellu): kód 2 a nástroj se vůbec nepustí. Plán by jinak zapisoval na produkci bez
@@ -302,10 +339,10 @@ c=$(j '.commit' "$kr/stav.json" | tr -d '"' | cut -c1-7)
 [ $rc -eq 7 ] && [ "$o" = "výsledek: castecne
 řádek: povyseni: castecne · nasazeno api $c-t1, nenasazeno web · web vraceno
 hlášení 0002
-pozor: pokyny z řádku jsou pro majitele; krok povýšení je sám neprovádí" ] && ok || ko "zapis-castecne: rc=$rc $o"
+pozor: pokyny z řádku jsou pro majitele; krok povýšení provede jen návrat nepushnutého sloučení, když jeho příkaz řádek nese" ] && ok || ko "zapis-castecne: rc=$rc $o"
 h="$proj/docs/.dalkove/hlaseni/0002.json"; t=$(jq -r '.text' "$h")
 [ "$(j '[.druh, .soubory[0].cesta]' "$h")" = '["zastaveni","docs/.dalkove/povyseni/zapis.txt"]' ] && printf '%s\n' "$t" | grep -qxF "povyseni: castecne · nasazeno api $c-t1, nenasazeno web · web vraceno" \
-  && printf '%s\n' "$t" | grep -qx 'Pokyny z řádku jsou pro majitele; krok povýšení je sám neprovádí.' && printf '%s\n' "$t" | grep -q 'Povýšení slotu `zk1` na produkci (větev `vize/x`) skončilo: částečně' \
+  && printf '%s\n' "$t" | grep -qx 'Pokyny z řádku jsou pro majitele; krok povýšení provede jen návrat nepushnutého sloučení, když jeho příkaz řádek nese.' && printf '%s\n' "$t" | grep -q 'Povýšení slotu `zk1` na produkci (větev `vize/x`) skončilo: částečně' \
   && printf '%s\n' "$t" | grep -qx 'Návratovka nástroje: 1.' && ok || ko "zapis-castecne-hlaseni: $(cat "$h")"
 [ "$(j '[.stav, .duvod, .slot, .hlaseni]' "$proj/docs/.dalkove/stav.json")" = '["zastaveno","vada","zk1","0002"]' ] && [ -e "$proj/docs/.dalkove/slot.json" ] && [ "$(j '[.vysledek, has("uvolnit"), .hlaseni_zapisu]' "$kr/stav.json")" = '["castecne",false,"0002"]' ] && ok || ko "zapis-castecne-stav: $(cat "$proj/docs/.dalkove/stav.json") $(cat "$kr/stav.json")"
 o=$(pv zapis "$proj"); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'povýšení už proběhlo: castecne' && [ "$(zapisu)" = 1 ] && [ "$(hlaseni)" = 2 ] && ok || ko "zapis-castecne-podruhe: rc=$rc $o"
@@ -320,6 +357,44 @@ for v in 1 2; do
   [ $rc -eq 8 ] && [ "$(radek "$o" 1)" = 'výsledek: zastaveno' ] && radek "$o" 2 | grep -q '^řádek: povyseni: zastaveno · ' && [ "$(j '[.stav, .duvod]' "$proj/docs/.dalkove/stav.json")" = '["zastaveno","vada"]' ] \
     && [ "$(j '.druh' "$proj/docs/.dalkove/hlaseni/0002.json")" = '"zastaveni"' ] && [ "$(j '.vysledek' "$kr/stav.json")" = '"zastaveno"' ] && [ -e "$proj/docs/.dalkove/slot.json" ] && ok || ko "zapis-zastaveno-$v: rc=$rc $o"
 done
+# 17b. nepushnuté sloučení: příkaz návratu zůstane v řádku celý (stdout, hlášení i výstup), krok sám main nevrací a větev i slot nechá
+se_svolenim; o=$(PODVRH_ZAPIS=slouceno-zastaveno pv zapis "$proj"); rc=$?; m=$(git -C "$proj" rev-parse --short main)
+vrat="node scripts/provoz/nasad.mjs vrat-slouceni --slouceni $m --vetev vize/x"
+[ $rc -eq 8 ] && radek "$o" 2 | grep -qF "\`$vrat\`)" && jq -r .text "$proj/docs/.dalkove/hlaseni/0002.json" | grep -qF "\`$vrat\`)" && [ "$(git -C "$proj" log -1 --format=%s main)" = "$ZPRAVA" ] && git -C "$proj" show-ref -q --verify refs/heads/vize/x && [ -e "$proj/docs/.dalkove/slot.json" ] && ok || ko "zapis-nepushnute-slouceni: rc=$rc $o"
+# 17c. na main něco přibylo mezi plánem a svolením: jako plán kód 10 se srovnáním, nástroj se nepustí a nic po něm nezbude;
+# když se main vrátí tam, kde byl při plánu, svolení platí dál
+pohni() { # commit $1 (cesta souboru) nad main bez přepnutí složky; vypíše ho
+  git -C "$proj" worktree add -q --detach "$proj.wt" main; mkdir -p "$(dirname "$proj.wt/$1")"; echo c > "$proj.wt/$1"; git -C "$proj.wt" add -f "$1"; git -C "$proj.wt" commit -qm "$1"
+  git -C "$proj.wt" rev-parse HEAD; git -C "$proj" worktree remove --force "$proj.wt"
+}
+for v in 'docs/vize/c.md|mezitím v ní přibyly dokumenty' 'c.txt|mezitím se povýšil jiný běh'; do
+  se_svolenim; pred=$(git -C "$proj" rev-parse main); jiny=$(pohni "${v%|*}"); git -C "$proj" branch -q -f main "$jiny"
+  o=$(pv zapis "$proj"); rc=$?; t=$(jq -r .text "$proj/docs/.dalkove/hlaseni/0002.json")
+  [ $rc -eq 10 ] && [ "$(radek "$o" 1)" = "srovnani: nutne · vize/x: větev nemá commit ${jiny:0:12} hlavní větve, ${v#*|}" ] && [ "$(zapisu)" = 0 ] && [ ! -e "$kr/beh-zapisu.json" ] && [ ! -e "$kr/zapis.txt" ] && [ "$(j .vysledek "$kr/stav.json")" = null ] && ok || ko "zapis-main-napred ${v%|*}: rc=$rc $o"
+  printf '%s' "$t" | grep -q 'Svolení se nepoužilo, na produkci se nic nezměnilo\. Větev srovná .*`/dev-pipeline:orchestrate srovnani`' && [ "$(j '[.stav, .duvod, .poznamka]' "$proj/docs/.dalkove/stav.json")" = '["zastaveno","jine","čeká na srovnání s hlavní větví"]' ] && ok || ko "zapis-main-napred-hlaseni ${v%|*}: $t $(cat "$proj/docs/.dalkove/stav.json")"
+done
+git -C "$proj" branch -q -f main "$pred"; o=$(pv zapis "$proj"); rc=$?; [ $rc -eq 0 ] && [ "$(radek "$o" 1)" = 'výsledek: hotovo' ] && [ "$(zapisu)" = 1 ] && ok || ko "zapis-main-zpatky: rc=$rc $o"
+# místní main jen pozadu za GitHubem: nástroj si ho při plánu posune vpřed a řekne to řádkem hned pod vetev:. Větev commit z GitHubu nese,
+# takže posun plán ani svolení nezruší; stejně když se main posune až mezi svolením a zápisem
+for kdy in plan po-svoleni; do
+  novy; git clone -q --bare "$proj" "$proj.git"; git -C "$proj" remote add origin "$proj.git"; jiny=$(pohni c.txt); git -C "$proj" push -q origin "$jiny:main"; git -C "$proj" merge -q --no-ff -m 'merge: srovnání' "$jiny"; pred=$(git -C "$proj" rev-parse main)
+  [ $kdy = plan ] && r=posun-main || r=plan; o=$(PODVRH_PLAN=$r plan_ok); rc=$?; [ $rc -eq 0 ] && [ "$(radek "$o" 1)" = "plán: $PLAN_RADEK" ] && [ "$pred" != "$jiny" ] && ok || ko "posun-main-$kdy-plan: rc=$rc $o"
+  if [ $kdy = plan ]; then sed -n 2p "$kr/plan.txt" | grep -q '^main: posunut vpřed na GitHub · ' && [ "$(git -C "$proj" rev-parse main)" = "$jiny" ] && ok || ko "posun-main-radek: $(cat "$kr/plan.txt")"; fi
+  otazka_ok > /dev/null; odpovez 0001 produkce ano; git -C "$proj" update-ref refs/heads/main "$jiny"
+  o=$(pv zapis "$proj"); rc=$?; [ $rc -eq 0 ] && [ "$(radek "$o" 1)" = 'výsledek: hotovo' ] && [ "$(zapisu)" = 1 ] && ok || ko "posun-main-$kdy-zapis: rc=$rc $o"
+done
+# commit na main až po kontrole: drží brána nástroje a krok k jejímu řádku řekne, že stačí srovnání; kód i výsledek nástroje zůstávají
+se_svolenim; jiny=$(pohni docs/vize/c.md); o=$(PODVRH_MAIN=$jiny PODVRH_ZAPIS=main-se-pohnul pv zapis "$proj"); rc=$?; t=$(jq -r .text "$proj/docs/.dalkove/hlaseni/0002.json")
+[ $rc -eq 8 ] && [ "$(radek "$o" 1)" = 'výsledek: zastaveno' ] && [ "$(radek "$o" 3)" = "srovnani: nutne · vize/x: větev nemá commit ${jiny:0:12} hlavní větve, mezitím v ní přibyly dokumenty" ] && printf '%s' "$t" | grep -q '^povyseni: zastaveno · brána neprošla (vad: 1)$' && printf '%s' "$t" | grep -q "^Nic se nesloučilo a větev není srovnaná s hlavní: .*orchestrate srovnani" && [ "$(j '[.stav, .duvod, .poznamka]' "$proj/docs/.dalkove/stav.json")" = '["zastaveno","jine","čeká na srovnání s hlavní větví"]' ] && ok || ko "zapis-okno: rc=$rc $o $t"
+# po sloučení je důvod jinde, i když na main mezitím přibyla vize: zůstává vada a rada ke srovnání nepadne
+cat > "$tmp/pak-vize.sh" <<'KONEC'
+#!/usr/bin/env bash
+bash "$(dirname "$0")/nastroj.sh" "$@" > "$PODVRH_LOG.vystup"; k=$?
+case " $* " in *" --zapis "*) mkdir -p docs/vize; echo c > docs/vize/c.md; git add -f docs/vize/c.md; git commit -qm 'vize: c'; git switch -q vize/x;; esac
+cat "$PODVRH_LOG.vystup"; exit $k
+KONEC
+se_svolenim; jq --arg p "bash '$tmp/pak-vize.sh' povys" '.prikaz = $p' "$kr/stav.json" > "$tmp/st.json" && cp "$tmp/st.json" "$kr/stav.json"; o=$(PODVRH_ZAPIS=slouceno-zastaveno pv zapis "$proj"); rc=$?
+[ $rc -eq 8 ] && [ "$(git -C "$proj" log -1 --format=%s main)" = 'vize: c' ] && ! printf '%s' "$o" | grep -q '^srovnani:' && [ "$(j '[.stav, .duvod]' "$proj/docs/.dalkove/stav.json")" = '["zastaveno","vada"]' ] && ok || ko "zapis-po-slouceni: rc=$rc $o"
 # 18. výstup bez řádku povyseni:, řádek povyseni: uprostřed a jiný text na konci, řádek plan při zápisu, prázdný výstup:
 # výsledek neznamy, kód 9, hlášení říká, že stav produkce není znám
 neznamy() { # scénář, očekávaný řádek (vzor)
@@ -455,6 +530,15 @@ for i in $(seq 1 150); do [ -s "$PODVRH_BEZI" ] && break; sleep 0.1; done
 o=$(plan_ok); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'plan: jiný krok povýšení' && [ "$(wc -l < "$log" | tr -d ' ')" = 2 ] && ok || ko "zamek-druhy-plan: rc=$rc $o $(cat "$log")"
 : > "$PODVRH_POKRACUJ"; wait "$krok"; rc=$?
 [ $rc -eq 0 ] && grep -q "^plán: $PLAN_RADEK" "$proj.out" && ok || ko "zamek-prvni-plan-dobehl: rc=$rc $(cat "$proj.out")"
+
+# ---------- připojená pracovní složka: main je rozbalený v hlavní, nástroj nechá složku na odpojeném main a větev smaže ----------
+novy; hlavni=$proj; git -C "$hlavni" switch -q main; proj="$hlavni-wt"; git -C "$hlavni" worktree add -q "$proj" vize/x; mkdir -p "$proj/docs"; kr="$proj/docs/.dalkove/povyseni"
+dk registruj "$proj" --session sess-wt --druh povyseni > /dev/null; cp "$hlavni/docs/.dalkove/slot.json" "$proj/docs/.dalkove/"
+o=$(plan_ok); rc=$?; [ $rc -eq 0 ] && [ "$(j .vetev "$kr/stav.json")" = '"vize/x"' ] && ok || ko "worktree-plan: rc=$rc $o"
+otazka_ok > /dev/null; odpovez 0001 produkce ano; o=$(PODVRH_ZAPIS=worktree pv zapis "$proj"); rc=$?
+[ $rc -eq 0 ] && [ "$(radek "$o" 1)" = 'výsledek: hotovo' ] && [ "$(j '.uvolnit' "$kr/stav.json")" = '"zk1"' ] && [ -z "$(git -C "$proj" symbolic-ref -q HEAD)" ] && ! git -C "$proj" show-ref -q --verify refs/heads/vize/x && [ ! -e "$proj/docs/.dalkove/slot.json" ] && ok || ko "worktree-zapis: rc=$rc $o"
+o=$(dk stav "$proj" hotovo); rc=$?; [ $rc -eq 0 ] && [ "$(j .stav "$proj/docs/.dalkove/stav.json")" = '"hotovo"' ] && pv stav "$proj" | grep -q '^zápis: výsledek hotovo' && ok || ko "worktree-stav: rc=$rc $o"
+o=$(plan_ok --slot zk1); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'HEAD není na větvi (odpojený HEAD)' && ok || ko "worktree-po-povyseni: $o"
 
 # ---------- stav kroku a nápověda ----------
 novy

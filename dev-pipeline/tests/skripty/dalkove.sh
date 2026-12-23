@@ -36,7 +36,7 @@ odp() {
   jq -n --arg id "$2" --arg a "$3" --arg o "$4" --arg z "$5" --arg k "$6" --arg x "$7" \
     '{verze:1, id:$id, autor:$a, opravneni:$o, zpusob:$z, klic:(if $k == "-" then null else $k end), text:$x, kdy:"2026-12-19T10:00:00Z"}' > "$1/docs/.dalkove/odpovedi/$2.json"
 }
-KLICE_STAVU='["verze","session","druh","stav","otazka","hlaseni","slot","duvod","vyhrada","vize","poznamka","kdy"]'
+KLICE_STAVU='["verze","session","druh","stav","otazka","hlaseni","slot","duvod","vyhrada","vize","poznamka","kdy","odhad","ceka_na"]'
 CAS='^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 
 # ---------- nápověda a chybný vstup
@@ -505,7 +505,10 @@ ko_ 'běží setup'; [ "$(st '[.stav, .poznamka]')" = '["ceka-na-agenty","běž�
 ko_ 'čeká: výběr prvního řezu'; [ -z "$o" ] && [ "$(st -r .stav)" = ceka-na-agenty ] && ok || ko "orch-jiny-stav: $o $(st .)"
 ko_ ''; [ -z "$o" ] && [ "$(st -r .stav)" = ceka-na-agenty ] && ok || ko "orch-prazdny-stav: $o $(st .)"
 ko_ '- pomlčka na začátku'; [ "$(st -r .poznamka)" = '- pomlčka na začátku' ] && ok || ko "orch-stav-s-pomlckou: $(st .)"
-ko_ 'Hotovo'; [ "$(st '[.stav, .duvod]')" = '["hotovo",null]' ] && ok || ko "orch-hotovo: $(st .)"
+# „hotovo“ v handoffu s živým markerem: probíhá závěrečná kontrola nad konečnými dokumenty, konec běhu je až smazaný marker
+ko_ 'Hotovo'; [ "$(st '[.stav, .duvod, .poznamka]')" = '["ceka-na-agenty",null,"závěrečná kontrola a úklid"]' ] && ok || ko "orch-hotovo-s-markerem: $(st .)"
+mv "$p/docs/.orchestrator-run" "$tmp/marker.pred"; ko_ 'Hotovo'; [ "$(st '[.stav, .duvod]')" = '["hotovo",null]' ] && ok || ko "orch-hotovo: $(st .)"
+mv "$tmp/marker.pred" "$p/docs/.orchestrator-run"
 # neblokující otázka zbylá po vizi (svolení pro majitele) stav běhu neovlivní: zastavení bez vlastní otázky (čekání na slot,
 # odklad, limit) zůstává zastaveno bez otázky, ať je důvod jakýkoli
 t 'Svolení z vize?' otazka "$p" --druh povoleni --neblokuje --udeluje 'zápis na produkci'
@@ -524,6 +527,7 @@ Zastaveno: ceka na slot|ceka-na-slot
 zastaveno: limit účtu do 15:00|limit
 zastaveno: odklad nasazení do 22:00|odklad
 zastaveno: výpadek platformy|odklad
+zastaveno: hlavní větev není pushnutá (obnova cronem)|odklad
 zastaveno: připomínky ke slotu|pripominky
 zastaveno: setup, commit archivace selhal v pre-commit bráně|vada
 zastaveno: něco jiného|jine
@@ -719,20 +723,22 @@ s registruj "$p" --session s2 --druh vize; [ "$(grep -cxF 'docs/.dalkove/' "$p/.
 novy_git gitig; echo 'docs/.dalkove/' > "$p/.gitignore"; git -C "$p" add .gitignore; git -C "$p" commit -q -m ignore; s registruj "$p" --session s1 --druh vize
 ! grep -qF 'docs/.dalkove/' "$p/.git/info/exclude" 2>/dev/null && [ -z "$(git -C "$p" status --porcelain --untracked-files=all)" ] && ok || ko "git-exclude-uz-ignorovano: $(cat "$p/.git/info/exclude")"
 
-# ---------- slot: podvržený příkaz stavu slotu (poslední řádek „slot: volny|obsazeny · …“, návratovka 0, 1, 2)
+# ---------- slot: podvržený příkaz stavu slotu; řádky a návratovky drží skutečný nástroj projektu (poslední řádek „slot: volny|
+# obsazeny · …“, kód 0 a 1; chyba čtení je jen na stderr, kód 2)
 STAVY="$tmp/stavy"; mkdir -p "$STAVY"
 cat > "$tmp/slot-stav.sh" <<'EOF'
 #!/usr/bin/env bash
 # podvržený `slot.mjs stav <slot>`: vytiskne $STAVY/<slot> a skončí kódem z $STAVY/<slot>.rc; volání zapisuje
 echo "$1" >> "$STAVY/volani"
-[ -f "$STAVY/$1" ] || { echo "slot $1: stav nejde přečíst (wrangler: fetch failed)" >&2; exit 2; }
+[ -f "$STAVY/$1" ] || { echo "stav slotu $1 nejde zjistit: evidence migrací slotu $1 nejde přečíst (wrangler: fetch failed)" >&2; exit 2; }
 cat "$STAVY/$1"; exit "$(cat "$STAVY/$1.rc" 2>/dev/null || echo 0)"
 EOF
 chmod +x "$tmp/slot-stav.sh"
 nastav() { # slot volny|obsazeny|<vlastní výstup> [návratovka]
   case "$2" in
-    volny) printf 'api: tag main-1a2b3c4 · commit 1a2b3c4 (v historii main)\nweb: tag main-1a2b3c4\nadmin: tag main-1a2b3c4\nslot: volny · tři aplikace z main, migrace odpovídají\n' > "$STAVY/$1"; echo "${3:-0}" > "$STAVY/$1.rc" ;;
-    obsazeny) printf 'api: tag vize-x-9f8e7d6 · commit 9f8e7d6 mimo main\nslot: obsazeny · api: commit 9f8e7d6 mimo main, vstupy se od main liší\n' > "$STAVY/$1"; echo "${3:-1}" > "$STAVY/$1.rc" ;;
+    volny) { for a in api web admin; do echo "$a: tag 1a2b3c4d-k1 · commit 1a2b3c4d je v main"; done; echo 'migrace: evidence slotu 140 · main 140 · v evidenci a ne v main: žádná'
+             echo "slot: volny · $1 · aplikace z main nebo se vstupy main, evidence migrací bez migrace mimo main, bez cizí rezervace"; } > "$STAVY/$1"; echo "${3:-0}" > "$STAVY/$1.rc" ;;
+    obsazeny) printf 'api: tag 9f8e7d6a-k1 · commit 9f8e7d6a NENÍ v main\nslot: obsazeny · api z commitu 9f8e7d6a mimo main\n' > "$STAVY/$1"; echo "${3:-1}" > "$STAVY/$1.rc" ;;
     *) printf '%s\n' "$2" > "$STAVY/$1"; echo "${3:-0}" > "$STAVY/$1.rc" ;;
   esac
 }
@@ -771,7 +777,7 @@ git -C "$p" checkout -q -b vize/druha; s stav "$p" ceka-na-agenty
 [ "$(st .slot)" = null ] && ok || ko "slot-jina-vetev-stav-json: $(st .)"
 s slot stav "$p"; [ $rc -eq 4 ] && [ "$o" = 'slot: zadny' ] && ok || ko "slot-jina-vetev-stav: rc=$rc $o"
 nastav zk1 obsazeny; nastav zk2 volny; : > "$STAVY/volani"; vezmi
-[ $rc -eq 4 ] && [ "$o" = 'slot: zadny volny · zk1: api: commit 9f8e7d6 mimo main, vstupy se od main liší; zk2: drží ho větev vize/prace v téže složce' ] && [ "$(volani)" = 'zk1 ' ] && [ "$(jq -r .vetev "$dd/slot.json")" = vize/prace ] && ok || ko "slot-cizi-vetev-preskocen: rc=$rc $o $(volani)"
+[ $rc -eq 4 ] && [ "$o" = 'slot: zadny volny · zk1: api z commitu 9f8e7d6a mimo main; zk2: drží ho větev vize/prace v téže složce' ] && [ "$(volani)" = 'zk1 ' ] && [ "$(jq -r .vetev "$dd/slot.json")" = vize/prace ] && ok || ko "slot-cizi-vetev-preskocen: rc=$rc $o $(volani)"
 nastav zk1 volny; vezmi; [ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^slot: zk1 · větev vize/druha ' && [ "$(printf '%s\n' "$o" | wc -l | tr -d ' ')" = 4 ] && ok || ko "slot-vedle-cizi-vetve: rc=$rc $o"
 # záznam s větví, která už neexistuje, je zbytek: smaže se a volba pokračuje
 jq '.vetev = "vize/zahozena" | .slot = "zk2"' "$dd/slot.json" > "$tmp/s.json"; cp "$tmp/s.json" "$dd/slot.json"; nastav zk1 obsazeny; nastav zk2 volny; vezmi
@@ -779,9 +785,9 @@ jq '.vetev = "vize/zahozena" | .slot = "zk2"' "$dd/slot.json" > "$tmp/s.json"; c
 # puštění slotu: záznam pryč, stav.json bez slotu
 s slot pust "$p"; [ $rc -eq 0 ] && [ "$o" = 'slot: zk2 puštěn (záznam smazán; slot sám se tím neuvolňuje)' ] && [ ! -e "$dd/slot.json" ] && [ "$(st .slot)" = null ] && ok || ko "slot-pust: rc=$rc $o $(st .)"
 # žádný volný: kód 4 a důvody z řádků stavu
-nastav zk1 obsazeny; nastav zk2 'slot: obsazeny · web: aplikace bez tagu' 1; vezmi
-[ $rc -eq 4 ] && [ "$(printf '%s\n' "$o" | tail -1)" = 'slot: zadny volny · zk1: api: commit 9f8e7d6 mimo main, vstupy se od main liší; zk2: web: aplikace bez tagu' ] && [ ! -e "$dd/slot.json" ] && ok || ko "slot-zadny-volny: rc=$rc $o"
-vezmi --slot zk2; [ $rc -eq 4 ] && [ "$o" = 'slot: zadny volny · zk2: web: aplikace bez tagu' ] && ok || ko "slot-zadany-obsazeny: rc=$rc $o"
+nastav zk1 obsazeny; nastav zk2 'slot: obsazeny · web bez tagu verze' 1; vezmi
+[ $rc -eq 4 ] && [ "$(printf '%s\n' "$o" | tail -1)" = 'slot: zadny volny · zk1: api z commitu 9f8e7d6a mimo main; zk2: web bez tagu verze' ] && [ ! -e "$dd/slot.json" ] && ok || ko "slot-zadny-volny: rc=$rc $o"
+vezmi --slot zk2; [ $rc -eq 4 ] && [ "$o" = 'slot: zadny volny · zk2: web bez tagu verze' ] && ok || ko "slot-zadany-obsazeny: rc=$rc $o"
 # obsazený slot, jehož doklady nesou commity z historie větve, je náš (záznam se ztratil); cizí commit nebo žádný doklad ne
 h=$(git -C "$p" rev-parse HEAD); doklad zk1 api "$h"; doklad zk1 web 0123456789abcdef0123456789abcdef01234567; vezmi --doklad "$DOKLAD"
 [ $rc -eq 4 ] && [ ! -e "$dd/slot.json" ] && ok || ko "slot-obsazeny-cizi-doklad: rc=$rc $o"
@@ -808,6 +814,112 @@ o=$(STAVY="$STAVY" python3 -I "$D" slot vezmi "$p" --tabulka sloty.json --stav-p
 [ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^slot: zk1 · větev (bez gitu) ' && [ "$(jq -c .vetev "$dd/slot.json")" = null ] && [ "$(st -r .slot)" = zk1 ] && ok || ko "slot-bez-gitu: rc=$rc $o"
 nastav zk1 obsazeny; : > "$STAVY/volani"; o=$(STAVY="$STAVY" python3 -I "$D" slot vezmi "$p" --tabulka sloty.json --stav-prikaz "bash '$tmp/slot-stav.sh'" 2>&1); rc=$?
 [ $rc -eq 0 ] && [ -z "$(volani)" ] && ok || ko "slot-bez-gitu-nas: rc=$rc $o"
+
+# ---------- odhad konce běhu (scripts/odhad.py): jen běh s markerem a tabulkou plánu; stojící běh nemá čas konce a drží hodiny
+novy odhad; printf '# V\n\n## Plán řezů\n\n| # | Název | Odhad řádků |\n|---|---|---|\n| 1 | a | 2000 |\n| 2 | b | 500 |\n' > "$p/docs/vize/v.md"
+printf '# Běh vize v\nstav běhu: běží\ncesta: plná\n\n| # | název | stav |\n|---|---|---|\n| 1 | a | |\n| 2 | b | |\n' > "$p/docs/handoff.md"
+s registruj "$p" --session s1 --druh beh; [ "$(st .odhad)" = null ] && ok || ko "odhad-bez-markeru: $(st .)"
+echo '{"session_id":"s1","vize":"docs/vize/v.md","started":"2026-12-23T08:00:00Z"}' > "$p/docs/.orchestrator-run"
+cas 2026-12-23T08:00:00Z stav "$p" ceka-na-agenty
+[ "$(st .odhad)" = '{"do":"konec","rezu_zbyva":2,"hodin_od":5,"hodin_do":16,"hotovo_od":"2026-12-23T13:00:00Z","hotovo_do":"2026-12-24T00:00:00Z","zaklad":"plan","kdy":"2026-12-23T08:00:00Z"}' ] && ok || ko "odhad-bezi: $(st .odhad)"
+cas 2026-12-23T11:00:00Z stav "$p" zastaveno --duvod vada
+[ "$(st '[.kdy, .odhad.hodin_od, .odhad.hodin_do, .odhad.hotovo_od, .odhad.hotovo_do, .odhad.kdy]')" = '["2026-12-23T11:00:00Z",5,16,null,null,"2026-12-23T08:00:00Z"]' ] && ok || ko "odhad-stoji: $(st .)"
+cp "$dd/stav.json" "$tmp/stoji.json"; cas 2026-12-23T20:00:00Z poznac "$p" --vize docs/vize/v.md; jq 'del(.vize)' "$dd/stav.json" | cmp -s - <(jq 'del(.vize)' "$tmp/stoji.json") && ok || ko "odhad-stoji-beze-zmeny: $(st .)"
+cas 2026-12-23T20:00:00Z stav "$p" hotovo; [ "$(st .odhad)" = null ] && ok || ko "odhad-hotovo: $(st .)"
+chmod 000 "$p/docs/handoff.md"; cas 2026-12-23T20:00:00Z stav "$p" ceka-na-agenty; [ $rc -eq 0 ] && [ "$(st '[.stav, .odhad]')" = '["ceka-na-agenty",null]' ] && ok || ko "odhad-necitelny-handoff: rc=$rc $(st .)"; chmod 644 "$p/docs/handoff.md"
+
+# ---------- rezervace slotu: podvržený nástroj projektu, rezervace jsou společné všem složkám ($STAVY/<slot>.rez)
+cat > "$tmp/slot-nastroj.sh" <<'NASTROJ'
+#!/usr/bin/env bash
+# podvržený slot.mjs: rezervuj|pust|stav <slot> [--vetev <větev>]; tvar řádků jako projekt (i „vetev“ bez diakritiky);
+# $STAVY/<slot>.rez drží „<větev> · stroj <s> · od <čas>“, $STAVY/<slot>.vada znamená chybu čtení (kód 2, důvod jen na stderr;
+# obsah souboru jde na stdout)
+co=$1 slot=$2 v=${4:-}; f="$STAVY/$slot.rez"; echo "$co $slot ${v:--}" >> "$STAVY/volani"
+[ ! -e "$STAVY/$slot.vada" ] || { cat "$STAVY/$slot.vada"; echo "D1 neodpovídá" >&2; exit 2; }
+drzi=$(cat "$f" 2>/dev/null)
+case "$co" in
+  rezervuj) [ -n "$drzi" ] || { drzi="$v · stroj mac-a · od 2026-12-23T08:00:00Z"; echo "$drzi" > "$f"; }
+            if [ "${drzi%% *}" = "$v" ]; then echo "rezervace: drzena · $slot · vetev $drzi"; else echo "rezervace: cizi · $slot · vetev $drzi"; exit 1; fi ;;
+  pust) if [ -z "$drzi" ]; then echo "rezervace: zadna · $slot"
+        elif [ "${drzi%% *}" = "$v" ]; then rm -f "$f"; echo "rezervace: pustena · $slot · vetev $drzi"
+        else echo "rezervace: cizi · $slot · vetev $drzi"; exit 1; fi ;;
+  stav) sed '$d' "$STAVY/$slot"; if [ -n "$drzi" ]; then echo "rezervace: vetev $drzi"; else echo 'rezervace: žádná'; fi
+        konec=$(tail -1 "$STAVY/$slot")
+        if [ -n "$drzi" ] && [ "${drzi%% *}" != "$v" ]; then
+          case "$konec" in "slot: obsazeny"*) echo "$konec; drží ho vetev $drzi" ;; *) echo "slot: obsazeny · drží ho vetev $drzi" ;; esac; exit 1; fi
+        echo "$konec"; exit "$(cat "$STAVY/$slot.rc")" ;;
+esac
+NASTROJ
+rez_projekt() { # jméno složky, větev
+  slot_projekt "$1"; git -C "$p" checkout -q -b "$2"; mkdir -p "$p/docs"
+  jq -n --arg n "STAVY='$STAVY' bash '$tmp/slot-nastroj.sh'" '{slot:{tabulka:"packages/sloty.json", stav:($n + " stav"), doklad:".cache/nasazeni/slot-<slot>-*.json", rezervuj:($n + " rezervuj"), pust:($n + " pust")}}' > "$p/docs/.run-args.json"
+}
+drzi() { cut -d' ' -f1 "$STAVY/$1.rez" 2>/dev/null || true; }
+# dvě složky nad jedním volným slotem: druhá dostane další, třetí žádný a dozví se, kdo je drží
+nastav zk1 volny; nastav zk2 volny; rez_projekt rez-a vize/a; pa=$p; s slot vezmi "$p"
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^slot: zk1 · větev vize/a ' && [ "$(drzi zk1)" = vize/a ] && [ -z "$(drzi zk2)" ] && ok || ko "rez-prvni: rc=$rc $o $e"
+rez_projekt rez-b vize/b; pb=$p; s slot vezmi "$p"
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^slot: zk2 · větev vize/b ' && [ "$(drzi zk1)$(drzi zk2)" = vize/avize/b ] && ok || ko "rez-druhy-dostane-dalsi: rc=$rc $o $e"
+rez_projekt rez-c vize/c; pc=$p; s slot vezmi "$p"
+[ $rc -eq 4 ] && [ "$o" = 'slot: zadny volny · zk1: drží ho vetev vize/a · stroj mac-a · od 2026-12-23T08:00:00Z; zk2: drží ho vetev vize/b · stroj mac-a · od 2026-12-23T08:00:00Z' ] && [ ! -e "$dd/slot.json" ] && ok || ko "rez-zadny: rc=$rc $o $e"
+# pole ceka_na: kdo sloty drží; neúspěch ho zapíše a čas stojícího stavu tím neposune, nabytý slot ho smaže
+s registruj "$p" --session s1 --druh beh; [ "$(st .ceka_na)" = null ] && ok || ko "ceka-na-prazdne: $(st .)"
+cas 2026-12-23T09:00:00Z stav "$p" zastaveno --duvod ceka-na-slot; cas 2026-12-23T10:00:00Z slot vezmi "$p"
+[ $rc -eq 4 ] && [ "$(st '[.kdy, .ceka_na]')" = '["2026-12-23T09:00:00Z",{"co":"slot","drzitele":[{"slot":"zk1","vetev":"vize/a","stroj":"mac-a","od":"2026-12-23T08:00:00Z"},{"slot":"zk2","vetev":"vize/b","stroj":"mac-a","od":"2026-12-23T08:00:00Z"}]}]' ] && ok || ko "ceka-na-drzitele: rc=$rc $(st .)"
+s stav "$p" ceka-na-agenty; [ "$(st '.ceka_na.drzitele | length')" = 2 ] && ok || ko "ceka-na-trva: $(st .)"
+mv "$STAVY/zk1.rez" "$STAVY/zk1.stranou"; s slot vezmi "$p"; [ $rc -eq 0 ] && [ "$(st '[.slot, .ceka_na]')" = '["zk1",null]' ] && ok || ko "ceka-na-po-uspechu: rc=$rc $(st .)"
+s slot pust "$p"; mv "$STAVY/zk1.stranou" "$STAVY/zk1.rez"; s slot vezmi "$p"; [ $rc -eq 4 ] && s registruj "$p" --session s2 --druh beh; [ "$(st .ceka_na)" = null ] && ok || ko "ceka-na-nova-session: $(st .)"
+# opakování vrátí týž slot i po ztrátě záznamu, i když je první slot mezitím volný a na druhém běží vlastní nasazení
+rm -f "$STAVY/zk1.rez"; nastav zk2 obsazeny; p=$pb; dd="$p/docs/.dalkove"; rm "$dd/slot.json"; s slot vezmi "$p"
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^slot: zk2 · větev vize/b ' && [ -z "$(drzi zk1)" ] && ok || ko "rez-ztraceny-zaznam: rc=$rc $o $e"
+# záznam bez rezervace (běh z doby před ní) ji doplní, cizí rezervace je kód 4 s držitelem a záznam zůstává
+rm -f "$STAVY/zk2.rez"; s slot vezmi "$p"; [ $rc -eq 0 ] && [ "$(drzi zk2)" = vize/b ] && ok || ko "rez-doplneni: rc=$rc $o $e"
+echo 'vize/x · stroj mac-b · od 2026-12-22T08:00:00Z' > "$STAVY/zk2.rez"; s slot vezmi "$p"
+[ $rc -eq 4 ] && printf '%s' "$o" | grep -q '^slot: zk2 už drží jiná větev (větev vize/x · stroj mac-b · od 2026-12-22T08:00:00Z); záznam této složky zruší `python3 .*dalkove.py slot pust ' && [ -f "$dd/slot.json" ] && ok || ko "rez-cizi-na-zaznamu: rc=$rc $o $e"
+s slot pust "$p"; [ $rc -eq 0 ] && [ ! -e "$dd/slot.json" ] && [ "$(drzi zk2)" = vize/x ] && printf '%s' "$e" | grep -q '^pozor: rezervaci slotu zk2 drží jiná větev (větev vize/x ' && ok || ko "rez-pust-cizi: rc=$rc $o $e"
+# puštění vrací rezervaci, i bez záznamu; selhání příkazu projektu je řádek pozor s příkazem, záznam zmizí
+rm -f "$STAVY"/*.rez; nastav zk2 volny; p=$pa; dd="$p/docs/.dalkove"; s slot vezmi "$p"; s slot pust "$p"
+[ $rc -eq 0 ] && [ "$o" = 'slot: zk1 puštěn (záznam smazán; slot sám se tím neuvolňuje)' ] && [ -z "$(drzi zk1)$e" ] && ok || ko "rez-pust: rc=$rc $o $e"
+s slot vezmi "$p"; rm "$dd/slot.json"; echo 'vize/x · stroj mac-b · od x' > "$STAVY/zk2.rez"; s slot pust "$p"
+[ $rc -eq 0 ] && [ "$o" = 'slot: zadny' ] && [ -z "$(drzi zk1)" ] && [ "$(drzi zk2)" = vize/x ] && ok || ko "rez-pust-bez-zaznamu: rc=$rc $o $e"
+rm -f "$STAVY"/*.rez; s slot vezmi "$p"; : > "$STAVY/zk1.vada"; s slot pust "$p"
+[ $rc -eq 0 ] && [ ! -e "$dd/slot.json" ] && printf '%s' "$e" | grep -q "^pozor: rezervace slotu zk1 pro větev vize/a nejde zrušit, slot zůstává zabraný; zopakuj .* pust zk1 --vetev vize/a" && ok || ko "rez-pust-selhani: rc=$rc $o $e"
+# slot právě uklízí nástroj projektu: rezervaci drží „uvolneni slotu“ místo větve
+echo 'uvolneni slotu · stroj mac-b · od 2026-12-23T07:00:00Z' > "$STAVY/zk1.rez"; rm "$STAVY/zk1.vada"; nastav zk1 obsazeny; echo 'vize/x · stroj mac-b · od x' > "$STAVY/zk2.rez"; s registruj "$p" --session s-uklid --druh beh; s slot vezmi "$p"
+[ $rc -eq 4 ] && printf '%s' "$o" | grep -q '^slot: zadny volny · zk1: api z commitu 9f8e7d6a mimo main; drží ho vetev uvolneni slotu · stroj mac-b · od 2026-12-23T07:00:00Z; zk2: ' && [ "$(st -r '.ceka_na.drzitele[0].vetev')" = 'uvolneni slotu' ] && ok || ko "rez-uklid-slotu: rc=$rc $o $(st .ceka_na)"
+nastav zk1 volny
+# chyba nástroje: kód 2, slot se nebere naslepo, i kdyby výstup řádek o rezervaci nesl
+echo 'rezervace: drzena · tohle je jen výpis chyby' > "$STAVY/zk1.vada"
+rm -f "$STAVY"/*.rez; s slot vezmi "$p"; [ $rc -eq 2 ] && [ ! -e "$dd/slot.json" ] && [ -z "$(drzi zk2)" ] && printf '%s' "$e" | grep -q 'D1 neodpovídá' && ok || ko "rez-chyba: rc=$rc $o $e"
+rm -f "$STAVY/zk1.vada"; s slot vezmi "$p"; : > "$STAVY/zk1.vada"; s slot vezmi "$p"; [ $rc -eq 2 ] && [ -f "$dd/slot.json" ] && printf '%s' "$e" | grep -q '^dalkove: rezervace slotu zk1: ' && ok || ko "rez-chyba-na-zaznamu: rc=$rc $o $e"
+rm -f "$STAVY/zk1.vada"
+# obsazený nasazením bez rezervace (starší běh): nebere se a rezervace na něm nezůstane
+rm -f "$STAVY"/*.rez "$dd/slot.json"; nastav zk1 obsazeny; s slot vezmi "$p"; [ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^slot: zk2 ' && [ -z "$(drzi zk1)" ] && ok || ko "rez-obsazeny-bez-rezervace: rc=$rc $o $e"
+# větev záznamu zmizela (zahozený běh složky): její rezervace se vrátí, slot dostane nová větev
+git -C "$p" checkout -q -b vize/dalsi; git -C "$p" branch -q -D vize/a; s slot vezmi "$p"
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^slot: zk2 · větev vize/dalsi ' && [ "$(drzi zk2)" = vize/dalsi ] && ok || ko "rez-zahozena-vetev: rc=$rc $o $e"
+git -C "$p" checkout -q --detach; s slot vezmi "$p"; [ $rc -eq 2 ] && printf '%s' "$e" | grep -q 'aktuální větev není' && ok || ko "rez-bez-vetve: rc=$rc $o $e"
+
+# ---------- 1.16.0: větev bez hlavní větve. Agent nasazení a dokladu (--nasazeni) slot dostane, ale kód 5 a řádek srovnat-main řekne, že
+# nasazení by brána projektu odmítla; rezervace a preflight orchestrátora (bez přepínače) se kontroly netýkají
+rm -f "$STAVY"/*.rez "$STAVY"/*.vada; nastav zk1 volny; rez_projekt rez-main vize/m; s slot vezmi "$p" --nasazeni
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -q '^slot: zk1 ' && ! printf '%s' "$o" | grep -q srovnat && ok || ko "nasazeni-bez-main: rc=$rc $o $e"
+hlavni=$(git -C "$p" rev-parse HEAD); git -C "$p" branch -f main "$hlavni"; s slot vezmi "$p" --nasazeni; [ $rc -eq 0 ] && ok || ko "nasazeni-main-ve-vetvi: rc=$rc $o $e"
+git -C "$p" checkout -q main; echo jiny > "$p/jiny.txt"; git -C "$p" add jiny.txt; git -C "$p" commit -q -m 'jiný běh'; hlavni=$(git -C "$p" rev-parse HEAD); git -C "$p" checkout -q vize/m
+s slot vezmi "$p" --nasazeni
+[ $rc -eq 5 ] && printf '%s' "$o" | head -1 | grep -q '^slot: zk1 · větev vize/m ' && [ "$(printf '%s\n' "$o" | tail -1)" = "srovnat-main: větev nemá commit ${hlavni:0:12} hlavní větve, mezitím se povýšil jiný běh; nasazení čeká na srovnání" ] && [ "$(drzi zk1)" = vize/m ] && ok || ko "nasazeni-srovnat-main: rc=$rc $o $e"
+s slot vezmi "$p"; [ $rc -eq 0 ] && ok || ko "vezmi-bez-nasazeni: rc=$rc $o $e"
+# main napřed o nepushnutý commit jiného běhu: jeho kód si větev vzít nesmí, řádek commit jmenuje. Nedokončené srovnání taky stojí.
+git clone -q --bare "$p" "$tmp/rez-main.git"; git -C "$tmp/rez-main.git" update-ref refs/heads/main "$hlavni~1"; git -C "$p" remote add origin "$tmp/rez-main.git"; s slot vezmi "$p" --nasazeni
+[ $rc -eq 5 ] && printf '%s\n' "$o" | tail -1 | grep -q '^srovnat-main: main nese nepushnuté commity (1): [0-9a-f]* jiný běh · poslední před 0 min.*; nasazení čeká na srovnání$' && ok || ko "nasazeni-ceka: rc=$rc $o $e"
+# nepushnutá vize na main (jen docs/) čekat nenechá, větev se s ní jen srovná
+git -C "$p" push -q origin main; git -C "$p" checkout -q main; mkdir -p "$p/docs/vize"; echo '# c' > "$p/docs/vize/c.md"; git -C "$p" add -f docs/vize/c.md; git -C "$p" commit -q -m 'vize: c'; git -C "$p" checkout -q -b vize/n "$hlavni"; git -C "$p" checkout -q vize/m
+git -C "$p" merge -q --no-ff -m 'zkouška' "$hlavni"; s slot vezmi "$p" --nasazeni; [ $rc -eq 5 ] && printf '%s\n' "$o" | tail -1 | grep -q '^srovnat-main: větev nemá commit [0-9a-f]* hlavní větve, mezitím v ní přibyly dokumenty; nasazení čeká na srovnání$' && ok || ko "nasazeni-jen-docs: rc=$rc $o $e"
+git -C "$p" reset -q --hard HEAD~1; git -C "$p" branch -q -f main "$hlavni"
+pred=$(git -C "$p" rev-parse HEAD); git -C "$p" merge -q --no-ff -m 'merge: srovnání' main
+jq -n --arg p "$pred" --arg m "$hlavni" '{stav:"commitnuto", vetev:"vize/m", pred:$p, main:$m, kolize:[{slozka:"db"}]}' > "$dd/srovnani.json"; s slot vezmi "$p" --nasazeni
+[ $rc -eq 5 ] && printf '%s\n' "$o" | tail -1 | grep -q '^srovnat-main: srovnání s hlavní větví není dokončené: sloučení [0-9a-f]* je commitnuté, slot zk1 čeká na obnovu databáze; pusť dokonci; ' && ok || ko "nasazeni-nedokonceno: rc=$rc $o $e"
+jq '.dokonceno = true | .overit = true' "$dd/srovnani.json" > "$tmp/z.json" && cp "$tmp/z.json" "$dd/srovnani.json"; s slot vezmi "$p" --nasazeni; [ $rc -eq 0 ] && ok || ko "nasazeni-overeni-samo-nasazuje: rc=$rc $o $e"
 
 
 # ---------- podklady otázky: soubory s popisem v poli soubory, meze jako u hlášení

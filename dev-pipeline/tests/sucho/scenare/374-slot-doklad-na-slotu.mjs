@@ -8,7 +8,7 @@ import { argsStavby, kontrola, rozhrani, stub, hash, deploySeSlotem, SLOT, SLOT_
 import { spust } from '../harness.mjs'
 
 const C0 = hash('commit řezu před dokladem 374'), DOKLAD = `${CWD}/docs/e2e/rez-05-doklad-pred.md`, PRISTUP = 'PRISTUP-374 databáze přes wrangler d1'
-const VEZMI = `Jako první krok spusť mimo sandbox \`python3 ${PLUGIN}/scripts/dalkove.py slot vezmi ${CWD}\``
+const VEZMI = `Jako první krok spusť mimo sandbox \`python3 ${PLUGIN}/scripts/dalkove.py slot vezmi ${CWD} --nasazeni\``
 const odpoved = (dokladSlot = SLOT_JMENO, nasazeni = deploySeSlotem) => l => {
   if (l === 'deploy:řez 05:0') return stub(l, { stav: 'commit-only', commit: C0, commit_zapisu: '', report_path: '', health: '' })
   if (l === 'doklad:řez 05') return { ok: true, path: DOKLAD, souhrn: 'tabulka zajezdy: 412 řádků', ...(dokladSlot ? { slot: dokladSlot } : {}) }

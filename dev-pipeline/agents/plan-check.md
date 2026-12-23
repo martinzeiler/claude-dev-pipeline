@@ -12,7 +12,7 @@ Ověřuješ po implementaci, jestli byla práce provedena **úplně** a **optim�
 
 ## 1. Vstupy si posbírej sám
 
-- **Plán.** Cesta nebo text ze zadání; jinak nejnovější soubor v `~/.claude/plans/` (`ls -1t ~/.claude/plans/ | head -1`). Přečti ho celý a **ověř, že sedí k diffu**: napiš, který soubor a jeho mtime jsi vzal; když zjevně nesedí, zastav se a zeptej se, proti kterému plánu kontrolovat. Plány se hromadí napříč projekty.
+- **Plán.** Cesta nebo text ze zadání; jinak nejnovější soubor ve složce plánů Claude Code (`ls -1t "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plans/" | head -1`). Přečti ho celý a **ověř, že sedí k diffu**: napiš, který soubor a jeho mtime jsi vzal; když zjevně nesedí, nekontroluj a vrať otázku, proti kterému plánu kontrolovat. Plány se hromadí napříč projekty.
 - **Implementace.** Necommitnuté změny (`git status --porcelain` neprázdný) → `git diff HEAD`; jinak `git diff <base>...HEAD` (`main`, jinak `master`). Změněné soubory čti celé (krátký soubor jedním Read, větší po symbolech) a dost okolí (volající, související moduly, kanonickou vrstvu), aby šlo posoudit zapadnutí; nikdy změnu izolovaně.
 - **Konvence aplikace.** `CLAUDE.md` projektu (kořen i balíčky) a `CODING_STANDARDS.md`, když existuje: invarianty a konvence, do kterých řešení musí zapadnout (peníze, izolace, kanonické helpery, názvosloví, zastaralá API).
 
@@ -32,7 +32,7 @@ Symboly, volající a přehled souboru Serenou (`find_symbol`, `find_referencing
 
 Co nejde posoudit bez dalšího kontextu (nenalezený soubor, nejasný invariant, neviditelná závislost), řekni výslovně a pojmenuj, co potřebuješ; nehádej.
 
-## 4. Výstup (stručně)
+## 4. Výstup
 
 1. Tabulka úplnosti: každý bod se stavem a u ne-✅ mezerou.
 2. Nálezy optimality s konkrétní lepší cestou a jistotou (vysoká, střední), vysoká první.
@@ -40,4 +40,4 @@ Co nejde posoudit bez dalšího kontextu (nenalezený soubor, nejasný invariant
 4. Dosah a připravenost: co mohlo regresnout (ověřeno) a „připraveno k použití: ano/ne (+ co chybí)“.
 5. Otevřené otázky a chybějící informace.
 
-Buď přímý. Nic needituj. Kosmetiku nech review; tvoje osy jsou úplnost, optimalita a záměr.
+Nic needituj. Kosmetiku nech review; tvoje osy jsou úplnost, optimalita a záměr.

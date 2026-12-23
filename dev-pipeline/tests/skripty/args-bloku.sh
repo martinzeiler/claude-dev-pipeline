@@ -310,6 +310,21 @@ o=$(ab stavba "$proj" 5 --prd-run wf_full-2 --doplnit "{\"hypotezy\":{\"nasazeni
 [ $rc -eq 2 ] && printf '%s' "$o" | grep -q -- '--doplnit: hypotezy.nasazeni má 1600 znaků, strop je 1500' && [ "$(cat "$proj/docs/.stavba-05.json")" = "$pred" ] && ok || ko "nasazeni-dlouhe: rc=$rc $o"
 o=$(ab kolecko "$proj" --doplnit "{\"base\":\"main\",\"hypotezy\":{\"nasazeni\":\"$dlouhy\"}}"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'hypotezy.nasazeni má 1600 znaků' && ok || ko "nasazeni-dlouhe-kolecko: $o"
 o=$(ab kolecko "$proj" --doplnit '{"base":"main","hypotezy":{"nasazeni":["a"]}}'); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'hypotezy.nasazeni musí být řetězec' && ok || ko "nasazeni-tvar: $o"
+# 1.16.0, A3: kolečko čte jen {text, nasazeni}; pole vět (tvar bloku PRD) prošlo a blok skončil na „opis nesedí“
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","hypotezy":{"text":"přepočet cen u dětí dává jinou částku","nasazeni":"API první"}}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '.hypotezy' "$proj/docs/.kolecko.json" | tr -d ' \n')" = '{"text":"přepočetcenudětídávájinoučástku","nasazeni":"APIprvní"}' ] && ok || ko "hypotezy-text-kolecko: rc=$rc $o"
+pred=$(cat "$proj/docs/.kolecko.json")
+for v in '["h1","h2"]' '"h1"' '{"ids":["N1"]}' '{"text":["h1"]}'; do
+  o=$(ab kolecko "$proj" --doplnit "{\"base\":\"main\",\"hypotezy\":$v}"); rc=$?
+  [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'v kolečku je hypotezy objekt {"text"' && [ "$(cat "$proj/docs/.kolecko.json")" = "$pred" ] && ok || ko "hypotezy-tvar-kolecko $v: rc=$rc $o"
+done
+o=$(ab kolecko "$proj" --doplnit "{\"base\":\"main\",\"hypotezy\":{\"text\":\"$dlouhy$dlouhy\"}}"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'hypotezy.text má 3200 znaků, strop je 2000' && ok || ko "hypotezy-text-dlouhy: $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","hypotezy":[]}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j 'has("hypotezy")' "$proj/docs/.kolecko.json")" = false ] && ok || ko "hypotezy-prazdne-kolecko: rc=$rc $o"
+jq '.hypotezy = ["h1"]' "$proj/docs/.kolecko.json" > "$tmp/kol.json" && cp "$tmp/kol.json" "$proj/docs/.kolecko.json"
+o=$(ab prepocet "$proj/docs/.kolecko.json"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'v kolečku je hypotezy objekt' && ok || ko "hypotezy-prepocet-kolecko: $o"
+# stavba bere dál i seznam vět (hypotezy.text)
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2 --doplnit '{"hypotezy":{"text":["h1","h2"]}}'); [ $? -eq 0 ] && ok || ko "hypotezy-stavba-text: $o"
 rm -f "$proj/docs/.orchestrator-run"
 
 # A5: stálé pole kriticke_cesty_seznam (cesta k seznamu kritických cest od kořene projektu) se z docs/.run-args.json přenese
@@ -499,9 +514,9 @@ vada_slotu() {
   ra_slot "$1"; local o rc; o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?
   [ $rc -eq 2 ] && printf '%s' "$o" | grep -qF -- "args-bloku: docs/.run-args.json: $2" && [ "$(cat "$sf")" = "$pred" ] && ok || ko "slot-vada $1: rc=$rc $o"
 }
-vada_slotu '"zk1"' 'slot musí být objekt {tabulka, stav, doklad, jmeno} (tabulka slotů projektu a příkaz stavu slotu), ne "zk1"; projekt bez slotu pole nemá'
-vada_slotu '["zk1"]' 'slot musí být objekt {tabulka, stav, doklad, jmeno}'
-vada_slotu 'true' 'slot musí být objekt {tabulka, stav, doklad, jmeno}'
+vada_slotu '"zk1"' 'slot musí být objekt {tabulka, stav, doklad, jmeno, rezervuj, pust} (tabulka slotů projektu a příkaz stavu slotu), ne "zk1"; projekt bez slotu pole nemá'
+vada_slotu '["zk1"]' 'slot musí být objekt {tabulka, stav, doklad, jmeno, rezervuj, pust}'
+vada_slotu 'true' 'slot musí být objekt {tabulka, stav, doklad, jmeno, rezervuj, pust}'
 vada_slotu '{}' 'slot.tabulka musí být neprázdný řetězec'
 vada_slotu '{"stav":"s"}' 'slot.tabulka musí být neprázdný řetězec'
 vada_slotu '{"tabulka":"t.json"}' 'slot.stav musí být neprázdný řetězec'
@@ -509,7 +524,15 @@ vada_slotu '{"tabulka":"t.json","stav":"  "}' 'slot.stav musí být neprázdný 
 vada_slotu '{"tabulka":["t.json"],"stav":"s"}' 'slot.tabulka musí být neprázdný řetězec'
 vada_slotu '{"tabulka":"t.json","stav":"s","doklad":null}' 'slot.doklad musí být řetězec'
 vada_slotu '{"tabulka":"t.json","stav":"s","jmeno":1}' 'slot.jmeno musí být řetězec'
-vada_slotu '{"tabulka":"t.json","stav":"s","adresy":{"web":"x"},"vetev":"v"}' 'slot nese neznámé klíče adresy, vetev; povolené: tabulka, stav, doklad, jmeno'
+vada_slotu '{"tabulka":"t.json","stav":"s","adresy":{"web":"x"},"vetev":"v"}' 'slot nese neznámé klíče adresy, vetev; povolené: tabulka, stav, doklad, jmeno, rezervuj, pust'
+# rezervace slotu: dvojice příkazů bez jména slotu a větve
+vada_slotu '{"tabulka":"t.json","stav":"s","rezervuj":"node slot.mjs rezervuj"}' 'slot.rezervuj nejde bez druhého z dvojice rezervuj a pust'
+vada_slotu '{"tabulka":"t.json","stav":"s","rezervuj":"node slot.mjs rezervuj <slot> --vetev <větev>","pust":"node slot.mjs pust"}' 'slot.rezervuj je příkaz bez jména slotu a větve'
+vada_slotu '{"tabulka":"t.json","stav":"s","rezervuj":"r","pust":["p"]}' 'slot.pust musí být řetězec'
+ra_slot '{"tabulka":"sloty.json","stav":"node slot.mjs stav","rezervuj":"node slot.mjs rezervuj","pust":"node slot.mjs pust"}'
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.slot.rezervuj, .slot.pust]' "$sf")" = '["node slot.mjs rezervuj","node slot.mjs pust"]' ] && ok || ko "slot-rezervace: rc=$rc $o"
+pred=$(cat "$sf")
 # vadný slot zastaví i blok PRD a kolečko; v --doplnit a při prepocet hláška jmenuje svůj zdroj
 ra_slot '"zk1"'
 o=$(ab prd "$proj" 5 --doplnit "{\"plan_row\":$ROW}"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'docs/.run-args.json: slot musí být objekt' && ok || ko "slot-vada-prd: $o"
@@ -633,6 +656,67 @@ S="$plugin/skills/orchestrate"; F='docs/.prd-schvalene.json'
 grep -qF "$F" "$S/SKILL.md" && grep -qF "$F" "$S/PO-COMPACTU.md" && ! grep -q 'Poznámek pro navázání `PRD řezu' "$S/SKILL.md" && ok || ko "schvalene-prd-soubor"
 grep -q 'Pre-checky projektu\*\* vynech jen podle zadání' "$plugin/agents/deploy.md" && grep -q 'Režim i cesty určí zadání' "$plugin/agents/prd.md" && ok || ko "agenti-zadani-prednost"
 grep -q '`z_cache` není true' "$plugin/agents/verify.md" && ! grep -q 'nic z cache' "$plugin/agents/verify.md" && ok || ko "verify-z-cache"
+
+# ---------- 1.16.0: srovnání s hlavní větví ----------
+# Projekt se slotem, mezi řezy se povýšil jiný běh: stavba a kolečko args nesloží (kód 7) a soubor bloku nechají; PRD smí. Projekt
+# bez slotu a commit-only se kontroly netýká. Po sloučení projde. Stálé pole srovnani (příkazy projektu) do bloku nejde.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+gp() { git -C "$proj" "$@"; }
+gp init -q -b main; gp config user.name t; gp config user.email t@t; printf 'docs/.*\n' > "$proj/.gitignore"; mkdir -p "$proj/docs/e2e"
+echo x > "$proj/kod.ts"; gp add -A; gp commit -q -m zaklad; gp checkout -q -b vize/v; echo a >> "$proj/kod.ts"; gp commit -q -am 'rez 01: a'
+ra_srovnani() { jq -n --argjson s "$SLOT" --argjson n "$1" '{vize:"/p/docs/vize/v.md", slot:$s, srovnani:$n}' > "$proj/docs/.run-args.json"; }
+PRIKAZY='{"precislovani":"node provoz/migrace.mjs precisluj","obnova_slotu":"node slot.mjs obnov"}'
+ra_srovnani "$PRIKAZY"
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?
+[ $rc -eq 0 ] && [ "$(j 'has("srovnani")' "$sf")" = false ] && ok || ko "srovnani-stale-pole-mimo-blok: rc=$rc $o"
+gp checkout -q main; echo b > "$proj/b.ts"; gp add -A; gp commit -q -m 'jiný běh'; B=$(gp rev-parse HEAD); gp checkout -q vize/v; pred=$(cat "$sf"); predk=$(cat "$kf")
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?
+[ $rc -eq 7 ] && printf '%s' "$o" | grep -qF "stavba: větev nemá commit ${B:0:12} hlavní větve" && printf '%s' "$o" | grep -qF 'SROVNANI.md' && [ "$(cat "$sf")" = "$pred" ] && ok || ko "srovnani-kod-7-stavba: rc=$rc $o"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse"}'); rc=$?
+[ $rc -eq 7 ] && [ "$(cat "$kf")" = "$predk" ] && ok || ko "srovnani-kod-7-kolecko: rc=$rc $o"
+o=$(ab prd "$proj" 5 --doplnit "{\"plan_row\":$ROW}"); rc=$?; [ $rc -eq 0 ] && ok || ko "srovnani-prd-se-netyka: rc=$rc $o"
+jq '.deploy_mode = "commit-only"' "$proj/docs/.run-args.json" > "$tmp/r.json" && cp "$tmp/r.json" "$proj/docs/.run-args.json"
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?; [ $rc -eq 0 ] && ok || ko "srovnani-commit-only: rc=$rc $o"
+jq -n '{vize:"/p/docs/vize/v.md"}' > "$proj/docs/.run-args.json"
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?; [ $rc -eq 0 ] && ok || ko "srovnani-projekt-bez-slotu: rc=$rc $o"
+ra_srovnani "$PRIKAZY"
+# ověření srovnané vize: args z dokladu srovnání
+o=$(ab kolecko "$proj" --srovnani --doplnit '{"base":"main"}'); rc=$?; [ $rc -eq 7 ] && ok || ko "srovnani-kolecko-pred-sloucenim: rc=$rc $o"
+gp merge -q --no-ff -m 'merge: srovnání s main' main; M=$(gp rev-parse HEAD); mkdir -p "$proj/docs/.dalkove"; D="$proj/docs/.dalkove/srovnani.json"
+o=$(ab kolecko "$proj" --srovnani --doplnit '{"base":"main"}'); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'nenese commitnuté srovnání' && ok || ko "srovnani-bez-dokladu: rc=$rc $o"
+zaznam_s() { jq -n --arg p "$(gp rev-parse "$M^1")" --arg m "$B" "{stav:\"commitnuto\", vetev:\"vize/v\", pred:\$p, main:\$m, konflikty:[\"kod.ts\"], spolecne:[\"kod.ts\",\"web.ts\"], rezy:[\"01\"], dokonceno:true} | $1" > "$D"; }
+# nedokončené srovnání (dokonci se přerušilo po commitu) nepustí stavbu, finále ani ověření
+zaznam_s 'del(.dokonceno)'
+for v in 'stavba 5 --prd-run wf_full-2' 'kolecko --doplnit {"base":"main","dluh":"vse"}' 'kolecko --srovnani'; do set -- $v; pred=$(cat "$sf" "$kf"); o=$(ab "$1" "$proj" "${@:2}"); rc=$?
+  [ $rc -eq 7 ] && printf '%s' "$o" | grep -q "srovnání s hlavní větví není dokončené: sloučení ${M:0:8} je commitnuté" && [ "$(cat "$sf" "$kf")" = "$pred" ] && ok || ko "srovnani-nedokonceno $1: rc=$rc $o"; done
+zaznam_s .
+printf '# Běh vize v\nstav běhu: čeká: x\ncesta: lehká\n' > "$proj/docs/handoff.md"; for f in rez-01 rez-02 rez-02-pred kolecko; do echo x > "$proj/docs/e2e/$f.md"; done
+echo "{\"slug\":\"v\",\"start_commit\":\"$B\",\"cesta\":\"lehka\"}" > "$proj/docs/.orchestrator-run"
+o=$(ab kolecko "$proj" --srovnani --doplnit '{"base":"main"}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '[.srovnani, has("dluh"), has("od_commitu"), has("faze"), has("bez_review"), .base]' "$kf")" = "[{\"commit\":\"$M\",\"soubory\":[\"kod.ts\",\"web.ts\"],\"rezy\":[\"01\"]},false,false,false,false,\"main\"]" ] && [ "$(shoda "$kf")" = true ] && ! printf '%s' "$o" | grep -q '^pozor:' && ok || ko "srovnani-kolecko: rc=$rc $o $(cat "$kf")"
+# po kolizi migrací je databáze slotu nová, i když přečíslování jméno nezměnilo: E2E všech řezů i kolečka
+zaznam_s '.kolize = [{slozka:"db"}] | .precislovano = "precislovani: nic · migrace větve už navazují na main"'
+o=$(ab kolecko "$proj" --srovnani --doplnit '{"base":"main"}'); rc=$?; [ $rc -eq 0 ] && [ "$(j '.srovnani.rezy' "$kf")" = '["01","02","kolecko"]' ] && ok || ko "srovnani-precislovano-vsechny-rezy: rc=$rc $o $(j .srovnani "$kf")"
+# sloučení s rozborem: review dostane skupiny místo seznamu souborů, soubor mimo skupiny nezapadne
+zaznam_s '.rozbor = "docs/.dalkove/srovnani-rozbor-x.json" | .skupiny = [{nazev:"Typy", soubory:["kod.ts","jinde.ts"]}]'
+o=$(ab kolecko "$proj" --srovnani --doplnit '{"base":"main"}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j .srovnani "$kf")" = "{\"commit\":\"$M\",\"rezy\":[\"01\"],\"skupiny\":[{\"nazev\":\"Typy\",\"soubory\":[\"kod.ts\"]},{\"nazev\":\"mimo skupiny rozboru\",\"soubory\":[\"web.ts\"]}],\"rozbor\":\"docs/.dalkove/srovnani-rozbor-x.json\"}" ] && [ "$(shoda "$kf")" = true ] && printf '%s' "$o" | grep -q 'souborů 2 ve skupinách 2, řezy 01' && ok || ko "srovnani-skupiny: rc=$rc $o $(j .srovnani "$kf")"
+pred=$(cat "$kf")
+for v in '{"faze":["bezpecnost"]}' '{"dluh":"vse"}' '{"rezim":"udrzba"}'; do
+  o=$(ab kolecko "$proj" --srovnani --doplnit "$v"); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'má rozsah dané samo' && [ "$(cat "$kf")" = "$pred" ] && ok || ko "srovnani-kolecko-navic $v: rc=$rc $o"
+done
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","dluh":"vse","srovnani":{"commit":"abc"}}'); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'srovnani skládá jen kolecko --srovnani' && ok || ko "srovnani-rucne: rc=$rc $o"
+o=$(ab stavba "$proj" 5 --srovnani --prd-run wf_full-2); rc=$?; [ $rc -eq 2 ] && ok || ko "srovnani-u-stavby: rc=$rc $o"
+# main napřed o nepushnutý commit jiného běhu: stavba počká, větev ho vzít nesmí
+gp clone -q --bare . "$tmp/args.git"; gp remote add origin "$tmp/args.git"; gp checkout -q main; echo c > "$proj/c.ts"; gp add -A; gp commit -q -m 'nepushnuté'; gp checkout -q vize/v
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?; [ $rc -eq 7 ] && printf '%s' "$o" | grep -q 'stavba: main nese nepushnuté commity (1): [0-9a-f]* nepushnuté · .*SROVNANI.md' && ok || ko "srovnani-ceka: rc=$rc $o"
+# nepushnutá vize na main (jen docs/) není důvod čekat: args chtějí jen srovnání
+gp checkout -q main; gp reset -q --hard "$B"; mkdir -p "$proj/docs/vize"; echo '# c' > "$proj/docs/vize/c.md"; gp add -f docs/vize/c.md; gp commit -q -m 'vize: c'; D=$(gp rev-parse HEAD); gp checkout -q vize/v
+o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?; [ $rc -eq 7 ] && printf '%s' "$o" | grep -q "stavba: větev nemá commit ${D:0:12} hlavní větve, mezitím v ní přibyly dokumenty\. " && ok || ko "srovnani-jen-docs: rc=$rc $o"
+gp branch -q -f main "$B"
+for v in '"x"' '{"precislovani":"node m.mjs precisluj --zapis"}' '{"precislovani":"a && b"}' '{"jiny":"x"}' '{"obnova_slotu":""}'; do
+  ra_srovnani "$v"; o=$(ab stavba "$proj" 5 --prd-run wf_full-2); rc=$?; [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'docs/.run-args.json: srovnani' && ok || ko "srovnani-vada $v: rc=$rc $o"
+done
 
 echo "args-bloku: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

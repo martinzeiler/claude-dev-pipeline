@@ -10,10 +10,17 @@
 #                                      marker maže). Bez živého markeru zakládá běh se slugem dnešního dne a doběhlý běh
 #                                      archivuje jako každý předchozí; další běh týž den dostane slug a větev s -2, -3, …
 #                                      (větev dnešního dokončeného běhu se znovu nepoužije).
+#   orchestrate-setup.sh --srovnani    srovnání doběhlé vize s hlavní větví, když se mezitím povýšil jiný běh: běh, větev
+#                                      a dokument vezme z docs/handoff.md, nic nearchivuje ani nezakládá, jen vrátí marker,
+#                                      smaže docs/.vize-done a stav nastaví na „čeká: srovnání s hlavní větví“. Je-li marker
+#                                      živý, jen naváže a stav nechá.
+# Rozdělané srovnání (otevřené sloučení, které začal scripts/srovnani.py) navázání nechá, jak je: index, strom ani větev
+# nemění a necommituje, převezme jen marker a řádek session v handoffu. S jiným otevřeným sloučením setup nezačne.
 # Co udělá (deterministicky, bez otázek):
 #   1. ověří identitu orchestrátorské session (docs/.orchestrator-session od UserPromptSubmit hooku),
 #   2. vyžaduje čistý pracovní strom (kromě vize samé, .gitignore, markerů běhu, složky řízení na dálku docs/.dalkove/
-#      a .claude/settings.local.json; při navázání na tutéž vizi i docs/),
+#      a .claude/settings.local.json; při navázání na tutéž vizi i docs/); větev, která teprve vznikne, nesmí odnést nepushnutý
+#      kód z main (scripts/srovnani.py start, jen projekt se slotem): kód 2 s řádkem „srovnani: ceka · …“, nic se nezmění,
 #   3. stav předchozí vize (handoff, journal, vize-spory, prd/, e2e/, zpráva, marker) přesune do docs/archive/<slug>/,
 #      reporty z docs/reviews/ do docs/reviews/_archiv/<slug>/, z follow-ups odloží přeškrtnuté položky;
 #      stejná vize = navázání, nic se nearchivuje; trvalé soubory projektu (TRVALE_SOUBORY níže) zůstávají na místě,
@@ -42,8 +49,9 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
-commit_log=""; priznak=""
-konec() { local k=$?; [ -n "$commit_log" ] && rm -f "$commit_log"; [ -n "$priznak" ] && rm -f "$priznak"; echo "hotovo: rc=$k"; }
+commit_log=""; priznak=""; zamceno=0
+odemkni() { [ "$zamceno" = 0 ] || { python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_UN)'; exec 9>&-; zamceno=0; }; }
+konec() { local k=$?; odemkni; [ -n "$commit_log" ] && rm -f "$commit_log"; [ -n "$priznak" ] && rm -f "$priznak"; echo "hotovo: rc=$k"; }
 trap konec EXIT
 die() { echo "orchestrate-setup: $*" >&2; exit 2; }
 
@@ -96,13 +104,28 @@ cd "$proj" || die "nelze vstoupit do $proj"
 head_start=$(git rev-parse -q --verify HEAD 2>/dev/null || true)
 # Příznak běžícího setupu pro Stop hook (hooks/on-stop.sh): čerstvý (do 30 minut) pouští konec tahu bez blokace.
 gd=$(git rev-parse --absolute-git-dir 2>/dev/null) && priznak="$gd/dev-pipeline-setup-bezi" && : > "$priznak"
-[ $# -ge 1 ] || die "použití: orchestrate-setup.sh <cesta k vizi> | --udrzba"
+[ $# -ge 1 ] || die "použití: orchestrate-setup.sh <cesta k vizi> | --udrzba | --srovnani"
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 today=$(date +%Y-%m-%d)
+# Rozdělané srovnání s hlavní větví: sloučení je v indexu a handoff ve stromě smí být směs od gitu, záhlaví se čte z commitu.
+slucovany=$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null || true)
+slucuje=0
+[ -n "$slucovany" ] && [ "$(jq -r 'select(.stav == "rozdelano" or .stav == "zacato") | .main // empty' docs/.dalkove/srovnani.json 2>/dev/null)" = "$slucovany" ] && slucuje=1
+handoff_behu() { if [ "$slucuje" = 1 ]; then git show HEAD:docs/handoff.md 2>/dev/null; else cat docs/handoff.md 2>/dev/null; fi; }
 # slug běhu ze záhlaví handoffu (běh vize i údržbový běh)
-slug_handoffu() { sed -n -E 's/^# (Běh vize|Údržbový běh)[[:space:]]*//p' docs/handoff.md 2>/dev/null | head -1; }
-udrzba=0
-if [ "$1" = "--udrzba" ]; then
+slug_handoffu() { handoff_behu | sed -n -E 's/^# (Běh vize|Údržbový běh)[[:space:]]*//p' | head -1; }
+udrzba=0; srovnani=0
+if [ "$1" = "--srovnani" ]; then
+  [ $# -eq 1 ] || die "použití: orchestrate-setup.sh --srovnani (bez cesty k vizi: běh určuje docs/handoff.md)"
+  srovnani=1; slug=$(slug_handoffu)
+  hlavicka=$(handoff_behu | sed -n -E 's/^branch: ([^ ]+) · vize: (.+) · start: .*/\1 \2/p' | head -1)
+  branch=${hlavicka%% *}; vize_rel=${hlavicka#* }; vize_in=$vize_rel; vize_abs="$proj/$vize_rel"
+  { [ -n "$slug" ] && [ -n "$branch" ]; } || die "docs/handoff.md nenese běh ani jeho větev (řádek „branch: … · vize: …“): není co srovnávat"
+  [ -f "$vize_abs" ] || die "dokument běhu $vize_rel z docs/handoff.md neexistuje"
+  git show-ref --verify --quiet "refs/heads/$branch" || die "větev $branch běhu $slug neexistuje (nejspíš je povýšená): není co srovnávat"
+  if [ -n "$(handoff_behu | sed -n '1s/^# Údržbový běh/&/p')" ]; then udrzba=1; CO="údržby"; else CO="vize"; fi
+  STAV_START="čeká: srovnání s hlavní větví"
+elif [ "$1" = "--udrzba" ]; then
   # Údržbový běh: místo vize stálý dokument projektu. Živý marker údržby (cesta "udrzba") znamená navázání vždy, bez
   # ohledu na datum (běh přes půlnoc; finále marker maže): slug a větev jdou z markeru. Slug s dnešním dnem se zakládá
   # jen bez živého markeru údržby.
@@ -147,44 +170,94 @@ config_dir=$(jq -r '.config_dir // empty' "$sess_file" 2>/dev/null)
 # gitu nepatří (commit setupu ho nebere).
 navazani=0
 [ -f docs/.orchestrator-run ] && [ "$(jq -r '.slug // empty' docs/.orchestrator-run 2>/dev/null)" = "$slug" ] && navazani=1
-bez_docs_navazani() { if [ "$navazani" = 1 ]; then grep -v -E '^.. "?docs/' || true; else cat; fi; }
+if [ -n "$slucovany" ]; then
+  { [ "$slucuje" = 1 ] && [ "$navazani$srovnani" != 00 ] && [ "$(git symbolic-ref -q --short HEAD)" = "$branch" ]; } \
+    || die "ve stromě je otevřené sloučení ${slucovany:0:8}, které k navázání běhu $slug nepatří: dokonči ho nebo zruš a spusť setup znovu"
+fi
+bez_docs_navazani() { if [ "$navazani" = 1 ] || [ "$srovnani" = 1 ]; then grep -v -E '^.. "?docs/' || true; else cat; fi; }
 dirty=$(git status --porcelain --untracked-files=all | grep -v -E ' docs/(\.orchestrator-session|\.orchestrator-run|\.vize-done|\.review-passed|\.deploy-unlocked|\.verify-passed|\.cron-od|\.kontext\.jsonl|\.run-args\.json|\.stavba-[^/]*\.json|\.prd-[^/]*\.json|\.kolecko\.json|\.vysledek-stavba-[^/]*\.json|\.vysledek-kolecko\.json|\.limit|\.hlidac|\.hlidac\.log|\.dalkove/|\.vyhled/|reviews/)' \
   | grep -v -E '^.. \.gitignore$' | grep -v -E '^.. "?\.claude/settings\.local\.json"?$' | grep -v -F -- " $vize_rel" | grep -v -F -- " docs/vize/$slug/" | bez_docs_navazani || true)
-[ -z "$dirty" ] || die "pracovní strom není čistý, běh startuje z čistého stavu (při navázání na tutéž vizi smí být rozpracované jen docs/):
+[ -z "$dirty" ] || [ "$slucuje" = 1 ] || die "pracovní strom není čistý, běh startuje z čistého stavu (při navázání na tutéž vizi smí být rozpracované jen docs/):
 $dirty"
 git ls-files --error-unmatch .claude/settings.local.json >/dev/null 2>&1 \
   && echo "pozor: .claude/settings.local.json je sledovaný gitem a mění se s oprávněními, vyřaď ho z gitu"
-obsah=""
-gi_changed=0
-# docs/.kontext.jsonl píše hlídač kontextu (a session-start-handoff compacty orchestrátora), docs/.run-args.json a args bloků
-# (docs/.stavba-*.json, docs/.prd-*.json, docs/.kolecko.json) orchestrátor přes scripts/args-bloku.py; bloky je čtou
-# načítacím agentem a po compactu z nich orchestrátor navazuje. docs/.vysledek-stavba-*.json píše uzavření řezu (i seznamy
-# zastaveného bloku, -zastaveno.json), docs/.vysledek-kolecko.json závěr kolečka.
-# docs/e2e/*-vykon/ jsou surové výstupy měřidel (JSON, HAR, snímky); do commitu jde jen doklad se souhrnem.
-# docs/.cron-od je razítko cronu kontroly stavu (epocha v sekundách): píše ho orchestrátor po CronCreate, čte Stop hook.
-# docs/.limit píše hook StopFailure (chyba API session běhu), docs/.hlidac a docs/.hlidac.log hlídač limitu účtu.
-# docs/.dalkove/ je složka řízení na dálku (scripts/dalkove.py): stav, otázky, odpovědi a hlášení session, snímky ze slotu
-# a zadání od bota. Vzniká už při registraci session (před setupem) a píše se do ní celý běh, strom kvůli ní špinavý není.
-# docs/.vyhled/ nese dokumenty řezu, který se teprve bude stavět (projekt se zkušebním slotem): scripts/args-bloku.py je před stavbou přesune.
-for e in docs/.orchestrator-run docs/.orchestrator-session docs/.deploy-unlocked docs/.vize-done docs/.review-passed docs/.verify-passed docs/.cron-od docs/.limit docs/.hlidac docs/.hlidac.log docs/.dalkove/ docs/.vyhled/ docs/reviews/ docs/.kontext.jsonl docs/.run-args.json "docs/.stavba-*.json" "docs/.prd-*.json" docs/.kolecko.json "docs/.vysledek-stavba-*.json" docs/.vysledek-kolecko.json "docs/e2e/*-vykon/" "CLAUDE-SECURITY-*/"; do
-  grep -qxF -- "$e" .gitignore 2>/dev/null || { echo "$e" >> .gitignore; gi_changed=1; }
-done
-if [ "$gi_changed" = 1 ] || [ -n "$(git status --porcelain -- .gitignore)" ]; then git add .gitignore; obsah="$obsah gitignore"; fi
-# .prettierignore: stavové soubory běhu a výstupy agentů, když projekt prettier používá. Píší je agenti za běhu;
-# formátovací pre-check deploye by je přeformátoval a necommitnutou práci orchestrátora zničil.
-if ls .prettierrc* >/dev/null 2>&1 || grep -q '"prettier"' package.json 2>/dev/null; then
-  pi_changed=0
-  for e in docs/handoff.md docs/journal.md docs/vize-spory.md docs/follow-ups.md docs/zaverecna-zprava.md docs/prd/ docs/e2e/ docs/reviews/ docs/archive/; do
-    if ! grep -qxF -- "$e" .prettierignore 2>/dev/null; then
-      [ "$pi_changed" = 0 ] && printf '\n# dev-pipeline: stavové soubory běhu a výstupy agentů (píší je agenti za běhu; přeformátování by zničilo necommitnutou práci)\n' >> .prettierignore
-      echo "$e" >> .prettierignore; pi_changed=1
-    fi
-  done
-  if [ "$pi_changed" = 1 ]; then git add .prettierignore; obsah="$obsah prettierignore"; echo "prettierignore: doplněny stavové soubory běhu"; fi
+# Větev založená uprostřed povýšení jiného běhu by si odnesla jeho sloučení, i kdyby ho nástroj projektu potom vrátil. Ptá se jen
+# start běhu (větev ještě není) a dřív, než setup cokoli změní; nepushnutá vize a jiné commity jen s dokumenty projdou.
+if [ "$srovnani" = 0 ] && ! git show-ref --verify --quiet "refs/heads/$branch"; then
+  start=$(python3 -I "$here/srovnani.py" start "$proj" 2>&1); kod=$?
+  printf '%s\n' "$start" | grep -E '^(pozor:|srovnani: ceka )'
+  [ $kod -ne 3 ] || die "main nese nepushnutý kód (řádek srovnani: výš) a nová větev $branch by si ho odnesla; až bude pushnutý, spusť setup znovu"
+  [ $kod -eq 0 ] || echo "pozor: kontrola nepushnutého kódu v main neproběhla: $(printf '%s\n' "$start" | tail -1)"
 fi
-if [ -n "$(git status --porcelain -- "$vize_rel" "docs/vize/$slug" 2>/dev/null)" ]; then
-  git add -- "$vize_rel"; [ -d "docs/vize/$slug" ] && git add -- "docs/vize/$slug"
-  if [ "$udrzba" = 1 ]; then obsah="$obsah dokument údržby"; else obsah="$obsah vize"; fi
+# Strop souběžných běhů na tomto počítači (DEV_PIPELINE_BEHU_NA_STROJI, výchozí 1): živé markery v ostatních pracovních složkách
+# téhož repozitáře. Běh, který stojí (zastaveno, čeká na připomínky) nebo skončil, se nepočítá, navázání na vlastní běh se neptá.
+# Běhy jiných projektů odtud vidět nejsou, stroj před nimi drží jen fronta těžkých příkazů. Srovnání hotové vize se jen ohlásí:
+# lidé na ně čekají a nic velkého nestaví. Od počítání po zápis markeru a handoffu drží setup zámek společný všem složkám
+# (flock na deskriptoru 9, po pádu ho pustí jádro), jinak by dva souběžné starty strop přešly oba.
+strop_behu=${DEV_PIPELINE_BEHU_NA_STROJI:-1}
+case "$strop_behu" in ''|0|*[!0-9]*) strop_behu=1 ;; esac
+if [ "$navazani" = 0 ]; then
+  if { exec 9>"$(git rev-parse --git-common-dir)/dev-pipeline-setup.zamek"; } 2>/dev/null; then
+    zamceno=1
+    python3 -I -c '
+import fcntl, sys, time
+for _ in range(300):
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError:
+        time.sleep(0.2)
+sys.exit(1)' || die "v jiné pracovní složce projektu běží setup déle než minutu; počkej na jeho konec a spusť setup znovu"
+  else echo "pozor: zámek setupu nejde založit, strop běhů neplatí pro dva starty naráz"; fi
+  bezi=""; behu=0
+  while IFS= read -r slozka; do
+    [ "$slozka" -ef "$proj" ] && continue
+    [ -f "$slozka/docs/.orchestrator-run" ] || continue
+    stav_jineho=$(grep -m1 -iE "$STAV_RE" "$slozka/docs/handoff.md" 2>/dev/null | sed -E 's/^[^:]*:[[:space:]*_]*//')
+    case "$stav_jineho" in [Zz]astaveno*|[Hh]otovo*) continue ;; esac
+    behu=$((behu + 1)); bezi="$bezi
+$(jq -r '.slug // "?"' "$slozka/docs/.orchestrator-run" 2>/dev/null) ve složce $slozka (stav běhu: ${stav_jineho:-neuveden})"
+  done < <(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+  if [ "$behu" -ge "$strop_behu" ]; then
+    nad_strop="na tomto počítači už běží běhů: $behu, strop je $strop_behu (proměnná DEV_PIPELINE_BEHU_NA_STROJI):$bezi"
+    [ "$srovnani" = 1 ] || die "$nad_strop
+Počkej na jeho konec nebo zastavení, nebo strop zvedni, když stroj víc běhů unese."
+    echo "pozor: $nad_strop"
+  fi
+fi
+obsah=""
+if [ "$slucuje" = 0 ]; then
+  gi_changed=0
+  # docs/.kontext.jsonl píše hlídač kontextu (a session-start-handoff compacty orchestrátora), docs/.run-args.json a args bloků
+  # (docs/.stavba-*.json, docs/.prd-*.json, docs/.kolecko.json) orchestrátor přes scripts/args-bloku.py; bloky je čtou
+  # načítacím agentem a po compactu z nich orchestrátor navazuje. docs/.vysledek-stavba-*.json píše uzavření řezu (i seznamy
+  # zastaveného bloku, -zastaveno.json), docs/.vysledek-kolecko.json závěr kolečka.
+  # docs/e2e/*-vykon/ jsou surové výstupy měřidel (JSON, HAR, snímky); do commitu jde jen doklad se souhrnem.
+  # docs/.cron-od je razítko cronu kontroly stavu (epocha v sekundách): píše ho orchestrátor po CronCreate, čte Stop hook.
+  # docs/.limit píše hook StopFailure (chyba API session běhu), docs/.hlidac a docs/.hlidac.log hlídač limitu účtu.
+  # docs/.dalkove/ je složka řízení na dálku (scripts/dalkove.py): stav, otázky, odpovědi a hlášení session, snímky ze slotu
+  # a zadání od bota. Vzniká už při registraci session (před setupem) a píše se do ní celý běh, strom kvůli ní špinavý není.
+  # docs/.vyhled/ nese dokumenty řezu, který se teprve bude stavět (projekt se zkušebním slotem): scripts/args-bloku.py je před stavbou přesune.
+  for e in docs/.orchestrator-run docs/.orchestrator-session docs/.deploy-unlocked docs/.vize-done docs/.review-passed docs/.verify-passed docs/.cron-od docs/.limit docs/.hlidac docs/.hlidac.log docs/.dalkove/ docs/.vyhled/ docs/reviews/ docs/.kontext.jsonl docs/.run-args.json "docs/.stavba-*.json" "docs/.prd-*.json" docs/.kolecko.json "docs/.vysledek-stavba-*.json" docs/.vysledek-kolecko.json "docs/e2e/*-vykon/" "CLAUDE-SECURITY-*/"; do
+    grep -qxF -- "$e" .gitignore 2>/dev/null || { echo "$e" >> .gitignore; gi_changed=1; }
+  done
+  if [ "$gi_changed" = 1 ] || [ -n "$(git status --porcelain -- .gitignore)" ]; then git add .gitignore; obsah="$obsah gitignore"; fi
+  # .prettierignore: stavové soubory běhu a výstupy agentů, když projekt prettier používá. Píší je agenti za běhu;
+  # formátovací pre-check deploye by je přeformátoval a necommitnutou práci orchestrátora zničil.
+  if ls .prettierrc* >/dev/null 2>&1 || grep -q '"prettier"' package.json 2>/dev/null; then
+    pi_changed=0
+    for e in docs/handoff.md docs/journal.md docs/vize-spory.md docs/follow-ups.md docs/zaverecna-zprava.md docs/prd/ docs/e2e/ docs/reviews/ docs/archive/; do
+      if ! grep -qxF -- "$e" .prettierignore 2>/dev/null; then
+        [ "$pi_changed" = 0 ] && printf '\n# dev-pipeline: stavové soubory běhu a výstupy agentů (píší je agenti za běhu; přeformátování by zničilo necommitnutou práci)\n' >> .prettierignore
+        echo "$e" >> .prettierignore; pi_changed=1
+      fi
+    done
+    if [ "$pi_changed" = 1 ]; then git add .prettierignore; obsah="$obsah prettierignore"; echo "prettierignore: doplněny stavové soubory běhu"; fi
+  fi
+  if [ -n "$(git status --porcelain -- "$vize_rel" "docs/vize/$slug" 2>/dev/null)" ]; then
+    git add -- "$vize_rel"; [ -d "docs/vize/$slug" ] && git add -- "docs/vize/$slug"
+    if [ "$udrzba" = 1 ]; then obsah="$obsah dokument údržby"; else obsah="$obsah vize"; fi
+  fi
 fi
 
 # 3. předchozí běh
@@ -202,6 +275,7 @@ fi
 if [ -z "$old_slug" ] && [ -f docs/handoff.md ]; then
   old_slug=$(slug_handoffu)
 fi
+[ "$srovnani$slucuje" = 00 ] || old_slug=$slug
 stare=""
 for f in docs/handoff.md docs/journal.md docs/vize-spory.md docs/zaverecna-zprava.md docs/.orchestrator-run; do [ -e "$f" ] && stare="$stare $f"; done
 [ -n "$(k_archivaci docs/prd)" ] && stare="$stare docs/prd"
@@ -233,8 +307,7 @@ if [ -n "$stare" ]; then
       fi
     done
     if [ -f docs/follow-ups.md ] && grep -q '~~' docs/follow-ups.md; then
-      grep '~~' docs/follow-ups.md >> "$arch/follow-ups-uzavrene.md"
-      grep -v '~~' docs/follow-ups.md > docs/follow-ups.tmp && mv docs/follow-ups.tmp docs/follow-ups.md
+      python3 -I "$here/follow-ups.py" odloz "$proj" "$arch/follow-ups-uzavrene.md" || echo "follow-ups: odložení uzavřených položek selhalo, zůstaly v seznamu"
     fi
     rm -f docs/.vize-done docs/.review-passed docs/.deploy-unlocked
     # reporty předchozí vize (gitignorované) stranou, ať se jména řezů dvou vizí v docs/reviews nemíchají
@@ -262,22 +335,24 @@ if [ -n "$stare" ]; then
 fi
 
 # 4. větev, stavové soubory
-if git show-ref --verify --quiet "refs/heads/$branch"; then
-  git checkout -q "$branch" || die "přepnutí na $branch selhalo (rozpracované změny vize/gitignore se s větví bijí); commitni je ručně a spusť setup znovu"
-else
-  git checkout -q -b "$branch" || die "vytvoření větve $branch selhalo"
-fi
-echo "větev: $branch"
+if [ "$slucuje" = 0 ]; then
+  if git show-ref --verify --quiet "refs/heads/$branch"; then
+    git checkout -q "$branch" || die "přepnutí na $branch selhalo (rozpracované změny vize/gitignore se s větví bijí); commitni je ručně a spusť setup znovu"
+  else
+    git checkout -q -b "$branch" || die "vytvoření větve $branch selhalo"
+  fi
+  echo "větev: $branch"
 
-mkdir -p docs/prd docs/e2e docs/reviews
-[ -f docs/follow-ups.md ] || printf '# Follow-ups\n\nKontinuální backlog napříč vizemi. Jedna odrážka = jedna položka: `[řez NN · <oblast>] [<osud>] text` (osud: rozhodnutí, oprava, nápad, obsah); vyřešené se přeškrtávají s `VYŘEŠENO <datum>: <čím>`. Přehled dává `scripts/follow-ups.py <cwd>` z pluginu, celý soubor nikdo nečte.\n' > docs/follow-ups.md
-# Slovník a rozhodnutí projektu (TVAR-DOKUMENTU, sekce Pojmy a rozhodnutí): píše je vize session (pojmy i sklizeň běhu),
-# během běhu jsou jen ke čtení; paměť Claude Code tím přestává být úložištěm rozhodnutí.
-[ -f docs/pojmy.md ] || printf '# Pojmy projektu\n\nTermíny projektu, u každého 1–2 věty bez cest k souborům. Píše vize session a sklizeň běhu (nové termíny z kostry PRD); během běhu jen ke čtení.\n' > docs/pojmy.md
-[ -f docs/rozhodnuti.md ] || printf '# Rozhodnutí projektu\n\nDatovaná rozhodnutí s „proč“ a „místo čeho“ (R1, R2, …). Nové rozhodnutí staré označí „překonáno <datum> kým“, nikdy ho nepřepíše. Píše jen vize session; během běhu jen ke čtení.\n' > docs/rozhodnuti.md
-if [ "$udrzba" = 1 ]; then deniku="údržbového běhu"; sporu="k údržbovému běhu"; else deniku="běhu vize"; sporu="k vizi"; fi
-[ -f docs/journal.md ] || printf '# Deník %s %s\n\nZačátek %s.\n' "$deniku" "$slug" "$today" > docs/journal.md
-[ -f docs/vize-spory.md ] || printf '# Spory a předpoklady %s %s\n\nZapisuje kdokoli v běhu. Formát: datum | řez | agent · Rozpor · Jak jsem se zachoval · Co by to rozhodlo.\n' "$sporu" "$slug" > docs/vize-spory.md
+  mkdir -p docs/prd docs/e2e docs/reviews
+  [ -f docs/follow-ups.md ] || printf '# Follow-ups\n\nKontinuální backlog napříč vizemi. Jedna odrážka = jedna položka: `[řez NN · <oblast>] [<osud>] text` (osud: rozhodnutí, oprava, nápad, obsah); vyřešené se přeškrtávají s `VYŘEŠENO <datum>: <čím>`. Přehled dává `scripts/follow-ups.py <cwd>` z pluginu, celý soubor nikdo nečte.\n' > docs/follow-ups.md
+  # Slovník a rozhodnutí projektu (TVAR-DOKUMENTU, sekce Pojmy a rozhodnutí): píše je vize session (pojmy i sklizeň běhu),
+  # během běhu jsou jen ke čtení; paměť Claude Code tím přestává být úložištěm rozhodnutí.
+  [ -f docs/pojmy.md ] || printf '# Pojmy projektu\n\nTermíny projektu, u každého 1–2 věty bez cest k souborům. Píše vize session a sklizeň běhu (nové termíny z kostry PRD); během běhu jen ke čtení.\n' > docs/pojmy.md
+  [ -f docs/rozhodnuti.md ] || printf '# Rozhodnutí projektu\n\nDatovaná rozhodnutí s „proč“ a „místo čeho“ (R1, R2, …). Nové rozhodnutí staré označí „překonáno <datum> kým“, nikdy ho nepřepíše. Píše jen vize session; během běhu jen ke čtení.\n' > docs/rozhodnuti.md
+  if [ "$udrzba" = 1 ]; then deniku="údržbového běhu"; sporu="k údržbovému běhu"; else deniku="běhu vize"; sporu="k vizi"; fi
+  [ -f docs/journal.md ] || printf '# Deník %s %s\n\nZačátek %s.\n' "$deniku" "$slug" "$today" > docs/journal.md
+  [ -f docs/vize-spory.md ] || printf '# Spory a předpoklady %s %s\n\nZapisuje kdokoli v běhu. Formát: datum | řez | agent · Rozpor · Jak jsem se zachoval · Co by to rozhodlo.\n' "$sporu" "$slug" > docs/vize-spory.md
+fi
 
 # 5. marker a handoff
 # start_commit: nový běh = HEAD při startu setupu; navázání = hodnota z markeru téže vize. Marker bez pole (běh začal na
@@ -304,7 +379,7 @@ cesta_cz() { case "$1" in lehka) printf 'lehká' ;; udrzba) printf 'údržba' ;;
 if [ "$udrzba" = 1 ]; then
   cesta=udrzba; cesta_odkud="údržbový běh"
 elif [ "$resume" = 1 ] && [ -f docs/handoff.md ]; then
-  radek_cesty=$(grep -m1 -E '^cesta:' docs/handoff.md || true)
+  radek_cesty=$(handoff_behu | grep -m1 -E '^cesta:' || true)
   case "$(printf '%s' "${radek_cesty#cesta:}" | sed 's/^[[:space:]]*//')" in
     [Ll][Ee][Hh][Kk]*) cesta=lehka ;;
     údržba*|udrzba*) cesta=udrzba ;;
@@ -358,8 +433,16 @@ if [ "$resume" = 0 ] && [ -f docs/.hlidac ]; then
 fi
 
 rc=0
-if [ "$resume" = 1 ] && [ -f docs/handoff.md ]; then
+if [ "$slucuje" = 1 ]; then
+  rm -f docs/.vize-done
+  sed -i '' -E "s/^(session:).*/\1 $sid/" docs/handoff.md 2>/dev/null || true
+  echo "srovnání: sloučení ${slucovany:0:8} je rozdělané, setup nic necommituje; kde stojí, řekne scripts/srovnani.py stav"
+elif [ "$resume" = 1 ] && [ -f docs/handoff.md ]; then
   vrat_stav_handoffu
+  if [ "$srovnani" = 1 ]; then
+    rm -f docs/.vize-done
+    [ "$navazani" = 1 ] || prepis_stav "$STAV_START"
+  fi
   sed -i '' -E "s/^(session:).*/\1 $sid/" docs/handoff.md 2>/dev/null || true
   if ! grep -q -E '^cesta:' docs/handoff.md; then
     n=$(grep -m1 -n -iE "$STAV_RE" docs/handoff.md 2>/dev/null | cut -d: -f1)
@@ -371,8 +454,8 @@ if [ "$resume" = 1 ] && [ -f docs/handoff.md ]; then
   fi
   echo "handoff: ponechán (navázání), $(wc -c < docs/handoff.md | tr -d ' ') B"
   git add docs/handoff.md 2>/dev/null
-  if [ "$navazani" = 1 ] && [ -n "$(git status --porcelain -- docs/ 2>/dev/null)" ]; then git add -A -- docs/; obsah="$obsah dokumenty běhu"; fi
-  zprava="běh: navázání $CO $slug"
+  if [ "$navazani$srovnani" != 00 ] && [ -n "$(git status --porcelain -- docs/ 2>/dev/null)" ]; then git add -A -- docs/; obsah="$obsah dokumenty běhu"; fi
+  zprava="běh: navázání $CO $slug"; [ "$srovnani" = 1 ] && zprava="běh: srovnání $CO $slug"
 elif [ "$udrzba" = 1 ]; then
   # Údržbový běh nemá řezy: handoff bez tabulky plánu, první krok je kolečko nad dluhem (skills/orchestrate/UDRZBA.md).
   {
@@ -407,10 +490,11 @@ else
   echo "handoff: nový, $(wc -c < docs/handoff.md | tr -d ' ') B, řádků plánu: $((radku > 2 ? radku - 2 : 0))"
   zprava="běh: start $CO $slug"
 fi
+odemkni
 # 6. jediný commit: gitignore + vize + archiv + stavové soubory
 if [ "$udrzba" = 1 ]; then NAVAZE="běh naváže"; else NAVAZE="vizi naváže"; fi
-git add docs/handoff.md docs/journal.md docs/vize-spory.md docs/follow-ups.md docs/pojmy.md docs/rozhodnuti.md 2>/dev/null
-if ! git diff --cached --quiet; then
+[ "$slucuje" = 1 ] || git add docs/handoff.md docs/journal.md docs/vize-spory.md docs/follow-ups.md docs/pojmy.md docs/rozhodnuti.md 2>/dev/null
+if [ "$slucuje" = 0 ] && ! git diff --cached --quiet; then
   [ -n "$obsah" ] && zprava="$zprava (${obsah# })"
   # Výstup hooku jde přes soubor, opakování se rozhoduje podle něj: stráž blízko limitu padá timeoutem ve vlastní plné suitě
   # a samostatně prochází. Opakuje se jednou a jen tehdy, když je timeout jediné selhání: řádek s Test timed out je, žádná
@@ -459,9 +543,10 @@ if [ "$fbrc" = 0 ]; then echo "nastavení: zápis do ~/dev-pipeline-feedback.md 
 else echo "nastavení: zápis do ~/dev-pipeline-feedback.md SELHAL (sandbox bez allowWrite): přidej \"~/dev-pipeline-feedback.md\" do sandbox.filesystem.allowWrite v nastavení, které sandbox zapíná"; chybi="$chybi;zápis do ~/dev-pipeline-feedback.md (sandbox bez allowWrite)"; fi
 # Autocompact orchestrátora: bez stropu roste kontext k 1 M a compact na plném okně ztrácí víc; stav je na disku, compact
 # kolem 370 k proběhl za běh dvakrát bez ztráty. Práh se hledá v příkazové řádce procesu claude z docs/.orchestrator-session
-# (hook), v přepínači procesu podle CLAUDE_PID (bez sandboxu), v env, v settings nahoře i per model (modelSettings.<model>,
-# kam ho ukládá /autocompact; model ze settings.model bez přípony [1m], jinak první model s prahem). Bez nalezeného prahu
-# je to chybějící nastavení s příkazem: /autocompact v session by zůstal trvale a stropoval i ruční sessions.
+# (hook), v přepínači procesu podle CLAUDE_PID (bez sandboxu), v env a v settings nahoře i per model (modelSettings.<model>,
+# kam ho ukládá /autocompact; model ze settings.model bez přípony [1m], jinak první model s prahem). Settings se čtou v pořadí,
+# v jakém platí: místní a společné projektu, pak uživatelské; session z Orcy přepínač nemá a práh nese jen projekt. Bez
+# nalezeného prahu je to chybějící nastavení s příkazem: /autocompact v session by zůstal trvale a stropoval i ruční sessions.
 ac=""; acz=""
 ac_z() { printf '%s' "$1" | sed -nE 's/.*--autocompact[= ]+([0-9]+[kK]?).*/\1/p'; }
 if [ -n "$claude_args" ]; then ac=$(ac_z "$claude_args"); [ -n "$ac" ] && acz="claude --autocompact"; fi
@@ -470,7 +555,11 @@ if [ -z "$ac" ] && [ -n "${CLAUDE_PID:-}" ]; then
   [ -n "$ac" ] && acz="claude --autocompact"
 fi
 if [ -z "$ac" ] && [ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]; then ac=$CLAUDE_CODE_AUTO_COMPACT_WINDOW; acz="env CLAUDE_CODE_AUTO_COMPACT_WINDOW"; fi
-if [ -z "$ac" ]; then ac=$(jq -r '.autoCompactWindow // empty' "$sfile" 2>/dev/null); [ -n "$ac" ] && acz="settings autoCompactWindow"; fi
+for f in .claude/settings.local.json .claude/settings.json "$sfile"; do
+  [ -z "$ac" ] || break
+  ac=$(jq -r '.autoCompactWindow // empty' "$f" 2>/dev/null)
+  [ -n "$ac" ] && { acz="settings autoCompactWindow"; [ "$f" = "$sfile" ] || acz="$f projektu"; }
+done
 if [ -z "$ac" ]; then
   acm=$(jq -r '(.model // "" | sub("\\[.*$"; "")) as $m | (.modelSettings // {}) | to_entries | map(select(.value.autoCompactWindow? != null)) | (map(select(.key == $m)) + .) | first // empty | "\(.key) \(.value.autoCompactWindow)"' "$sfile" 2>/dev/null)
   if [ -n "$acm" ]; then ac=${acm#* }; acz="settings modelSettings.${acm%% *}.autoCompactWindow, stropuje i ruční sessions na tom modelu"; fi

@@ -44,11 +44,11 @@ export default {
     const repVerify = ve && (/\/\S*verify[^\s,;)]*\.md/.exec(ve.prompt) || [])[0]
     if (repVerify) k.obsahuje(e2, repVerify, `report zelené brány ${repVerify}`)
 
-    // Uzavření § 3: ověření commitu a kontext z .kontext.jsonl.
+    // Uzavření § 3: ověření commitu a řádek kontextu z co-dela.sh.
     k.pole(uz, ['commit_overeny', 'chybejici_commity', 'kontext', 'predavka'], 'CLOSE')
     k.obsahuje(uz, 'git cat-file', 'ověření commitu přes git cat-file')
     if (de && de.odpoved) k.obsahuje(uz, de.odpoved.commit, 'commit z deploye k ověření')
-    k.obsahuje(uz, 'docs/.kontext.jsonl')
+    k.obsahuje(uz, '--kontext-rezu 05')
 
     // Návrat bloku § 3.
     if (v) {

@@ -12,9 +12,12 @@ a komprese paměti a nad tímhle souběhem jedou větráky na strop.
 
 Záznam: {pid, vaha, popis, od}, od = epoch v sekundách (drzi: od kdy drží, fronta: od kdy čeká). PID je shell obalu:
 když ho zabije timeout Bash nástroje, jeho záznam se uvolní sám při dalším volání (mrtvý PID).
-Stav: ${TMPDIR:-/tmp}/dev-pipeline-tezky/stav.json pod fcntl.flock nad souborem zamek.
-Parametry z prostředí: DEV_PIPELINE_TEZKY_ROZPOCET (4), DEV_PIPELINE_TEZKY_MAX_CEKANI v sekundách (300),
-DEV_PIPELINE_TEZKY_KROK v sekundách (2; menší jen pro testy). Jen standardní knihovna, python3 z macOS je 3.9.
+Stav: /tmp/claude-<uid>/dev-pipeline-tezky/stav.json pod fcntl.flock nad souborem zamek. Jedna složka pro celý stroj: je to TMPDIR
+Bash nástroje v sandboxu a zapisovat do ní jde i mimo něj, kdežto TMPDIR se v obou případech liší a rozpočet by se rozdělil. Když
+založit nejde, platí ${TMPDIR:-/tmp}/dev-pipeline-tezky.
+Parametry z prostředí: DEV_PIPELINE_TEZKY_ROZPOCET (4), DEV_PIPELINE_TEZKY_MAX_CEKANI v sekundách (300, příkazům na pozadí dává
+hook 1800; nastavená hodnota je strop obojího), DEV_PIPELINE_TEZKY_KROK v sekundách (2) a DEV_PIPELINE_TEZKY_KOREN (/tmp), oba jen
+pro testy. Jen standardní knihovna, python3 z macOS je 3.9.
 """
 import argparse
 import fcntl
@@ -26,7 +29,25 @@ import time
 from contextlib import contextmanager
 
 
+def _spolecny():
+    """Složka společná sandboxu i příkazům mimo něj, nebo None, když ji založit nejde nebo patří někomu jinému."""
+    rodic = os.path.join(os.environ.get('DEV_PIPELINE_TEZKY_KOREN') or '/tmp', 'claude-%d' % os.getuid())
+    adr = os.path.join(rodic, 'dev-pipeline-tezky')
+    try:
+        os.makedirs(rodic, mode=0o700, exist_ok=True)
+        os.makedirs(adr, mode=0o700, exist_ok=True)
+        if os.stat(rodic).st_uid != os.getuid():
+            return None
+        with open(os.path.join(adr, 'zamek'), 'a'):
+            return adr
+    except OSError:
+        return None
+
+
 def _adresar():
+    spolecny = _spolecny()
+    if spolecny:
+        return spolecny
     tmp = os.environ.get('TMPDIR')
     if not tmp and sys.platform == 'darwin':
         # Cron TMPDIR nemá; hooky a Bash nástroj Claude Code mají uživatelský temp z launchd a co-dela.sh z cronu
@@ -172,7 +193,7 @@ def main():
     pv.add_argument('--vaha', type=int, required=True)
     pv.add_argument('--pid', type=int, required=True)
     pv.add_argument('--popis', default='')
-    pv.add_argument('--max-cekani', type=int, default=0, help='strop čekání v s; menší z něj a z prostředí')
+    pv.add_argument('--max-cekani', type=int, default=0, help='strop čekání v s; menší z něj a z DEV_PIPELINE_TEZKY_MAX_CEKANI, když je nastavená')
     pr = sub.add_parser('vrat')
     pr.add_argument('--pid', type=int, required=True)
     sub.add_parser('stav')
@@ -184,7 +205,8 @@ def main():
         if a.prikaz == 'vezmi':
             if a.pid <= 0:
                 return 0
-            return vezmi(a.vaha, a.pid, a.popis, min(MAX_CEKANI, a.max_cekani) if a.max_cekani > 0 else MAX_CEKANI)
+            strop = a.max_cekani if a.max_cekani > 0 else MAX_CEKANI
+            return vezmi(a.vaha, a.pid, a.popis, min(MAX_CEKANI, strop) if os.environ.get('DEV_PIPELINE_TEZKY_MAX_CEKANI') else strop)
         if a.prikaz == 'vrat':
             return vrat(a.pid)
         return stav()

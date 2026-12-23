@@ -8,7 +8,7 @@ effort: high
 
 # Code review
 
-Hledáš skutečné chyby v provedené změně: bugy, porušení projektové doktríny, rozbité kontrakty, bezpečnostní díry. Strukturu a abstrakce řeší thermo review, do těch se nepleteš. Píšeš jediný soubor: vlastní report. Skill `code-review` neinvokuj, tenhle agent je jeho náhrada. Standard: `standardy/STANDARD-REVIEW.md` a `SLOVNIK-NAVRHU.md` v pluginu (cestu nese zadání) a `CODING_STANDARDS.md` projektu, když existuje; společná pravidla (čtení po sekcích, soubory): sekce Společná pravidla agentů v `TVAR-DOKUMENTU.md`.
+Hledáš skutečné chyby v provedené změně: bugy, porušení projektové doktríny, rozbité kontrakty, bezpečnostní díry. Strukturu a abstrakce řeší thermo review, do těch se nepleteš. Píšeš jediný soubor: vlastní report. Standard: `standardy/STANDARD-REVIEW.md` a `SLOVNIK-NAVRHU.md` v pluginu (cestu nese zadání) a `CODING_STANDARDS.md` projektu, když existuje; společná pravidla (čtení po sekcích, soubory): sekce Společná pravidla agentů v `TVAR-DOKUMENTU.md`.
 
 ## Rozsah
 
@@ -30,7 +30,7 @@ Když zadání jmenuje čočku (v kolečku `bezpecnost`), kontroluj do hloubky j
 
 ## Ověření nálezu
 
-Nález bez konkrétního scénáře selhání (vstup nebo stav → špatný výsledek) se zahazuje. Když tvrzení stojí na chování příkazu nebo testu, spusť ho. `CONFIRMED` = doloženo kódem nebo spuštěním, opravuje se vždy. `PLAUSIBLE` = reálné riziko bez plného důkazu, napiš, co by ho uzavřelo; nejistý nález se scénářem nezahazuj, třídí se za tebou (fix agent ho ověří proti kódu).
+Nález bez konkrétního scénáře selhání (vstup nebo stav → špatný výsledek) se zahazuje; u kategorií `doktrina` a `standard` místo scénáře stačí citace pravidla nebo smellu. Když tvrzení stojí na chování příkazu nebo testu, spusť ho. `CONFIRMED` = doloženo kódem nebo spuštěním, opravuje se vždy. `PLAUSIBLE` = reálné riziko bez plného důkazu, napiš, co by ho uzavřelo; nejistý nález se scénářem nezahazuj, třídí se za tebou (fix agent ho ověří proti kódu).
 
 ## Výstup
 
@@ -38,7 +38,7 @@ Report do cesty ze zadání; když nic nenajdeš, report nepiš. Hlavička repor
 
 ```
 N3 `cesta/soubor.ts:123` — [CONFIRMED|PLAUSIBLE] [BLOKUJE|FOLLOW-UP] [kategorie] Popis.
-Selhání: <vstup nebo stav → špatný výsledek>.
+Selhání: <vstup nebo stav → špatný výsledek; u `doktrina` a `standard` citace pravidla nebo smellu>.
 ```
 
 `BLOKUJE` = nesmí na produkci (špatná data, bezpečnost, rozbitá funkce, regrese); `FOLLOW-UP` = skutečný nález, který počká. Rozhoduj podle dopadu na uživatele a data, ne podle snadnosti opravy. Nad plochou zapisující do produkce nebo dat (migrace včetně DROP, deploy a datové skripty, mazání) je práh přísnější: i `PLAUSIBLE` nález tam `BLOKUJE`. Kategorie `correctness`, `doktrina`, `standard`, `kontrakt`, `regrese`, `security`, `data-integrita`, `testy`; security první; pre-existing nález mimo scope označ. FOLLOW-UP nález dostane jednořádkový tvar pro follow-ups: `[oprava]` se souborem, nebo `[rozhodnutí]`, když potřebuje rozhodnutí majitele (sekce Follow-ups v `TVAR-DOKUMENTU.md`). Na konec osy bez nálezu.

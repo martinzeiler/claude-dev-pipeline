@@ -240,7 +240,8 @@ DIALOG_UCTU='This session belongs to another account'
 die() { echo "limit-watcher: $*" >&2; exit 2; }
 m() { jq -r "$1 // empty" docs/.orchestrator-run 2>/dev/null; }
 fyz() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
-uv() { case "$1" in *[!A-Za-z0-9_@%+=:,./-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; '') printf "''" ;; *) printf '%s' "$1" ;; esac; }
+# Uvozovky podle bajtů: v UTF-8 locale patří do rozsahu a-z i písmena s diakritikou a výsledek by závisel na stroji.
+uv() { local LC_ALL=C; case "$1" in *[!A-Za-z0-9_@%+=:,./-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; '') printf "''" ;; *) printf '%s' "$1" ;; esac; }
 stav_behu() { grep -m1 -iE '^[*_[:space:]]*stav běhu[*_[:space:]]*:' docs/handoff.md 2>/dev/null | sed -E 's/[[:space:]]+$//'; }
 
 # Vykreslená obrazovka terminálu session. Selže, když ji Orca nevrátí: pole source jiné než screen znamená proud výstupu

@@ -26,7 +26,7 @@ export default {
     k.ok(obnova.vysledek && obnova.vysledek.vysledek === 'hotovo' && obnova.vysledek.pokusy === 1, `obnova: ${JSON.stringify(obnova.vysledek && [obnova.vysledek.vysledek, obnova.vysledek.pokusy])}`)
     k.rovno(obnova.volani.map(x => x.label), ['obnova-stav:řez 05', 'deploy:řez 05:1', 'e2e:řez 05:1', 'uzavření:řez 05'], 'volání obnovy s doloženou bránou')
     const d1 = obnova.volani.find(x => x.label === 'deploy:řez 05:1')
-    k.obsahuje(d1, Z, 'značku obnovy v deployi'); k.obsahuje(d1, 'může už existovat (git log --grep)', 'větu o commitu z přerušeného běhu')
+    k.obsahuje(d1, Z, 'značku obnovy v deployi'); k.obsahuje(d1, 'může už existovat (git log --first-parent --grep)', 'větu o commitu z přerušeného běhu')
     const os = obnova.volani[0]
     k.obsahuje(os, 'commit_pokusu', 'zadání obnova-stav: commit pokusu'); k.obsahuje(os, '/sucho/plugin/scripts/tree-hash.sh', 'zadání obnova-stav: hash stromu')
     k.ok(obnova.logy.some(l => /obnova od deploy podle stavu/.test(l)), 'log obnovy podle stavu')

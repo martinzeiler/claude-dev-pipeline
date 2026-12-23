@@ -29,7 +29,7 @@ export default {
     k.obsahuje(d1, `Úkol: commit a nasazení řezu 05 (běh 1). Jeden commit na vize větvi`, 'začátek zadání nasazení bez věty o slotu')
     for (const e of volani.filter(x => /^e2e:/.test(x.label))) {
       k.ok(!e.klice.includes('snimky'), `${e.label}: schéma E2E projektu bez slotu nese snimky`)
-      k.obsahuje(e, `s důkazy do reportu ${CWD}/docs/reviews/rez-05-p1-e2e-kolo-${e.label.endsWith(':2') ? 2 : 1}.md. Stránku pastí ověřování ${CWD}/docs/e2e/pasti.md, když existuje, přečti dřív, než začneš. Nejdřív ověř prostředí`, 'zadání E2E bez vložené věty o slotu')
+      k.obsahuje(e, `s důkazy do reportu ${CWD}/docs/reviews/rez-05-p1-e2e-kolo-${e.label.endsWith(':2') ? 2 : 1}.md. Stránku pastí ověřování ${CWD}/docs/e2e/pasti.md, když existuje, přečti dřív, než začneš. Prohlížeč: každé volání \`agent-browser --session sucho-r05\`. Nejdřív ověř prostředí`, 'zadání E2E bez vložené věty o slotu')
     }
     k.ok(v && !['slot', 'snimky_pocet', 'snimky'].some(p => p in v), `návrat projektu bez slotu nese pole slotu: ${JSON.stringify(v && Object.keys(v).filter(p => /slot|snimky/.test(p)))}`)
     k.ok(v && (v.nasazeni || []).length === 2 && v.nasazeni.every(x => !('slot' in x)), 'historie nasazení projektu bez slotu nese slot')

@@ -46,7 +46,7 @@ export default {
       const dk = o.jeden('doklad:řez 05')
       o.obsahuje(dk, Z, 'značka obnovy v dokladu'); o.obsahuje(dk, `dalkove.py slot vezmi ${CWD}`, 'doklad si po obnově bere slot')
       o.obsahuje(dk, 'když soubor už existuje (dřívější pokus nebo přerušený běh), nepřepisuj ho', 'existující doklad se nepřepisuje')
-      o.obsahuje(o.jeden('deploy:řez 05:0'), 'může už existovat (git log --grep): nový nedělej', 'commit řezu z přerušeného běhu se nedělá podruhé')
+      o.obsahuje(o.jeden('deploy:řez 05:0'), 'může už existovat (git log --first-parent --grep): nový nedělej', 'commit řezu z přerušeného běhu se nedělá podruhé')
       o.ok(!b.logy.some(l => /neznámá fáze/.test(l)), 'fáze pro obnovu známá')
       k.chyby.push(...o.chyby.map(c => `obnova od ${odFaze}: ${c}`))
     }

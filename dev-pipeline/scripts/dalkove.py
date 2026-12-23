@@ -55,12 +55,17 @@ Příkazy pro model
       (výpis jako u odpoved) a skončí kódem 5.
   navazani <cwd> [--session S]
       Souhrn pro navázání: stav, otevřené otázky, poslední přijaté odpovědi, nedoručené zprávy, poslední hlášení, slot.
-  slot vezmi <cwd> [--slot X] [--tabulka P] [--stav-prikaz C] [--doklad G]
+  slot vezmi <cwd> [--slot X] [--tabulka P] [--stav-prikaz C] [--doklad G] [--nasazeni]
       Vezme zkušební slot pro aktuální větev (jediné místo volby slotu); pouštěj mimo sandbox. Nastavení čte z pole
-      slot v docs/.run-args.json ({tabulka, stav, doklad, jmeno}), přepínače mají přednost. Výstup při kódu 0:
-      „slot: <jméno> · větev <větev> · od <čas>“ a řádky „<klíč>: <adresa>“.
+      slot v docs/.run-args.json ({tabulka, stav, doklad, jmeno, rezervuj, pust}), přepínače mají přednost. Výstup při
+      kódu 0: „slot: <jméno> · větev <větev> · od <čas>“ a řádky „<klíč>: <adresa>“. S klíčem rezervuj slot nejdřív
+      zarezervuje pro větev v projektu (společně pro všechny počítače a složky): cizí rezervace = další slot, chyba
+      příkazu = kód 2; opakované volání vrátí týž slot i po ztrátě záznamu. S --nasazeni (agenti nasazení a dokladu)
+      navíc ověří srovnání s hlavní větví (scripts/srovnani.py, prekazka); když větvi commit chybí, hlavní větev nese
+      nepushnuté commity nebo srovnání není dokončené, slot zůstává a kód je 5 s posledním řádkem „srovnat-main: …“.
   slot stav <cwd> [--json]     držený slot aktuální větve (nic nevolá); bez něj „slot: zadny“ a kód 4
-  slot pust <cwd>              smaže záznam o drženém slotu (slot sám se tím neuvolňuje)
+  slot pust <cwd>              smaže záznam o drženém slotu a s klíčem pust zruší jeho rezervaci (nasazený kód tím ze slotu
+                               nezmizí)
 
 Příkazy pro hooky (volají je hooky pluginu, jdou pustit i ručně)
   registruj <cwd> --session S --druh vize|beh|povyseni
@@ -80,12 +85,13 @@ a pracují nad složkou, jak je; stav a poznac bez registrace končí kódem 6, 
 nechají být.
 
 Návratové kódy: 0 v pořádku · 2 chybný vstup (hláška na stderr říká, co opravit) · 3 otázka, odpověď nebo zpráva
-neexistuje · 4 žádný volný slot · 5 odpověď nebo zpráva nepřijata · 6 session se neregistrovala.
+neexistuje · 4 žádný volný slot · 5 odpověď nebo zpráva nepřijata, u slot vezmi --nasazeni větvi chybí hlavní větev · 6 session se neregistrovala.
 
 Proměnná DEV_PIPELINE_DALKOVE_TED (jen testy) nahradí aktuální čas.
 """
 import argparse
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -135,7 +141,7 @@ DUVODY_Z_TEXTU = (
     (re.compile(r"\(a\)"), "zmena-vize"), (re.compile(r"\(b\)"), "rozsah"), (re.compile(r"\(c\)"), "vada"),
     (re.compile(r"\(d\)"), "bezpecnost"), (re.compile(r"\(e\)"), "povoleni"), (re.compile(r"\(f\)"), "strop-rezu"),
     (re.compile(r"\(g\)"), "nasazeni"), (re.compile(r"[čc]ek[áa] na slot"), "ceka-na-slot"),
-    (re.compile(r"limit"), "limit"), (re.compile(r"odklad|v[ýy]padek"), "odklad"),
+    (re.compile(r"limit"), "limit"), (re.compile(r"odklad|v[ýy]padek|obnova cronem"), "odklad"),
     (re.compile(r"p[řr]ipom[íi]nk"), "pripominky"), (re.compile(r"setup"), "vada"),
 )
 UVOD = "dev-pipeline dálkové řízení: "
@@ -522,9 +528,28 @@ def drzeny_slot(sl):
     return None
 
 
-def zapis_stav(sl, relace, stav=NEMENIT, otazka=NEMENIT, duvod=NEMENIT, poznamka=NEMENIT, z_hooku=False):
-    """Přepíše stav.json: vždy všech dvanáct klíčů, odvozená pole (hlášení, slot, vize, výhrada) se počítají při každém
-    zápisu znovu. Pole otazka je vyplněné jen ve stavu ceka-na-majitele.
+def pole_odhad(sl, relace, stav, stary):
+    """Hrubý odhad konce běhu (scripts/odhad.py), nebo None: jen běh s markerem a tabulkou plánu, který ještě neskončil.
+    Stojícímu běhu zůstanou hodiny z chvíle, kdy se zastavil, čas konce nemá. Je to pomocný údaj: jeho vada stav neshodí."""
+    marker = sl.marker()
+    if relace.get("druh") != "beh" or stav == "hotovo" or not marker:
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("odhad_pro_dalkove", os.path.join(PLUGIN_ROOT, "scripts", "odhad.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        odhad = m.odhad_behu(sl.cwd, marker, ted(), stoji=stav in STOJICI)
+    except Exception:
+        return None
+    if odhad and stav in STOJICI and isinstance(stary, dict) and all(stary.get(k) == odhad[k] for k in ("do", "rezu_zbyva")):
+        return dict(stary, hotovo_od=None, hotovo_do=None)
+    return odhad
+
+
+def zapis_stav(sl, relace, stav=NEMENIT, otazka=NEMENIT, duvod=NEMENIT, poznamka=NEMENIT, z_hooku=False, ceka_na=NEMENIT):
+    """Přepíše stav.json: vždy všech čtrnáct klíčů, odvozená pole (hlášení, slot, vize, výhrada, odhad) se počítají při
+    každém zápisu znovu. Pole otazka je vyplněné jen ve stavu ceka-na-majitele, ceka_na jen tehdy, když běh nedostal slot
+    ({"co": "slot", "drzitele": [{slot, vetev, stroj, od}]}, zapisuje ho slot vezmi).
 
     Čas kdy: ve stavu pracuje a ceka-na-agenty čas posledního zápisu (čtenář podle něj pozná, že session žije). Ve
     stavech, kdy session stojí, čas, od kdy stav platí: čtenář si podle něj pamatuje, co už ohlásil. Další zápis v témže
@@ -551,6 +576,8 @@ def zapis_stav(sl, relace, stav=NEMENIT, otazka=NEMENIT, duvod=NEMENIT, poznamka
         "otazka": nova_otazka, "hlaseni": posledni[-1] if posledni else None, "slot": slot["slot"] if slot else None,
         "duvod": novy_duvod, "vyhrada": relace.get("vyhrada") if relace.get("vyhrada") in VYHRADY else None,
         "vize": pole_vize(sl, relace), "poznamka": zkrat(nova_poznamka, STROP_POZNAMKY), "kdy": ted(),
+        "odhad": pole_odhad(sl, relace, novy_stav, stary.get("odhad")),
+        "ceka_na": None if novy_stav == "hotovo" else stary.get("ceka_na") if ceka_na is NEMENIT else ceka_na,
     }
     stoji = relace.get("stoji") if isinstance(relace.get("stoji"), dict) else None
     if novy_stav in STOJICI:
@@ -1027,7 +1054,7 @@ def registruj(sl, session, druh):
             if archiv:
                 vety.append("Soubory minulé funkce jsou v docs/.dalkove/archiv/%s/; čísla otázek a hlášení pokračují za jejími." % archiv)
         zapis_relaci(sl, nova)
-        zapis_stav(sl, nova, stav="pracuje", otazka=None, duvod=None, poznamka="")
+        zapis_stav(sl, nova, stav="pracuje", otazka=None, duvod=None, poznamka="", ceka_na=None)
         return 0, "\n".join(vety + souhrn_navazani(sl, jen_s_obsahem=True))
 
 
@@ -1058,34 +1085,135 @@ def doklady_slotu(sl, vzor, jmeno):
     return ven
 
 
-def stav_slotu(sl, prikaz_stavu, jmeno):
-    """Pustí příkaz stavu slotu; vrátí (volny | obsazeny | chyba, důvod z řádku, celý výstup). Rozhoduje poslední
-    neprázdný řádek začínající „slot:“, ne návratovka; když chybí, je to chyba čtení."""
+def pust_nastroj_slotu(sl, prikaz_nastroje, jmeno, vetev_rezervace, predpona):
+    """Pustí příkaz projektu nad slotem; vrátí (poslední řádek stdout s předponou nebo None, důvod chyby, celý výstup,
+    návratovka)."""
     import subprocess
+    cely = "%s %s" % (prikaz_nastroje, shlex.quote(jmeno)) + (" --vetev %s" % shlex.quote(vetev_rezervace) if vetev_rezervace else "")
     try:
-        p = subprocess.run("%s %s" % (prikaz_stavu, shlex.quote(jmeno)), shell=True, cwd=sl.cwd, capture_output=True,
-                           text=True, timeout=STROP_STAVU_SLOTU)
+        p = subprocess.run(cely, shell=True, cwd=sl.cwd, capture_output=True, text=True, timeout=STROP_STAVU_SLOTU)
     except subprocess.TimeoutExpired:
-        return "chyba", "příkaz stavu nedoběhl do %d s" % STROP_STAVU_SLOTU, ""
+        return None, "příkaz `%s` nedoběhl do %d s" % (cely, STROP_STAVU_SLOTU), "", None
     except OSError as e:
-        return "chyba", "příkaz stavu nejde spustit: %s" % e, ""
+        return None, "příkaz `%s` nejde spustit: %s" % (cely, e), "", None
     vystup = p.stdout + (("\n" if p.stdout and not p.stdout.endswith("\n") else "") + p.stderr if p.stderr else "")
-    radek = next((r.strip() for r in reversed(p.stdout.splitlines()) if r.strip().startswith("slot:")), None)
+    radek = next((r.strip() for r in reversed(p.stdout.splitlines()) if r.strip().startswith(predpona)), None)
+    return radek, "", vystup, p.returncode
+
+
+def stav_slotu(sl, prikaz_stavu, jmeno, vetev_rezervace=None):
+    """Pustí příkaz stavu slotu; vrátí (volny | obsazeny | chyba, důvod z řádku, celý výstup). Rozhoduje poslední
+    neprázdný řádek začínající „slot:“, ne návratovka; když chybí, je to chyba čtení. S větví nepočítá projekt její
+    rezervaci jako překážku."""
+    radek, vada, vystup, kod = pust_nastroj_slotu(sl, prikaz_stavu, jmeno, vetev_rezervace, "slot:")
     m = re.match(r"slot:\s*(volny|obsazeny)\b[\s·]*(.*)$", radek) if radek else None
     if not m:
-        return "chyba", "výstup nenese řádek „slot: volny · …“ ani „slot: obsazeny · …“ (návratovka %d)" % p.returncode, vystup
+        return "chyba", vada or "výstup nenese řádek „slot: volny · …“ ani „slot: obsazeny · …“ (návratovka %d)" % kod, vystup
     return m.group(1), m.group(2).strip(), vystup
 
 
-def cmd_slot_vezmi(sl, a):
+# Rezervace slotu (nepovinné klíče rezervuj a pust pole slot): drží ji projekt společně pro všechny počítače a složky.
+
+def drzitel_z_textu(jmeno, text):
+    """{slot, vetev, stroj, od} z „… · větev <v> · stroj <s> · od <čas>“ (projekt píše i „vetev“); co chybí, je None."""
+    ven = {"slot": jmeno, "vetev": None, "stroj": None, "od": None}
+    for kus in text.split("·"):
+        m = re.match(r"\s*(?:\S+:\s*)?(v[ěe]tev|stroj|od)\s+(\S.*?)\s*$", kus)
+        if m:
+            ven["vetev" if m.group(1).startswith("v") else m.group(1)] = m.group(2)
+    return ven
+
+
+def drzitel_ze_stavu(jmeno, vystup_stavu, duvod):
+    """Držitel obsazeného slotu: řádek „rezervace:“ výpisu stavu, jinak důvod z řádku „slot:“."""
+    for r in vystup_stavu.splitlines():
+        if r.strip().startswith("rezervace:"):
+            drzitel = drzitel_z_textu(jmeno, r)
+            if drzitel["vetev"]:
+                return drzitel
+    return drzitel_z_textu(jmeno, duvod)
+
+
+def zapis_cekani(sl, ceka_na):
+    """Pole ceka_na registrované složky; bez registrace nic."""
+    with Zamek(sl):
+        relace = nacti_relaci(sl)
+        if relace and (nacti(sl.c("stav.json")) or {}).get("ceka_na") != ceka_na:
+            zapis_stav(sl, relace, ceka_na=ceka_na)
+
+
+def popis_drzitele(drzitel):
+    kusy = ["%s %s" % (popis, drzitel[klic]) for klic, popis in (("vetev", "větev"), ("stroj", "stroj"), ("od", "od")) if drzitel.get(klic)]
+    return " · ".join(kusy) or "držitele nástroj neřekl"
+
+
+def rezervace_slotu(sl, prikaz_rezervace, jmeno, vetev_rezervace):
+    """Pustí příkaz rezervuj nebo pust; vrátí (drzena | cizi | pustena | zadna | chyba, držitel, důvod chyby s výstupem).
+    Rozhoduje poslední řádek „rezervace:“; návratovka 2 je chyba čtení nebo zápisu, i kdyby řádek vypsala."""
+    radek, vada, vystup, kod = pust_nastroj_slotu(sl, prikaz_rezervace, jmeno, vetev_rezervace, "rezervace:")
+    m = re.match(r"rezervace:\s*(drzena|cizi|pustena|zadna)(?![\w-])(.*)$", radek) if radek else None
+    if not m or kod == 2:
+        return "chyba", None, (vada or "výstup nenese výsledek rezervace (návratovka %s)" % kod) + ("\n" + vystup if vystup else "")
+    return m.group(1), drzitel_z_textu(jmeno, m.group(2)), ""
+
+
+def ma_rezervaci(vystup_stavu, vetev_rezervace):
+    """Výpis stavu slotu jmenuje rezervaci téhle větve (řádek „rezervace: větev <v> · …“)."""
+    return any(drzitel_z_textu(None, r)["vetev"] == vetev_rezervace
+               for r in vystup_stavu.splitlines() if r.strip().startswith("rezervace:"))
+
+
+def nastaveni_slotu(sl):
     nastaveni = (nacti(os.path.join(sl.cwd, "docs", ".run-args.json")) or {}).get("slot")
-    nastaveni = nastaveni if isinstance(nastaveni, dict) else {}
+    return nastaveni if isinstance(nastaveni, dict) else {}
+
+
+def vrat_rezervaci(sl, nastaveni, jmeno, vetev_rezervace):
+    """Zruší rezervaci větve příkazem projektu; selhání jen ohlásí (slot je vedený jako zabraný, nic se neztratí)."""
+    if not nastaveni.get("pust") or not vetev_rezervace:
+        return
+    vysledek, drzitel, vada = rezervace_slotu(sl, nastaveni["pust"], jmeno, vetev_rezervace)
+    if vysledek == "cizi":
+        pozor("rezervaci slotu %s drží jiná větev (%s), zůstává beze změny" % (jmeno, popis_drzitele(drzitel)))
+    elif vysledek not in ("pustena", "zadna"):
+        pozor("rezervace slotu %s pro větev %s nejde zrušit, slot zůstává zabraný; zopakuj `%s %s --vetev %s`: %s"
+              % (jmeno, vetev_rezervace, nastaveni["pust"], shlex.quote(jmeno), shlex.quote(vetev_rezervace), vada))
+
+
+def cmd_slot_vezmi(sl, a):
+    kod = vezmi_slot(sl, a)
+    if kod or not a.nasazeni:
+        return kod
+    p = modul_srovnani().prekazka(sl.cwd)
+    if p:
+        print("srovnat-main: %s; nasazení čeká na srovnání" % p[1])
+        return 5
+    return 0
+
+
+def modul_srovnani():
+    spec = importlib.util.spec_from_file_location("srovnani_pro_dalkove", os.path.join(os.path.dirname(os.path.abspath(__file__)), "srovnani.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def vezmi_slot(sl, a):
+    nastaveni = nastaveni_slotu(sl)
     tabulka_cesta = a.tabulka or nastaveni.get("tabulka")
     prikaz_stavu = a.stav_prikaz or nastaveni.get("stav")
     doklad = a.doklad or nastaveni.get("doklad")
     chtene = a.slot or nastaveni.get("jmeno")
+    rezervuj = nastaveni.get("rezervuj")
     aktualni = vetev(sl.cwd)
-    preskocit = {}
+    if rezervuj and aktualni in (None, "HEAD"):
+        raise Chyba(2, "slot se rezervuje pro větev a aktuální větev není (odpojená hlava nebo složka bez gitu)")
+
+    def chyba_nastroje(co, jmeno, duvod):
+        sys.stderr.write("dalkove: %s slotu %s: %s\n" % (co, jmeno, duvod))
+        return 2
+
+    preskocit, drzitele = {}, []
     zaznam = nacti(sl.c("slot.json"))
     if zaznam and isinstance(zaznam.get("slot"), str) and zaznam["slot"]:
         if aktualni is None or zaznam.get("vetev") == aktualni:
@@ -1095,13 +1223,27 @@ def cmd_slot_vezmi(sl, a):
                     if not je_predek(sl.cwd, commit):
                         print("slot: %s nese cizí commit %s · doklad %s není z historie větve %s" % (zaznam["slot"], commit[:12], cesta, aktualni))
                         return 4
+            if rezervuj:
+                # Opakování je bez účinku; záznam z běhu bez rezervace ji tím dostane, ztracenou obnoví.
+                vysledek, drzitel, vada = rezervace_slotu(sl, rezervuj, zaznam["slot"], aktualni)
+                if vysledek == "cizi":
+                    print("slot: %s už drží jiná větev (%s); záznam této složky zruší `%s`"
+                          % (zaznam["slot"], popis_drzitele(drzitel), prikaz("slot pust", shlex.quote(sl.cwd))))
+                    zapis_cekani(sl, {"co": "slot", "drzitele": [drzitel]})
+                    return 4
+                if vysledek != "drzena":
+                    return chyba_nastroje("rezervace", zaznam["slot"], vada)
             if chtene and chtene != zaznam["slot"]:
                 pozor("větev drží slot %s, žádaný %s se nebere" % (zaznam["slot"], chtene))
             vypis_slot(zaznam)
+            zapis_cekani(sl, None)
             return 0
         if zaznam.get("vetev") and vetev_existuje(sl.cwd, zaznam["vetev"]):
             preskocit[zaznam["slot"]] = "drží ho větev %s v téže složce" % zaznam["vetev"]
+            drzitele.append({"slot": zaznam["slot"], "vetev": zaznam["vetev"], "stroj": None, "od": zaznam.get("od")})
         else:
+            # Větev záznamu už neexistuje: zahozený běh téhle složky, jeho rezervace by slot držela napořád.
+            vrat_rezervaci(sl, nastaveni, zaznam["slot"], zaznam.get("vetev"))
             _smaz(sl.c("slot.json"))
     if not tabulka_cesta or not prikaz_stavu:
         raise Chyba(2, "chybí nastavení slotu: pole slot v docs/.run-args.json má nést tabulka (cesta k JSON tabulce slotů "
@@ -1115,21 +1257,40 @@ def cmd_slot_vezmi(sl, a):
         kandidati = [chtene]
     else:
         kandidati = list(tabulka)
+    def precti(jmeno):
+        """(je náš, volny | obsazeny | chyba, důvod, výstup). Záznam se mohl ztratit: slot je náš, když ho má větev
+        zarezervovaný, nebo když je obsazený a všechny jeho doklady nesou commit z historie větve."""
+        vysledek, duvod, vystup = stav_slotu(sl, prikaz_stavu, jmeno, aktualni if rezervuj else None)
+        nas = bool(rezervuj) and ma_rezervaci(vystup, aktualni)
+        if vysledek == "obsazeny" and not nas and doklad and aktualni is not None:
+            doklady = doklady_slotu(sl, doklad, jmeno)
+            nas = bool(doklady) and all(je_predek(sl.cwd, commit) for _, commit in doklady)
+        return nas, vysledek, duvod, vystup
+
+    # S rezervací se nejdřív přečtou všechny sloty: vlastní rezervace na druhém z nich má přednost před volným prvním.
+    stavy = {j: precti(j) for j in kandidati if j not in preskocit} if rezervuj else {}
+    kandidati.sort(key=lambda j: not stavy.get(j, (False,))[0])
     duvody = []
     for jmeno in kandidati:
         if jmeno in preskocit:
             duvody.append("%s: %s" % (jmeno, preskocit[jmeno]))
             continue
-        vysledek, duvod, vystup = stav_slotu(sl, prikaz_stavu, jmeno)
+        nas, vysledek, duvod, vystup = stavy.get(jmeno) or precti(jmeno)
         if vysledek == "chyba":
             sys.stderr.write("dalkove: stav slotu %s nejde přečíst: %s\n%s" % (jmeno, duvod, vystup))
             return 2
-        if vysledek == "obsazeny":
-            # Obsazený slot, jehož všechny doklady nesou commit z historie větve, je náš: záznam se ztratil.
-            doklady = doklady_slotu(sl, doklad, jmeno) if doklad and aktualni is not None else []
-            if not doklady or not all(je_predek(sl.cwd, commit) for _, commit in doklady):
-                duvody.append("%s: %s" % (jmeno, duvod or "obsazený"))
+        if vysledek == "obsazeny" and not nas:
+            duvody.append("%s: %s" % (jmeno, duvod or "obsazený"))
+            drzitele.append(drzitel_ze_stavu(jmeno, vystup, duvod))
+            continue
+        if rezervuj:
+            vysledek, drzitel, vada = rezervace_slotu(sl, rezervuj, jmeno, aktualni)
+            if vysledek == "cizi":
+                duvody.append("%s: drží ho %s" % (jmeno, popis_drzitele(drzitel)))
+                drzitele.append(drzitel)
                 continue
+            if vysledek != "drzena":
+                return chyba_nastroje("rezervace", jmeno, vada)
         adresy = tabulka[jmeno] if isinstance(tabulka[jmeno], dict) else {"adresa": tabulka[jmeno]}
         zaznam = {"verze": VERZE, "slot": jmeno, "vetev": aktualni, "od": ted(), "adresy": adresy}
         os.makedirs(sl.koren, exist_ok=True)
@@ -1137,10 +1298,11 @@ def cmd_slot_vezmi(sl, a):
             zapis_json(sl.c("slot.json"), zaznam)
             relace = nacti_relaci(sl)
             if relace:
-                zapis_stav(sl, relace)
+                zapis_stav(sl, relace, ceka_na=None)
         vypis_slot(zaznam)
         return 0
     print("slot: zadny volny · %s" % "; ".join(duvody))
+    zapis_cekani(sl, {"co": "slot", "drzitele": drzitele})
     return 4
 
 
@@ -1157,12 +1319,20 @@ def cmd_slot_stav(sl, a):
 
 
 def cmd_slot_pust(sl, a):
+    nastaveni = nastaveni_slotu(sl)
+    zaznam = nacti(sl.c("slot.json"))
+    if zaznam and zaznam.get("slot"):
+        vrat_rezervaci(sl, nastaveni, zaznam["slot"], zaznam.get("vetev"))
+    elif nastaveni.get("pust") and nastaveni.get("tabulka") and vetev(sl.cwd) not in (None, "HEAD"):
+        # Záznam se ztratil: rezervace větve může být na kterémkoli slotu, cizí se příkazem projektu nezmění.
+        for jmeno in nacti(os.path.join(sl.cwd, nastaveni["tabulka"])) or {}:
+            vrat_rezervaci(sl, nastaveni, jmeno, vetev(sl.cwd))
     with Zamek(sl):
         zaznam = nacti(sl.c("slot.json"))
         _smaz(sl.c("slot.json"))
         relace = nacti_relaci(sl)
         if relace:
-            zapis_stav(sl, relace)
+            zapis_stav(sl, relace, ceka_na=None)
     if zaznam and zaznam.get("slot"):
         print("slot: %s puštěn (záznam smazán; slot sám se tím neuvolňuje)" % zaznam["slot"])
     else:
@@ -1293,14 +1463,12 @@ def ohlasene_soubory(sl):
 
 
 def snimky_z_vysledku(sl, obsazene):
-    """[(cesta, popis)] snímků z polí snimky souborů výsledku: stavby podle jména souboru, pak kolečko, uvnitř pořadí
+    """[(cesta, popis)] snímků z polí snimky souborů výsledku: stavby podle jména souboru, kolečko, srovnání, uvnitř pořadí
     pole; stejná cesta jednou a platí poslední výskyt; neexistující soubor se vynechá, stejně jako snímek, který už neslo
     dřívější hlášení druhu slot a od té doby se nezměnil (druhé kolo připomínek ukazuje jen, co přibylo)."""
     ohlasene, vynechane = ohlasene_soubory(sl), 0
     zdroje = sorted(glob.glob(os.path.join(sl.cwd, "docs", ".vysledek-stavba-*.json")))
-    kolecko = os.path.join(sl.cwd, "docs", ".vysledek-kolecko.json")
-    if os.path.exists(kolecko):
-        zdroje.append(kolecko)
+    zdroje += [c for c in (os.path.join(sl.cwd, "docs", ".vysledek-kolecko.json"), sl.c("vysledek-srovnani.json")) if os.path.exists(c)]
     podle_cesty = {}
     for zdroj in zdroje:
         snimky = (nacti(zdroj) or {}).get("snimky")
@@ -1591,7 +1759,12 @@ def cmd_konec_tahu(sl, a):
                 duvod = duvod_z_textu(maly)
                 stav, otazka = ("ceka-na-majitele", blokujici) if blokujici else ("zastaveno", None)
             elif maly.startswith("hotovo"):
-                stav = "hotovo"
+                # Handoff nese „hotovo“ už před závěrečnou kontrolou (kontroluje se konečný obsah dokumentů). Konec běhu je až
+                # smazaný marker, dřív by čtenář ohlásil výsledek, který kontrola ještě může shodit.
+                if os.path.exists(os.path.join(sl.cwd, "docs", ".orchestrator-run")):
+                    stav, poznamka = "ceka-na-agenty", "závěrečná kontrola a úklid"
+                else:
+                    stav = "hotovo"
             else:
                 stav = "ceka-na-agenty"
         else:
@@ -1738,6 +1911,7 @@ def rozbor():
     d.add_argument("--tabulka")
     d.add_argument("--stav-prikaz")
     d.add_argument("--doklad")
+    d.add_argument("--nasazeni", action="store_true")
     d = novy(slot, "stav", cmd_slot_stav)
     d.add_argument("--json", action="store_true")
     novy(slot, "pust", cmd_slot_pust)

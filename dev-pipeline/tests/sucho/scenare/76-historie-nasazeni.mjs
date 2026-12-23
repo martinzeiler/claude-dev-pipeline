@@ -23,7 +23,7 @@ export default {
     k.ok(n[0] && n[0].health === HEALTH, 'nasazeni[0].health celé')
     k.ok(n[1] && n[1].pozn === 'oprava po E2E', `nasazeni[1].pozn: ${n[1] && n[1].pozn}`)
     const d1 = k.jeden('deploy:řez 05:1')
-    k.obsahuje(d1, "git log --grep 'zápis nasazení'", 'bázi diffu')
+    k.obsahuje(d1, "git log --first-parent --grep 'zápis nasazení'", 'bázi diffu')
     k.obsahuje(d1, 'aplikace: <app>', 'řádek aplikací v health')
     return k.chyby
   },

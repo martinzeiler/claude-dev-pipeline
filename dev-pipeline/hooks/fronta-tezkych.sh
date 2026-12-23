@@ -205,8 +205,9 @@ read -r -d '' OBAL <<'JQ'
 | ($ti.command | split("\n") | join(" ") | split("'") | join("\"") | .[0:80]) as $popis
 | ([($ti.timeout // 120000), 600000] | max) as $to
 # Čekání ve frontě se počítá do timeoutu příkazu: v popředí zbude na samotný běh aspoň 420 s (commit s branou), u váhy pod 4 aspoň 300 s.
+# Na pozadí limit nástroje neplatí: 30 minut, protože jedna kontrola jiného běhu na témž stroji trvá déle než výchozích 5.
 | ($ti.run_in_background == true or $pl == 1) as $pozadi
-| (if $pozadi then "" else " --max-cekani \([(($to / 1000) - (if $v < 4 then 300 else 420 end)), 60] | max | floor)" end) as $mc
+| (if $pozadi then " --max-cekani 1800" else " --max-cekani \([(($to / 1000) - (if $v < 4 then 300 else 420 end)), 60] | max | floor)" end) as $mc
 | (if $v < 4 then "export VITEST_MAX_FORKS=\($f) VITEST_MAX_WORKERS=\($f)\n" elif $su == 1 and $fs > 0 then "export VITEST_MAX_FORKS=\($fs) VITEST_MAX_WORKERS=\($fs)\n" else "" end) as $strop
 | "python3 '\($py)' vezmi --vaha \($v) --pid $$ --popis '\($popis)'\($mc) && {\n\($strop)\($ti.command)\n}; __dp_rc=$?; python3 '\($py)' vrat --pid $$; (exit $__dp_rc)" as $obal
 | {hookSpecificOutput:{hookEventName:"PreToolUse", permissionDecision:"allow",

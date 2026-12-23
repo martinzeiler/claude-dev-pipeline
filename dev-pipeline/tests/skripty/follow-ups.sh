@@ -247,8 +247,46 @@ jq -n --arg c "$sc4" '{session_id:"s", vize:"docs/vize/v2.md", slug:"v2", start_
 o=$(fu "$g4" --beh --json); [ "$(printf '%s' "$o" | jq -r '.otevrene')" = 4 ] && ok || ko "beh-podle-textu: $o"
 o=$(fu "$g4" --json); [ "$(printf '%s' "$o" | jq -r '[.otevrene, .uzavrene] | @csv')" = '11,1' ] && ok || ko "bez-volby-vse: $o"
 
+# 6. --rez za běhu bere jen řezy toho běhu (1.16.0): čísla řezů se mezi vizemi opakují, řez 01 mají obě vize
+o=$(fu "$g4" --rez 01 --osud nápad); printf '%s\n' "$o" | head -1 | grep -q '^follow-ups: 1 otevřených .*tedy běžícího běhu (všechny běhy: --vse)$' && ok || ko "rez-za-behu: $o"
+o=$(fu "$g4" --rez 01 --osud nápad --vse); printf '%s\n' "$o" | head -1 | grep -q '^follow-ups: 3 otevřených položek' && [ "$(printf '%s' "$o" | grep -cE '\(ř\. [0-9]+, zapsáno 20[0-9]{2}-[0-9]{2}-[0-9]{2}\)$')" = 3 ] && ok || ko "rez-vse: $o"
+o=$(fu "$g4" --vse --beh); [ $? -eq 2 ] && ok || ko "vse-a-beh: $o"
+mv "$g4/docs/.orchestrator-run" "$tmp/marker4"
+o=$(fu "$g4" --rez 1 --osud nápad); [ "$(printf '%s' "$o" | grep -c ', zapsáno 20')" = 3 ] && ok || ko "rez-mimo-beh: $o"
+printf '{"session_id":"s"}' > "$g4/docs/.orchestrator-run"
+o=$(fu "$g4" --rez 1 --osud nápad); printf '%s' "$o" | grep -q 'pozor: --rez bere řezy všech běhů' && printf '%s' "$o" | grep -q '3 otevřených' && ok || ko "rez-marker-bez-commitu: $o"
+mv "$tmp/marker4" "$g4/docs/.orchestrator-run"
+
+# 7. uzavri (1.16.0): tvar vyřešené položky píše skript; regex je z měřidla projektu
+TVAR='^- ~~.+~~ VYŘEŠENO [0-9]{4}-[0-9]{2}-[0-9]{2}: [^ ].*$'
+u="$tmp/uzavri"; mkdir -p "$u/docs"
+printf '%s\n' '# Follow-ups' '' '## Řez 04' '' '- [řez 04 · web] [oprava] Jednořádková v `a.ts`.' '- [řez 04 · api] [oprava] Víceřádková v `b.ts`' '  pokračuje tady.' \
+  '- ~~[řez 04 · web] [oprava] Přeškrtnutá v `c.ts`~~ — vyřešeno 4aa711c7' '- ~~[řez 04 · web] [oprava] Správně~~ VYŘEŠENO 2026-12-01: řez 02' '- [řez 04 · web] [nápad] Zůstává.' > "$u/docs/follow-ups.md"
+cp "$u/docs/follow-ups.md" "$tmp/uzavri-pred.md"
+o=$(fu uzavri "$u" --radek 5 --radek 6 --cim 'řez 05 (commit ab601a86)' --radek 8 --radek 9 --cim 'řez 06 (commit 4aa711c7)'); rc=$?
+[ $rc -eq 0 ] && [ "$(printf '%s' "$o" | tr '\n' '|')" = 'ř. 5: uzavřená|ř. 6: uzavřená|ř. 8: tvar srovnán|ř. 9: už uzavřená' ] && ok || ko "uzavri: rc=$rc $o"
+[ "$(sed -n 5p "$u/docs/follow-ups.md" | grep -cE "$TVAR")" = 1 ] && [ "$(sed -n 8p "$u/docs/follow-ups.md" | grep -cE "$TVAR")" = 1 ] && [ "$(sed -n 6,7p "$u/docs/follow-ups.md" | tr -d '\n' | grep -cE "$TVAR")" = 1 ] && ok || ko "uzavri-tvar: $(cat "$u/docs/follow-ups.md")"
+grep -q '(původní zápis: vyřešeno 4aa711c7)$' "$u/docs/follow-ups.md" && grep -q 'VYŘEŠENO 2026-12-01: řez 02$' "$u/docs/follow-ups.md" && [ "$(wc -l < "$u/docs/follow-ups.md")" = "$(wc -l < "$tmp/uzavri-pred.md")" ] && ok || ko "uzavri-zbytek: $(cat "$u/docs/follow-ups.md")"
+o=$(fu "$u" --json); [ "$(printf '%s' "$o" | jq -c '[.otevrene, .uzavrene]')" = '[1,4]' ] && ok || ko "uzavri-pocty: $o"
+cp "$u/docs/follow-ups.md" "$tmp/uzavri-po.md"
+for a in '--radek 7 --cim x' '--radek 10 --radek 3 --cim x' '--radek 10' '--cim x' '--radek 99 --cim x'; do
+  # shellcheck disable=SC2086
+  o=$(fu uzavri "$u" $a); rc=$?; [ $rc -eq 2 ] && cmp -s "$u/docs/follow-ups.md" "$tmp/uzavri-po.md" && ok || ko "uzavri-vadne ($a): rc=$rc $o"
+done
+
 # 5. chybějící soubor a --help
 o=$(fu "$tmp/neni"); [ $? -eq 2 ] && ok || ko "chybi-soubor: $o"
+
+# ---- odloz: víceřádková uzavřená položka jde do archivu celá (grep po řádcích nechával prostřední řádky viset)
+z="$tmp/odloz"; mkdir -p "$z/docs"
+printf '%s\n' '# Follow-ups' '' '- ~~[řez 01 · api] [oprava] první řádek' '  prostřední řádek' '  poslední řádek~~ VYŘEŠENO 2026-12-01: řez 02' \
+  '- [řez 01 · web] ~~značka před přeškrtnutím' '  druhý~~ VYŘEŠENO 2026-12-01: řez 02' '- [řez 01 · web] [oprava] otevřená' '  - ~~hotová část~~' '  zbylá část' '' 'Próza.' > "$z/docs/follow-ups.md"
+echo 'dřívější' > "$z/archiv.md"
+o=$(fu odloz "$z" "$z/archiv.md"); rc=$?
+[ $rc -eq 0 ] && [ "$(cat "$z/docs/follow-ups.md")" = "$(printf '%s\n' '# Follow-ups' '' '- [řez 01 · web] [oprava] otevřená' '  zbylá část' '' 'Próza.')" ] && ok || ko "odloz-zbytek: rc=$rc $o $(cat "$z/docs/follow-ups.md")"
+[ "$(head -1 "$z/archiv.md")" = dřívější ] && [ "$(wc -l < "$z/archiv.md" | tr -d ' ')" = 7 ] && grep -q 'prostřední řádek' "$z/archiv.md" && ok || ko "odloz-archiv: $(cat "$z/archiv.md")"
+cp "$z/archiv.md" "$z/pred.md"; o=$(fu odloz "$z" "$z/archiv.md"); [ $? -eq 0 ] && cmp -s "$z/archiv.md" "$z/pred.md" && ok || ko "odloz-podruhe: $o"
+o=$(fu odloz "$z"); [ $? -eq 2 ] && ok || ko "odloz-bez-cile: $o"
 o=$(fu --help); [ $? -eq 0 ] && printf '%s' "$o" | grep -q -- '--osud' && printf '%s' "$o" | grep -q -- '--od-commitu <hash> | --beh' && ok || ko "help: $o"
 
 echo "follow-ups: pass=$pass fail=$fail"

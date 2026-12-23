@@ -57,14 +57,18 @@ from datetime import date
 
 MEZ_RADKU = 5000                  # řádek plánu do ~5 k odhadu (skill vize, bod 11)
 DELI_BLOK = 8000 / 1.5            # blok PRD dělí řez, když 1,5 × odhad přesáhne ~8 k
-# Odhad délky běhu v desetinách hodiny (spec 1.13.0, C). Řez: pevná část (skill vize, bod 11) a hodina na 1 000 řádků
-# odhadu (bod 14); běh whatsapp-v-nastaveni: odhad 2,3 h, naměřeno 2 h 46 min. Finální fáze plné cesty: review nad diffem,
-# bezpečnost s nasazením a E2E, validátor, sklizeň a zpráva (tamtéž naměřeno 2 h 06 min) a jeden mini-řez.
-PEVNA_CAST_REZU = 15              # 1,5 h na každý řádek plánu
-RADKU_NA_DESETINU = 100           # 1 h na 1 000 řádků odhadu
-FINALE_LEHKA = 5                  # 0,5 h; s bezpečnostním čtením ~1 h, to se z vize nepozná
-FINALE_PLNA = 20                  # 2 h
-MINI_REZ = 15                     # 1,5 h, plná cesta počítá jeden
+
+
+def _odhad():
+    """scripts/odhad.py jako modul: konstanty a výpočet délky běhu jsou jen tam (počítá z nich i stav běhu)."""
+    spec = importlib.util.spec_from_file_location("odhad_pro_vize_check", os.path.join(os.path.dirname(os.path.abspath(__file__)), "odhad.py"))
+    modul = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
+
+
+ODHAD = _odhad()
+odhad_radku = ODHAD.odhad_radku
 CESTY = ("lehká", "plná")
 # Údržbový běh: stropy várek kolečka (až 5 várek čitelnosti a 3 várky oprav po 40 položkách); řádek Velikost běhu je smí snížit.
 VARKY_CITELNOSTI_MAX = 5
@@ -121,18 +125,6 @@ def bunky(radek):
     if casti and casti[-1] == "":
         casti = casti[:-1]
     return [c.strip() for c in casti]
-
-
-def odhad_radku(text):
-    t = text.replace(" ", " ").replace(" ", " ").replace(" ", " ").lower()
-    t = re.sub(r"[~≈]|cca|ř\.|řádků|radku", " ", t)
-    m = re.search(r"(\d+(?:[.,]\d+)?)\s*k\b", t)
-    if m:
-        return round(float(m.group(1).replace(",", ".")) * 1000)
-    m = re.search(r"\d[\d ]*", t)
-    if m and m.group(0).replace(" ", ""):
-        return int(m.group(0).replace(" ", ""))
-    return None
 
 
 CESTA_RADEK = re.compile(r"\*\*Cesta běhu:\*\*\s*(.*)$", re.I)
@@ -259,21 +251,6 @@ def prah_lehke_cesty():
         return int(modul.PRAH_VIZE_RADKU)
     except Exception:
         return None
-
-
-def hodiny(desetiny):
-    return f"{desetiny // 10},{desetiny % 10}"
-
-
-def odhad_delky(odhady, cesta):
-    """Řetězec odhadu délky běhu z odhadů řádků plánu a cesty; počítá v desetinách hodiny, půlky zaokrouhluje nahoru."""
-    cisla = [o or 0 for o in odhady]
-    rezy = (PEVNA_CAST_REZU * RADKU_NA_DESETINU * len(cisla) + sum(cisla) + RADKU_NA_DESETINU // 2) // RADKU_NA_DESETINU
-    finale = FINALE_LEHKA if cesta == "lehká" else FINALE_PLNA + MINI_REZ
-    prvni = (f"~{hodiny((PEVNA_CAST_REZU * RADKU_NA_DESETINU + cisla[0] + RADKU_NA_DESETINU // 2) // RADKU_NA_DESETINU)} h"
-             if cisla else "nezjištěno (plán nemá řádek)")
-    return (f"odhad délky běhu: řezy ~{hodiny(rezy)} h + finální fáze ~{hodiny(finale)} h (cesta {cesta}) = ~{hodiny(rezy + finale)} h; "
-            f"do prvního nasazení {prvni}; bez čekání na čas a stání na limitu")
 
 
 def cile_zpravy(text):
@@ -612,7 +589,7 @@ def main(argv):
         print(f"vize-check: chyb {len(chyby)}, upozornění {len(upoz)}; údržba: {velikost}")
         return 1 if chyby else 0
     # Vize bez čitelného řádku Cesta běhu je plná (stejně ji bere setup).
-    delka = odhad_delky([o for _, o in plan["odhady"]], plan["cesta"] or "plná")
+    delka = ODHAD.odhad_delky([o for _, o in plan["odhady"]], plan["cesta"] or "plná")
     zver = plan["zverejneni"]
     flagy = (f"; funkcí za flagem {sum(1 for z in zver if z['hodnota'] == 'za flag')}, "
              f"rovnou {sum(1 for z in zver if z['hodnota'] == 'rovnou')}") if zver else ""
