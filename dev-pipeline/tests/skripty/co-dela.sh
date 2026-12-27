@@ -6,6 +6,7 @@
 # běhy Workflow předchozí session po převzetí běhu (marker predchozi_session) a --kontext-rezu (jeden řádek o řezu).
 # Spusť: dev-pipeline/tests/skripty/co-dela.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/co-dela-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 proj="$tmp/proj"; mkdir -p "$proj/docs"
@@ -411,6 +412,16 @@ done
 for v in 'běží workflow blok-prd řez 08 (task w77)' 'běží workflow blok-kolecko (task w1)' 'čeká: výběr řezu (po blok-prd task w7)' 'hotovo'; do
   stav_ud "$v"; [ -z "$(nezprac)" ] && ok || ko "nezpracovany-navic „${v}“: $o"
 done
+# schválené PRD (docs/.prd-schvalene.json) zpracované je; blok téhož řezu, který doběhl až po schválení, není
+jq -n '{"08":"wf_prd-8", "7":"wf_x"}' > "$ud/docs/.prd-schvalene.json"
+stav_ud 'běží workflow blok-kolecko (task w1) + blok-prd řez 08 (task w7)' --kratce; [ -z "$(nezprac)" ] && ok || ko "nezpracovany-schvalene: $o"
+jq -n '{"8":"wf_prd-8b"}' > "$ud/docs/.prd-schvalene.json"
+jq -n '{status:"completed", taskId:"w8", workflowName:"blok-prd", args:{rez:"08"}, result:{ok:true}}' > "$us/workflows/wf_prd-8b.json"
+touch -t 202612170930 "$us/workflows/wf_prd-8b.json"
+stav_ud 'běží workflow blok-prd řez 08 (task w7)' --kratce; [ -z "$(nezprac)" ] && ok || ko "nezpracovany-schvalene-po-prepracovani: $o"
+touch -t 202612170830 "$us/workflows/wf_prd-8b.json"
+stav_ud 'běží workflow blok-prd řez 08 (task w7)' --kratce; [ -n "$(nezprac)" ] && ok || ko "nezpracovany-novejsi-nez-schvaleni: $o"
+rm -f "$ud/docs/.prd-schvalene.json" "$us/workflows/wf_prd-8b.json"
 rm -rf "$tmp/ulohy"; stav_ud 'běží workflow blok-prd řez 08 (wf_prd-8)' --kratce
 [ "$(nezprac)" = "nezpracovaný výsledek: PRD řezu 08 · $(fyz "$us/workflows/wf_prd-8.json") (čti jq .result)" ] && ok || ko "nezpracovany-bez-uloh: $o"
 rm -f "$us/workflows/wf_prd-8.json"

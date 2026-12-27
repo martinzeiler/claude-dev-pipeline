@@ -7,6 +7,7 @@
 # podpříkaz prepocet, varování na zpětné lomítko a args kolečka údržbového běhu. Stálé pole slot (projekt se zkušebním
 # slotem): do souboru všech tří bloků, tvar. 1.15.0: přesun dokumentů ze složky výhledu a pole kontrola. Spusť: dev-pipeline/tests/skripty/args-bloku.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/args-bloku-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 proj="$tmp/proj"; mkdir -p "$proj/docs"
@@ -309,12 +310,16 @@ pred=$(cat "$proj/docs/.stavba-05.json")
 o=$(ab stavba "$proj" 5 --prd-run wf_full-2 --doplnit "{\"hypotezy\":{\"nasazeni\":\"$dlouhy\"}}"); rc=$?
 [ $rc -eq 2 ] && printf '%s' "$o" | grep -q -- '--doplnit: hypotezy.nasazeni má 1600 znaků, strop je 1500' && [ "$(cat "$proj/docs/.stavba-05.json")" = "$pred" ] && ok || ko "nasazeni-dlouhe: rc=$rc $o"
 o=$(ab kolecko "$proj" --doplnit "{\"base\":\"main\",\"hypotezy\":{\"nasazeni\":\"$dlouhy\"}}"); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'hypotezy.nasazeni má 1600 znaků' && ok || ko "nasazeni-dlouhe-kolecko: $o"
+# text jako pole vět (tvar stavby) kolečko spojí; pole s něčím jiným než řetězci odmítne
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","hypotezy":{"text":["bublina přes cenu;"," ","řazení"]}}'); rc=$?
+[ $rc -eq 0 ] && [ "$(j '.hypotezy.text' "$proj/docs/.kolecko.json")" = '"bublina přes cenu; řazení"' ] && ok || ko "hypotezy-text-pole-kolecko: rc=$rc $o $(j .hypotezy "$proj/docs/.kolecko.json")"
+o=$(ab kolecko "$proj" --doplnit '{"base":"main","hypotezy":{"text":[{"a":1}]}}'); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'řetězec nebo pole řetězců' && ok || ko "hypotezy-text-pole-vadne: $o"
 o=$(ab kolecko "$proj" --doplnit '{"base":"main","hypotezy":{"nasazeni":["a"]}}'); [ $? -eq 2 ] && printf '%s' "$o" | grep -q 'hypotezy.nasazeni musí být řetězec' && ok || ko "nasazeni-tvar: $o"
 # 1.16.0, A3: kolečko čte jen {text, nasazeni}; pole vět (tvar bloku PRD) prošlo a blok skončil na „opis nesedí“
 o=$(ab kolecko "$proj" --doplnit '{"base":"main","hypotezy":{"text":"přepočet cen u dětí dává jinou částku","nasazeni":"API první"}}'); rc=$?
 [ $rc -eq 0 ] && [ "$(j '.hypotezy' "$proj/docs/.kolecko.json" | tr -d ' \n')" = '{"text":"přepočetcenudětídávájinoučástku","nasazeni":"APIprvní"}' ] && ok || ko "hypotezy-text-kolecko: rc=$rc $o"
 pred=$(cat "$proj/docs/.kolecko.json")
-for v in '["h1","h2"]' '"h1"' '{"ids":["N1"]}' '{"text":["h1"]}'; do
+for v in '["h1","h2"]' '"h1"' '{"ids":["N1"]}' '{"text":{"a":"h1"}}'; do
   o=$(ab kolecko "$proj" --doplnit "{\"base\":\"main\",\"hypotezy\":$v}"); rc=$?
   [ $rc -eq 2 ] && printf '%s' "$o" | grep -q 'v kolečku je hypotezy objekt {"text"' && [ "$(cat "$proj/docs/.kolecko.json")" = "$pred" ] && ok || ko "hypotezy-tvar-kolecko $v: rc=$rc $o"
 done

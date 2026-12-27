@@ -6,7 +6,8 @@
 # zamítne, takže hook jen ušetří čekání a agentovi řekne, jak příkaz přepsat. Typický spouštěč je pojistka Claude Code
 # (circuitBreaker dangerousRemoval): příkaz, který parser nepřečte (zsh příznaky expanze), nebo rm, které nevyloučí; ta
 # platí i pod --dangerously-skip-permissions a hook ji smí jen odmítnout, ne schválit. Zamítá i ve stavu zastaveno: běh bez
-# člověka trvá, dokud leží marker.
+# člověka trvá, dokud leží marker. Jistý spouštěč (zsh příznak expanze) zamítne už guard-run.sh před voláním nástroje: událost
+# PermissionRequest totiž dostanou i cizí hooky a Orca kvůli ní session označí, že čeká na člověka.
 # Každé zamítnutí jde řádkem udalost "dialog" do docs/.kontext.jsonl (čte co-dela.sh a zprava.py).
 # Fail-open: bez markeru, v cizí session nebo s nečitelným vstupem hook mlčí a dialog se ukáže.
 set -uo pipefail
@@ -49,7 +50,7 @@ fi
 
 zaklad="dev-pipeline: běh orchestrace je bez člověka, dialog ke schválení by nikdo nepotvrdil, proto ho hook zamítl. Akce se NEPROVEDLA."
 if [ "$tool" = Bash ]; then
-  zprava="$zaklad Claude Code tenhle příkaz posílá člověku, když ho jeho parser nepřečte (typicky zsh příznaky expanze \${(f)…}, \${(P)x}, \${(u)x}, \${x:l}, \${=x}) nebo když nevyloučí nebezpečné rm (rm s proměnnou, maskou nebo bez doslovné cesty). Přepiš ho a spusť znovu: seznam řádků do pole přes while IFS= read -r, nepřímou proměnnou přes asociativní pole nebo přímé jméno, rm jen s doslovnou cestou (dočasné soubory ve scratchpadu mazat nemusíš), složitější postup zapiš jako skript do scratchpadu a spusť ho interpretem, pro který je napsaný (zsh <soubor> nebo bash <soubor>)."
+  zprava="$zaklad Claude Code tenhle příkaz posílá člověku, když ho jeho parser nepřečte (typicky zsh příznaky expanze \${(f)…}, \${(s: :)x}, \${(P)x}, vnořená expanze \${\${x}…}, dlouhý příkaz s heredocem) nebo když nevyloučí nebezpečné rm (rm s proměnnou, maskou nebo bez doslovné cesty). Přepiš ho a spusť znovu: rozdělení na slova \${=x} (parser ho přečte), seznam řádků do pole přes while IFS= read -r, nepřímou proměnnou přes asociativní pole nebo přímé jméno, rm jen s doslovnou cestou (dočasné soubory ve scratchpadu mazat nemusíš), složitější postup zapiš jako skript do scratchpadu a spusť ho interpretem, pro který je napsaný (zsh <soubor> nebo bash <soubor>)."
 elif [ -n "${aid:-}" ]; then
   zprava="$zaklad Udělej to jinou cestou, kterou pravidla běhu povolují, nebo to vrať v návratu jako otázku pro orchestrátora."
 else

@@ -9,6 +9,7 @@
 # otázku, přílohy od čtenáře, podklady otázky a snímky, které už neslo dřívější hlášení slot.
 # Spusť: bash dev-pipeline/tests/skripty/dalkove.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/dalkove-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd "$tmp" && pwd -P)

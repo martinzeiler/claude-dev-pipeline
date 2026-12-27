@@ -27,6 +27,9 @@ emit() { jq -n --arg c "$1" '{hookSpecificOutput:{hookEventName:"UserPromptSubmi
 
 marker="$proj/docs/.orchestrator-run"
 if [ -n "$sid" ] && [ -f "$marker" ]; then
+  # Session dostala prompt, probuzení po restartu (probuzeni.sh) odpadá; značka prompt-<session> platí i pro SessionStart hook, který
+  # ještě čeká na konec původního procesu a text probuzení teprve založí.
+  pdir="${TMPDIR:-/tmp}/dev-pipeline-kontext"; rm -f "$pdir/probudit-$sid" 2>/dev/null; [ -d "$pdir" ] && : > "$pdir/prompt-$sid" 2>/dev/null
   msid=$(sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$marker" 2>/dev/null | head -1)
   if [ -n "$msid" ] && [ "$msid" != "$sid" ]; then
     . "$here/proces-claude.sh"

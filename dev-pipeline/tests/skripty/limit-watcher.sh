@@ -8,6 +8,7 @@
 # zpráva do Slacku bez použitelného účtu, dohledání terminálu, razítko a režim --bezi.
 # Spusť: bash dev-pipeline/tests/skripty/limit-watcher.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 skript="$plugin/scripts/limit-watcher.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/limit-watcher-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT

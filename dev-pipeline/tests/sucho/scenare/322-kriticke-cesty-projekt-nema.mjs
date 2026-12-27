@@ -33,6 +33,11 @@ export default {
     const sSeznamem = await spust({ blok: 'blok-stavby', args: argsStavby({ kriticke_cesty_seznam: 'docs/kriticke-cesty.json' }), odpoved: l => l === 'deploy:řez 05:1' ? stub(l, { kriticke_cesty: { stav: 'projekt-nema', detail: 'výstup nasazení zkoušku nenese' } }) : null })
     k.navrat(sSeznamem.vysledek, { ok: true, vysledek: 'hotovo', kriticke_cesty: { stav: 'projekt-nema', detail: 'výstup nasazení zkoušku nenese' } })
     k.ok(sSeznamem.logy.some(l => /projekt má seznam kritických cest \(docs\/kriticke-cesty\.json\), nasazení jejich zkoušku nedoložilo \(výstup nasazení zkoušku nenese\)/.test(l)), 'log o nedoložené zkoušce')
+    // Projekt zkoušku má, u nasazené aplikace se podle runbooku nepouští (1.17.0): návrat to říká a log o nedoložené zkoušce není.
+    const nepousti = await spust({ blok: 'blok-stavby', args: argsStavby({ kriticke_cesty_seznam: 'docs/kriticke-cesty.json' }), odpoved: l => l === 'deploy:řez 05:1' ? stub(l, { kriticke_cesty: { stav: 'nepousti-se', detail: 'admin' } }) : null })
+    k.navrat(nepousti.vysledek, { ok: true, vysledek: 'hotovo', kriticke_cesty: { stav: 'nepousti-se', detail: 'admin' } })
+    k.ok(!nepousti.logy.some(l => /zkoušku nedoložilo/.test(l)), 'nepousti-se: log o nedoložené zkoušce')
+    k.obsahuje(nepousti.volani.find(x => x.label === 'deploy:řez 05:1'), 'u kterých ji nasazovací příkaz podle runbooku nepouští, vrať stav nepousti-se a do detail jejich jména', 'zadání nepousti-se')
     return k.chyby
   },
 }

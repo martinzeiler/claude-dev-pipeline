@@ -20,11 +20,11 @@ export default {
     k.navrat(v, { ok: true, vysledek: 'hotovo', kriticke_cesty: PROSLY })
     const d = k.jeden('deploy:kolečko:1')
     for (const t of ['Zkoušku kritických cest pouští nasazovací příkaz projektu sám před přepnutím provozu: sám ji nepouštěj, její výsledek opiš z výstupu příkazu podle runbooku do kriticke_cesty',
-      'do zápisu nasazení řádkem „Kritické cesty: prošly | selhaly | neúplné | projekt nemá“ s detailem', 'Když projekt zkoušku nemá nebo ji nasazovací příkaz nepustil, vrať stav projekt-nema a v detail napiš, co ve výstupu chybí.', 'Zkouška, která selhala nebo je neúplná, je failed bez infra.',
+      'do zápisu nasazení řádkem „Kritické cesty: prošly | selhaly | neúplné | nepouští se (<aplikace>) | projekt nemá“ s detailem', 'Když projekt zkoušku nemá nebo ji nasazovací příkaz nepustil, vrať stav projekt-nema a v detail napiš, co ve výstupu chybí.', 'Zkouška, která selhala nebo je neúplná, je failed bez infra.',
       'Stav prosly vrať jen tehdy, když ho řádek zkoušky ve výstupu příkazu uvádí',
       `Seznam kritických cest projektu: ${SEZNAM}.`]) k.obsahuje(d, t)
     k.pole(d, ['kriticke_cesty'], 'DEPLOY')
-    k.rovno(d && d.schema.properties.kriticke_cesty.properties.stav.enum, ['prosly', 'selhaly', 'neuplne', 'projekt-nema'], 'DEPLOY.kriticke_cesty.stav')
+    k.rovno(d && d.schema.properties.kriticke_cesty.properties.stav.enum, ['prosly', 'selhaly', 'neuplne', 'nepousti-se', 'projekt-nema'], 'DEPLOY.kriticke_cesty.stav')
     k.obsahuje(k.jeden('závěr:kolečko'), `"kriticke_cesty":${JSON.stringify(PROSLY)}`, 'kriticke_cesty v JSON souboru výsledku')
     k.ok(!logy.some(l => /výsledek zkoušky nedoložilo/.test(l)), 'log nedoložené zkoušky při doložené')
 
@@ -40,6 +40,9 @@ export default {
       k.chyby.push(...m.chyby.map(c => `${jmeno}: ${c}`))
     }
 
+    // Nasazená aplikace zkoušku podle runbooku nepouští (1.17.0): stav nic nemění a návrat ho nese, ne nepravdivé projekt-nema.
+    const nepousti = await spust({ blok: 'blok-kolecko', args: argsKolecko(), odpoved: deploy({ kriticke_cesty: { stav: 'nepouští-se', detail: 'admin' } }) })
+    const np = kontrola(nepousti.volani); np.navrat(nepousti.vysledek, { ok: true, vysledek: 'hotovo', kriticke_cesty: { stav: 'nepousti-se', detail: 'admin' } }); k.chyby.push(...np.chyby.map(x => `nepousti-se: ${x}`))
     // Projekt zkoušku nemá a seznam neuvádí: nasazení projde, návrat nese stav projekt-nema, zadání seznam nejmenuje.
     const nema = await spust({ blok: 'blok-kolecko', args: argsKolecko(), odpoved: deploy({ kriticke_cesty: { stav: 'projekt-nema', detail: 'runbook zkoušku nejmenuje' } }) })
     const n = kontrola(nema.volani)

@@ -6,6 +6,7 @@
 # i s odkazy na něj (běh strategie-a-pamet, Surya). Testy a fixtury se nepřepisují a přepsaný datový soubor .json se ohlásí
 # (1.13.0, E10: archivace přepsala fixtury a brána projektu byla červená od startu běhu).
 set -u
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 plugin=$(cd "$here/../.." && pwd)
 skript="$plugin/scripts/odkazy-archivu.py"

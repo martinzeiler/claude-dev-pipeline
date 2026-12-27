@@ -15,6 +15,7 @@
 # agenti četli PRD (.md) a soubory s limit 2000 celé. Radu Sereny dostanou jen u jazyků, které má projekt
 # v .serena/project.yml. Obrázek nad DEV_PIPELINE_IMAGE_MAX_BYTES (výchozí 400 kB) nečtou celý: snímky se srovnávají
 # skriptem a čte se zmenšený náhled. Opakované čtení téhož úseku a měření čtení hlídá hlidac-kontextu.sh.
+# Orchestrátor i subagenti: příkaz se zsh příznakem expanze (${(f)…}) se zamítne dřív, než z něj vznikne dialog ke schválení.
 # Subagenti nepouštějí čekací smyčku bez stropu (until nebo while se sleep bez počitadla, času ani break).
 # Zápis subagentů posuzuje guard_zapis.py: relativní zápis po `cd` do neexistující složky dopadne do projektu (všichni), agent
 # PRD a jeho kontrola píšou v projektu jen dokumenty.
@@ -582,12 +583,57 @@ prd_write_ok() {
 }
 PRD_WRITE="Agent PRD píše v projektu jen do docs/.vyhled/, docs/prd/, docs/e2e/, docs/reviews/ a docs/vize-spory.md. Vedle něj se staví jiný řez a jeho kontrola i nasazení chtějí strom beze změny; pomocný soubor patří do scratchpadu."
 
+# Zsh příznaky expanze ${(f)x}, ${(s: :)x}, ${(z)x}, ${(P)x}: parser Claude Code je nepřečte a příkaz pošle člověku i pod
+# --dangerously-skip-permissions. V běhu dialog hned zamítne dialog-v-behu.sh, jenže tutéž událost dostanou i cizí hooky (Orca
+# kvůli ní ukáže „Needs you“), proto se příkaz zamítá už tady, než dialog vznikne. Z 58 dialogů devíti dnů běhů jich 50 vyvolal tenhle
+# tvar a skoro žádný příkaz s ním neprošel; rm s proměnnou (291 průchodů, 4 dialogy) ani ostatní tvary spolehlivé nejsou a zůstávají
+# na dialogu. Tvar za závorkou (jméno, uvozovka, $) odliší příznak od ${(výraz)} v šabloně JavaScriptu. Text v jednoduchých uvozovkách,
+# v komentáři a v těle heredocu se nesoudí: tam patří skript, který se spustí ze souboru. Rozbor běží jen nad příkazem s „${(“.
+ZSH_PRIZNAK='Zsh příznak expanze v příkazu (${(f)…}, ${(s: :)…}, ${(z)…}, ${(P)…}) pošle Claude Code člověku ke schválení a v běhu ho nikdo nepotvrdí. Akce se NEPROVEDLA. Přepiš příkaz a spusť ho znovu: rozdělení na slova ${=x} (parser ho přečte), řádky while IFS= read -r, nepřímou proměnnou přes asociativní pole nebo přímé jméno; složitější postup zapiš jako skript do scratchpadu a spusť zsh <soubor>.'
+zsh_priznak() {
+  case "$1" in *'${('*) ;; *) return 1 ;; esac
+  printf '%s' "$1" | awk 'BEGIN { RS = "\001"; sq = "\047"; nal = 1 } {
+    # zásobník vnoření: d = dvojité uvozovky, p = závorka ($( … ) i podshell); heredoc, komentář a jednoduché uvozovky platí i v "$( … )"
+    s = $0; n = length(s); v = 0; k = 0
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (c == "\\") { i++; continue }
+      if (substr(s, i, 3) == "${(" && match(substr(s, i, 80), /^\$\{\([^(){}\n]*\)["$A-Za-z_@]/)) { nal = 0; exit }
+      if (substr(s, i, 2) == "$(") { z[++v] = "p"; i++; continue }
+      if (c == "\"") { if (v && z[v] == "d") v--; else z[++v] = "d"; continue }
+      if (v && z[v] == "d") continue
+      if (c == "(") { z[++v] = "p"; continue }
+      if (c == ")") { if (v) v--; continue }
+      if (c == sq) {
+        ansi = (i > 1 && substr(s, i - 1, 1) == "$")
+        while (++i <= n) { c = substr(s, i, 1); if (ansi && c == "\\") i++; else if (c == sq) break }
+        continue
+      }
+      if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t\n;&|(]/)) { while (i < n && substr(s, i + 1, 1) != "\n") i++; continue }
+      if (c == "<" && substr(s, i, 3) == "<<<") { i += 2; continue }
+      if (c == "<" && match(substr(s, i, 120), /^<<-?[ \t]*["\\\047]?[A-Za-z_][A-Za-z0-9_]*/)) {
+        d = substr(s, i, RLENGTH); i += RLENGTH - 1; sub(/^<<-?[ \t]*["\\\047]?/, "", d); hd[++k] = d
+        if (substr(s, i + 1, 1) ~ /["\047]/) i++
+        continue
+      }
+      if (c == "\n" && k) {
+        for (j = 1; j <= k; j++) while (i < n) {
+          p = index(substr(s, i + 1), "\n"); r = p ? substr(s, i + 1, p - 1) : substr(s, i + 1); i = p ? i + p : n
+          gsub(/^[ \t]+|[ \t]+$/, "", r); if (r == hd[j]) break
+        }
+        k = 0
+      }
+    }
+  } END { exit nal }'
+}
+
 case "$tool" in
   Write|Edit|MultiEdit|NotebookEdit)
     fp=$(j '.tool_input.file_path // .tool_input.notebook_path'); [ -n "$fp" ] && is_verify_marker_path "$fp" && deny "$VERIFY_MARK"
     [ -n "$fp" ] && is_review_script "$fp" && deny "$REVIEW_SKRIPT (soubor: $fp)"
     [ -n "$fp" ] && is_memory_path "$fp" && deny "$PAMET (soubor: $fp)" ;;
   Bash)
+    [ -n "$cmd" ] && zsh_priznak "$cmd" && deny "$ZSH_PRIZNAK"
     [ -n "$cmd" ] && bash_writes_verify_marker "$cmd" && deny "$VERIFY_MARK"
     [ -n "$cmd" ] && bash_writes_review_script "$(strip_data_heredocs "$cmd")" && deny "$REVIEW_SKRIPT"
     [ -n "$cmd" ] && bash_writes_memory "$cmd" && deny "$PAMET" ;;

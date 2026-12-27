@@ -11,7 +11,7 @@ export default {
   blok: 'blok-stavby',
   args: argsStavby({ doklad_pred: true }),
   odpoved(label, p, o, stav) {
-    if (label === 'doklad:řez 05') return stub(label, { path: CESTA })
+    if (label === 'doklad:řez 05') return { ...stub(label), path: CESTA, commit: (/vzniká nad commitem řezu ([0-9a-f]+)/.exec(p) || [])[1] || '' }
     if (label === 'deploy:řez 05:1' && pokusZ(stav) === 1) return stub(label, { stav: 'failed', infra: false, duvod: 'BUILD-68 selhal build' })
     return null
   },

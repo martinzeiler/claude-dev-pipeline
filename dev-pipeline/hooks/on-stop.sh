@@ -74,7 +74,7 @@ vyzva_ulozit() {
   [ "$vize" = 1 ] || return 0
   ctx=$(vc_kontext "$(j '.transcript_path')")
   case "$ctx" in ''|*[!0-9]*) return 0 ;; esac
-  if vc_ceka "$sid"; then proc="a automatický compact čeká jen na uložení stavu: proběhne hned po něm"
+  if vc_ceka "$sid"; then proc="a automatický compact čeká jen na uložení stavu: proběhne hned, nebo během další práce"
   elif [ "$ctx" -ge "$(vc_prah "$sid" "$ctx")" ]; then proc="a automatický compact může přijít kdykoli později; co není v souborech, se při něm ztratí"
   else return 0; fi
   vc_ulozeno "$proj" "$sid" "$ctx" && return 0

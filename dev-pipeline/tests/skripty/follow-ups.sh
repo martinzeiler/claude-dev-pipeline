@@ -5,6 +5,7 @@
 # stará položka přepsaná archivací odkazů, přeformátovaná, přesunutá nebo s dopsaným osudem nová není).
 # Spusť: dev-pipeline/tests/skripty/follow-ups.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/follow-ups-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 proj="$tmp/proj"; mkdir -p "$proj/docs"

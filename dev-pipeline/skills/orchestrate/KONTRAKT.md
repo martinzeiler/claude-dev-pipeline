@@ -39,7 +39,7 @@
 | `e2e-verifier` | Opus medium | report | `vysledek`, `pass_kriteria`, `fail_kriteria` (s `pricina_mimo_rez`), částečná a vadná kritéria (počty skládá blok), `prostredi` (s `dukaz`), `prostredi_nasazeni`, `citelnost`, `k_domereni`, `snimky`, závažné mimo kritéria, kosmetické, cesta |
 | `diagnose` | Opus high | dočasné artefakty | příčina, doporučení, cesta k reprodukci, `vada_kriteria` |
 | `nacteni-args` | Sonnet low, jen Read | nic | args bloku podle schématu, `_pole` a `_delky` opsané; `chyba` = blok skončí `ok: false` |
-| `vize-validator` | Fable high | report | dodělat automaticky, rozhodnutí pro uživatele, verdikt |
+| `vize-validator` | Fable high | nic (odpověď uloží orchestrátor) | dodělat automaticky, rozhodnutí pro uživatele, verdikt |
 
 ## Args ze souboru
 
@@ -55,7 +55,7 @@ Volání bloku nese `{cwd, plugin_root, rez, args_file}` (kolečko bez `rez`) a 
 
 ## Obnova
 
-`obnova: {od_faze, znacka, pokus, bez_cache?, app_pristup?, rozhodnuti_majitele?, pokyn_orchestratora?, jen_kriteria?}` vždy s `od_faze` a `pokus`: značka jde na konec promptů od dané fáze (stavba `refresh`, `implementace`, `review`, `brana`, `doklad`, `deploy`, `e2e`, `uzavreni`; kolečko `thermo`, `kolo 1`, `dluh` (i `dluh:odlozit`), `bezpecnost`, `deploy`, `e2e`, `zaver`), `pokus` je číslo přerušeného pokusu, reporty patří témuž pokusu. Cache, postup podle stavu nasazení a `bez_cache`: `OBNOVA.md`. `app_pristup` (řetězec; nad 1 500 znaků `ok: false`), `rozhodnuti_majitele` (pole; přidá se k seznamu) a `pokyn_orchestratora` (provozní, ne rozhodnutí majitele) platí v obou blocích jen v rámci agentů od `od_faze` dál. `jen_kriteria` jen kolečko: přeměří jmenovaná, ostatní verdikty převezme z minulého kola. Kolečko `pokus` a `bez_cache` ignoruje; další obnovu řídí `obnova_od` z návratu.
+`obnova: {od_faze, znacka, pokus, bez_cache?, app_pristup?, rozhodnuti_majitele?, pokyn_orchestratora?, jen_kriteria?}` vždy s `od_faze` a `pokus`: značka jde na konec promptů od dané fáze (stavba `refresh`, `implementace`, `review`, `srovnat-main`, `brana`, `doklad`, `deploy`, `e2e`, `uzavreni`; kolečko `thermo`, `kolo 1`, `dluh` (i `dluh:odlozit`), `bezpecnost`, `deploy`, `e2e`, `zaver`), `pokus` je číslo přerušeného pokusu, reporty patří témuž pokusu. Cache, postup podle stavu nasazení a `bez_cache`: `OBNOVA.md`. `app_pristup` (řetězec; nad 1 500 znaků `ok: false`), `rozhodnuti_majitele` (pole; přidá se k seznamu) a `pokyn_orchestratora` (provozní, ne rozhodnutí majitele) platí v obou blocích jen v rámci agentů od `od_faze` dál. `jen_kriteria` jen kolečko: přeměří jmenovaná, ostatní verdikty převezme z minulého kola. Kolečko `pokus` a `bez_cache` ignoruje; další obnovu řídí `obnova_od` z návratu.
 
 ## Štafeta a labely
 
@@ -72,4 +72,4 @@ Labely: `<typ>:řez NN[:část K|:<role>]:<pokus nebo kolo>` (deploy, verify, kr
 - `hlidac-kontextu.sh` (Pre/PostToolUse, subagenti): měření do `.kontext.jsonl`, stráž čtení, výzva PŘEDÁVKA.
 - `dialog-v-behu.sh` (PermissionRequest): dialog v běhu hned zamítne.
 - `fronta-tezkych.sh` (PreToolUse Bash, subagenti): těžký příkaz přes `scripts/tezky.py` s váhami v rozpočtu stroje, `kontrola` na pozadí bez stropu procesů; E2E verifikátorovi suitu, typecheck, instalaci a build zamítne.
-- `on-stop.sh`: tah orchestrátora končí jen ve stavech `běží…`, `zastaveno…`, `hotovo`, ve stavu `běží…` jen s razítkem cronu mladším 6 dní; během setupu pouští. `session-start-handoff.sh`: vloží handoff a `PO-COMPACTU.md`; týž proces s jiným `session_id` marker převezme.
+- `on-stop.sh`: tah orchestrátora končí jen ve stavech `běží…`, `zastaveno…`, `hotovo`, ve stavu `běží…` jen s razítkem cronu mladším 6 dní; během setupu pouští. `session-start-handoff.sh`: vloží handoff a `PO-COMPACTU.md`; týž proces s jiným `session_id` marker převezme; po restartu běh probudí `probuzeni.sh`.

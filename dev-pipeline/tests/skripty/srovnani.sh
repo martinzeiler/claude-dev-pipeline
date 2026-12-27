@@ -8,6 +8,7 @@
 # main, obnova slotu píše důvod selhání na stderr a po úspěchu končí pokynem ke keši.
 # Spusť: dev-pipeline/tests/skripty/srovnani.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/srovnani-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null HOME="$tmp/home"; mkdir -p "$HOME"
@@ -231,7 +232,10 @@ C=$(g rev-parse HEAD)
 cp "$tmp/pred-commitem" "$r/docs/.dalkove/srovnani.json"; echo dal >> "$r/docs/journal.md"; commit 'docs: další zápis'; C2=$(g rev-parse HEAD)
 sr stav; je 0 "^srovnani: pripraveno · sloučení ${C:0:8} je commitnuté, slot zk1 čeká na obnovu databáze; pusť dokonci$" && ok || ko "stav-nedokonceno: rc=$rc $o"
 sr zacni; je 2 "minulé srovnání není dokončené: sloučení ${C:0:8}" && ok || ko "zacni-nedokonceno: rc=$rc $o"
+[ ! -e "$r/docs/.dalkove/slot-obnoven" ] && ok || ko "slot-obnoven-po-selhani"
 rm "$tmp/obnov-selze"; sr dokonci
+# čas obnovy databáze: podle něj blok stavby pozná doklad pořízený nad starou databází
+grep -Eq '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z zk1$' "$r/docs/.dalkove/slot-obnoven" && ok || ko "slot-obnoven: $(cat "$r/docs/.dalkove/slot-obnoven" 2>&1)"
 je 0 "^srovnani: hotovo · ${C:0:8} · konfliktů 3 · společných souborů 5 · řezy k ověření: 02$" && printf '%s' "$o" | grep -q '^slot zk1 obnoven: keš dat' && [ "$(g rev-parse HEAD)" = "$C2" ] && [ "$(grep -c '^obnov zk1$' "$tmp/volani")" = 2 ] && [ "$(grep -c -- '--zapis' "$tmp/volani")" = 2 ] && ok || ko "obnova-znovu: rc=$rc $o $(cat "$tmp/volani")"
 [ "$(k_overeni | jq -c '[.commit, .rezy]')" = "[\"$C\",[\"01\",\"02\"]]" ] && ok || ko "kolize-vsechny-rezy: $(k_overeni)"
 g reset -q --hard "$C"; sr dokonci; je 0 '^srovnani: hotovo · ' && [ "$(grep -c '^obnov zk1$' "$tmp/volani")" = 2 ] && ok || ko "hotove-znovu: rc=$rc $o"
@@ -262,9 +266,36 @@ sr rozhodni "$X" vetev; je 0 'platí znění vetev$' && [ "$(tail -1 "$r/$X")" =
 sr rozhodni src/jinde.png main; je 0 'src/jinde.png: platí znění main, soubor je smazaný$' && [ ! -e "$r/src/jinde.png" ] && ok || ko "smazany-pod-jinym-jmenem: rc=$rc $o"
 sr dokonci; [ $rc -eq 0 ] && [ "$(g show HEAD:src/nove.png | tail -1)" = z-main ] && [ "$(g show "HEAD:$X" | tail -1)" = z-vetve ] && ok || ko "prejmenovane-dokonci: rc=$rc $o $(g status --porcelain)"
 
+# ---- obě strany připojily oddíl na konec dokumentu: mezi bloky, které vedle sebe postavilo až sloučení, patří prázdný řádek (jinak padá
+# formátovač projektu); sousedství z jedné strany a blok kódu zůstanou beze změny
+ZMENY_Z='printf "# Rozhodnutí\n\n## Staré\n\nPůvodní.\n" > "$r/docs/rozhodnuti.md"'
+ZMENY_B='printf "\n## Oddíl b\nTěsně pod nadpisem.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n" >> "$r/docs/rozhodnuti.md"'
+ZMENY_A='printf "\n## Oddíl a\n\nOdstavec a.\n\n\`\`\`\n# komentář\nkod\n\`\`\`\n" >> "$r/docs/rozhodnuti.md"'
+zaklad oddily; unset ZMENY_Z ZMENY_A ZMENY_B; sr zacni
+python3 -I - "$r/docs/rozhodnuti.md" <<'PY' && ok || ko "oddily: rc=$rc $(cat "$r/docs/rozhodnuti.md")"
+import sys
+r = open(sys.argv[1], encoding="utf-8").read().split("\n")
+def pred(x):
+    return r[r.index(x) - 1]
+assert pred("## Oddíl a") == "" and pred("## Oddíl b") == "", "nadpis bez prázdného řádku"
+assert pred("Těsně pod nadpisem.") == "## Oddíl b", "sousedství z jedné strany"
+i = r.index("# komentář")
+assert r[i - 1:i + 3] == ["```", "# komentář", "kod", "```"], "blok kódu"
+assert r.count("") == len([x for x in r if not x.strip()]) and not any(a == b == "" for a, b in zip(r, r[1:-1])), "dva prázdné řádky"
+PY
+sr dokonci; [ $rc -eq 0 ] && ok || ko "oddily-dokonci: rc=$rc $o"
+
 # ---- kdy nezačne
 zaklad klid; echo x > "$r/src/a.ts"; sr zacni; [ $rc -eq 2 ] && printf '%s' "$(posledni)" | grep -q 'pracovní strom není čistý: src/a.ts' && ok || ko "spinavy: rc=$rc $o"
 g checkout -q src/a.ts; handoff a 'běží workflow blok-stavby (task x)'; commit stav; sr zacni; [ $rc -eq 2 ] && printf '%s' "$(posledni)" | grep -q 'žádný blok neběží' && ok || ko "bezi: rc=$rc $o"
+handoff a 'běží agent slouceni vše (task x)'; commit stav; sr zacni; je 2 'žádný blok neběží' && ok || ko "bezi-slouceni: rc=$rc $o"
+# vlastní stav srovnání, se kterým smí tah skončit, dokud zacni běží na pozadí
+for s in 'běží srovnání s hlavní větví' 'běží agent srovnání s main (srovnani.py zacni na pozadí)'; do
+  handoff a "$s"; commit stav; sr zacni; je 0 '^srovnani: pripraveno · ' && sr zahod && ok || ko "bezi-srovnani „$s“: rc=$rc $o"
+done
+# zpráva sloučení jmenuje poslední commit s kódem z main, ne běh, jehož dokumenty main nese, ani pozdější commit jen s dokumenty
+g checkout -q main; echo kod > "$r/src/oprava.ts"; commit 'staré adresy: 14 zájezdů vede na svůj detail'; echo zapis >> "$r/docs/navod.md"; commit 'docs: zápis po povýšení'; g checkout -q vize/a
+sr zacni; sr dokonci; [ $rc -eq 0 ] && [ "$(g log -1 --format=%s)" = "merge: srovnání s main $(g rev-parse --short=8 main) (staré adresy: 14 zájezdů vede na svůj detail)" ] && ok || ko "zprava-slouceni: rc=$rc $(g log -1 --format=%s) $o"
 g checkout -q main; sr zacni; [ $rc -eq 2 ] && printf '%s' "$(posledni)" | grep -q 'srovnává se větev běhu, tady je main' && ok || ko "na-main: rc=$rc $o"
 o=$(python3 -I "$plugin/scripts/srovnani.py" stav "$tmp" 2>&1); [ $? -eq 2 ] && ok || ko "mimo-git: $o"
 sr stav --jinak; [ $rc -eq 2 ] && ok || ko "volba: rc=$rc $o"

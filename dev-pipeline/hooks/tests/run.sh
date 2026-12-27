@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Testy hooků dev-pipeline nad syntetickými vstupy. Spusť: dev-pipeline/hooks/tests/run.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../../tests/spolecne.sh"
 # Hooky pouštěné odsud mají společného předka (proces, který testy spustil): vzaly by ho za svůj proces claude, zapsaly
 # jeho PID do markeru a „převzaly“ by běh pro cizí session. PID se proto nehlásí; testy identity a převzetí si ho
 # zapínají samy (jako_claude).
@@ -880,6 +881,24 @@ drun "$(pr $SID ag-dlg dev-pipeline:implement Bash "$(printf 'x%.0s' $(seq 1 300
 while [ $(( $(date +%s) % 10 )) -ge 8 ]; do sleep 0.5; done   # obě volání v témž desetisekundovém okně hooku
 pred=$(dialogy | wc -l); o1=$(drun "$(pr $SID ag-dlg3 dev-pipeline:implement Bash 'echo ${(P)k}')"); o2=$(drun "$(pr $SID ag-dlg3 dev-pipeline:implement Bash 'echo ${(P)k}')")
 printf '%s%s' "$o1" "$o2" | grep -c '"behavior": "deny"' | grep -qx 2 && [ "$(dialogy | wc -l)" -eq $((pred + 1)) ] && ok || ko "dlg-dvojite-volani: $(dialogy | wc -l) / $pred"
+# Zsh příznak expanze zamítne guard-run.sh dřív, než z něj dialog vznikne (1.17.0): PermissionRequest dostanou i cizí hooky a Orca
+# kvůli ní hlásí „Needs you“. Skript v heredocu, text v jednoduchých uvozovkách, komentář a šablona JavaScriptu projdou.
+zp() { run "zsh-$1" guard-run.sh "$(pre "${5:-$SID}" "${6-ag-zsh}" Bash command "$2")" "$3" "${4:-}"; } # jméno příkaz čekáno [grep sid agent]
+zp pole-radku "$zsh_cmd" deny 'while IFS= read -r'
+zp slova 'for m in a "b c"; do set -- ${(s: :)m}; echo $1; done' deny 'rozdělení na slova ${=x}'
+zp z 'A="x --y"; ${(z)A} close' deny; zp neprima 'k=x; echo ${(P)k}' deny; zp v-dvojitych 'echo "pocet ${(f)F}"' deny
+zp po-heredocu $'cat > a.py <<\'E\'\nprint("it\'s")\nE\nfor f in ${(f)F}; do echo $f; done' deny
+zp po-komentari $'# don\'t\necho ${(P)k}' deny
+zp orchestrator 'for f in ${(f)F}; do echo $f; done' deny '' "$SID" ''
+zp nahrada 'P="1 2"; set -- ${=P}; echo $1 ${#P} ${P:t} ${P%% *}' allow
+zp skript-v-heredocu $'cat > /tmp/x.zsh <<\'E\'\nfor f in ${(f)F}; do echo $f; done\nE\nzsh /tmp/x.zsh' allow
+zp dva-heredocy $'cat <<A > /tmp/a; cat <<-"B" > /tmp/b\n${(f)x}\nA\n\t${(z)y}\n\tB\necho hotovo' allow
+zp jednoduche $'rg -n \'set -- ${(s: :)m}\' docs/vize' allow; zp komentar 'echo a # ${(f)F}' allow
+zp js 'node -e "console.log(\`${(1+2)} ${(a)} ${(x) + 1}\`)"' allow
+zp commit-s-heredocem $'git commit -m "$(cat <<\'EOF\'\nfix: don\'t use ${(f)x}\nEOF\n)"' allow
+zp prirazeni-heredoc $'X="$(cat <<\'E\'\n${(z)y}\nE\n)"; echo "$X"' allow; zp vnorene-uvozovky $'echo "$(echo "don\'t")"; grep \'${(f)x}\' a' allow
+zp po-commitu $'git commit -m "$(cat <<\'EOF\'\nit\'s\nEOF\n)"; for f in ${(f)F}; do :; done' deny; zp v-substituci 'X="$(echo ${(P)k})"' deny
+zp cizi-session "$zsh_cmd" allow '' "$OTHER"
 # --- hlídač limitu účtu: identita session s PID procesu claude a CLAUDE_CONFIG_DIR, hook StopFailure píše docs/.limit
 # rodič hooku se jménem claude (exec -a) zapíše své PID a pustí hook; volitelný 4. argument je příkaz před hookem
 cat > "$tmp/claude-rodic.sh" <<'ROD'
@@ -944,7 +963,7 @@ handoff_s
 run ss-cizi-pokyn session-start-handoff.sh "$(ss $OTHER startup)" ctx 'ani na běh; pokračuješ-li v orchestraci po restartu, napiš `/dev-pipeline:orchestrate docs/vize/test.md` (uživatel jako prompt)'
 cmp -s "$tmp/marker" "$proj/docs/.orchestrator-run" && ok || ko "ss-cizi-marker: $(cat "$proj/docs/.orchestrator-run")"
 # orchestrátorská session: resume vloží větu o preflightu a cronu (compact ne) a marker dostane proces a účet session
-run ss-resume-preflight session-start-handoff.sh "$(ss $SID resume)" ctx 'Po obnovení session zopakuj preflight nasazení a založ cron kontroly stavu'
+run ss-resume-preflight session-start-handoff.sh "$(ss $SID resume)" ctx 'v CronList starý zruš, založ jeden nový a zapiš razítko'
 # PID procesu se nezjistil (v testech vypnuté): marker bez PID zůstane, jak je; zastaralý PID se přepíše na null
 [ "$(mk '[.session_id, .claude_pid]')" = "[\"$SID\",null]" ] && ok || ko "ss-resume-pid-nezjisten: $(mk .)"
 jq '.claude_pid = 4242 | .config_dir = "/stary/ucet"' "$tmp/marker" > "$proj/docs/.orchestrator-run"
@@ -984,6 +1003,45 @@ o=$(DEV_PIPELINE_TRANSCRIPTS="$tr" bash "$hooks/../scripts/prevzeti-session.sh" 
 cp "$tmp/marker" "$proj/docs/.orchestrator-run"
 o=$(jako_claude "$(ss $OTHER compact)" session-start-handoff.sh "$zapis_pid; touch -t 202601010000 \"\$2/docs/.orchestrator-run\"")
 ctx "$o" | grep -q 'v jiné session' && [ "$(mk .session_id)" = "\"$SID\"" ] && ok || ko "ss-prevzeti-stary-marker: $o $(mk .)"
+# restart procesu (1.17.0): nový proces dostane pokyn obnovit bloky a běh, který nečeká na člověka, probudí probuzeni.sh (kód 2 a text)
+pf="$tmp/tmpdir/dev-pipeline-kontext/probudit-$SID"
+resume_po() { # stav běhu, PID v markeru → kontext hooku v $o, text probuzení v $pf
+  printf '# Běh vize test\nstav běhu: %s\n' "$1" > "$proj/docs/handoff.md"; rm -f "$pf"
+  jq --argjson p "$2" '.claude_pid = $p' "$tmp/marker" > "$proj/docs/.orchestrator-run"
+  o=$(TMPDIR="$tmp/tmpdir" jako_claude "$(ss $SID resume)" session-start-handoff.sh); o=$(ctx "$o")
+}
+probud() { ss "${1:-$SID}" resume | DEV_PIPELINE_PROBUZENI_CEKANI=0.02 TMPDIR="$tmp/tmpdir" CLAUDE_PROJECT_DIR="$proj" bash "$hooks/probuzeni.sh" 2>&1 >/dev/null; }
+resume_po 'běží workflow blok-stavby řez 03 (task x)' 4999999
+printf '%s' "$o" | grep -q 'skončili s minulým procesem' && printf '%s' "$o" | grep -q 'skills/orchestrate/OBNOVA.md' && [ -s "$pf" ] && ok || ko "probuzeni-pokyn: $o"
+t=$(probud); rc=$?
+[ $rc -eq 2 ] && printf '%s' "$t" | grep -q '„běží workflow blok-stavby řez 03 (task x)“. Běh spustil uživatel příkazem /dev-pipeline:orchestrate docs/vize/test.md a má jet bez něj' && [ ! -e "$pf" ] && ok || ko "probuzeni: rc=$rc $t"
+t=$(probud); rc=$?; [ $rc -eq 0 ] && [ -z "$t" ] && ok || ko "probuzeni-podruhe: rc=$rc $t"
+for s in 'čeká: výběr řezu' 'zastaveno: odklad řez 03 do 2026-12-28T10:00:00Z (obnova cronem)'; do
+  resume_po "$s" 4999999; grep -q 'čas, který ještě nenastal, blok neobnovuj' "$pf" && ok || ko "probuzeni-stav: $s"
+done
+# marker bez PID: jestli původní proces žije, se neví, proto se nebudí
+resume_po 'běží workflow blok-stavby řez 03' null; [ ! -e "$pf" ] && printf '%s' "$o" | grep -q 'zopakuj preflight nasazení' && ok || ko "probuzeni-bez-pid: $o"
+# původní proces při obnovení session teprve dobíhá: hook na jeho konec počká a běh naváže
+sleep 1 & zivy=$!; DEV_PIPELINE_PROBUZENI_CEKANI=0.3 resume_po 'běží workflow blok-stavby řez 03' $zivy; wait $zivy 2>/dev/null
+[ -s "$pf" ] && printf '%s' "$o" | grep -q 'skončili s minulým procesem' && ok || ko "probuzeni-dobihajici-proces: $o"
+for s in 'zastaveno: (c) řez 03 selhal ve fázi brana' 'zastaveno: čeká na připomínky ke slotu zk1' 'hotovo'; do
+  resume_po "$s" 4999999; [ ! -e "$pf" ] && printf '%s' "$o" | grep -q 'skončili s minulým procesem' && ok || ko "probuzeni-stoji: $s $o"
+done
+# prompt, který přijde dřív (hlídač limitu, uživatel), probuzení zruší; cizí session a agent nebudí nic
+resume_po 'běží workflow blok-prd řez 04' 4999999
+ps $SID 'pokračuj' | TMPDIR="$tmp/tmpdir" CLAUDE_PROJECT_DIR="$proj" bash "$hooks/prompt-submit.sh" >/dev/null 2>&1; [ ! -e "$pf" ] && ok || ko "probuzeni-prompt"
+# prompt přišel, zatímco hook ještě čekal na konec původního procesu: probuzení se nezaloží
+sleep 1 & zivy=$!; ( sleep 0.4; ps $SID 'pokračuj' | TMPDIR="$tmp/tmpdir" CLAUDE_PROJECT_DIR="$proj" bash "$hooks/prompt-submit.sh" >/dev/null 2>&1 ) & DEV_PIPELINE_PROBUZENI_CEKANI=0.4 resume_po 'běží workflow blok-stavby řez 03' $zivy; wait $zivy 2>/dev/null
+[ ! -e "$pf" ] && printf '%s' "$o" | grep -q 'skončili s minulým procesem' && ok || ko "probuzeni-prompt-behem-cekani: $o"
+echo text > "$tmp/tmpdir/dev-pipeline-kontext/probudit-$OTHER"; t=$(probud $OTHER); rc=$?; [ $rc -eq 0 ] && [ -z "$t" ] && ok || ko "probuzeni-cizi: rc=$rc $t"
+# tentýž proces (/resume uvnitř běžícího claude) nebudí; původní proces, který dál běží, druhému orchestrátorovi práci nedá
+printf 'stav běhu: běží workflow blok-stavby řez 03\n' > "$proj/docs/handoff.md"; cp "$tmp/marker" "$proj/docs/.orchestrator-run"; rm -f "$pf"
+o=$(TMPDIR="$tmp/tmpdir" jako_claude "$(ss $SID resume)" session-start-handoff.sh "$zapis_pid"); [ ! -e "$pf" ] && ctx "$o" | grep -q 'Po obnovení session zopakuj preflight' && ! ctx "$o" | grep -q 'skončili s minulým procesem' && ok || ko "probuzeni-tentyz-proces: $o"
+sleep 60 & zivy=$!; DEV_PIPELINE_PROBUZENI_CEKANI=0.02 resume_po 'běží workflow blok-stavby řez 03' $zivy
+[ ! -e "$pf" ] && printf '%s' "$o" | grep -q "(PID $zivy) s touto session a pořád běží" && ! printf '%s' "$o" | grep -q 'Po compactu' && [ "$(mk .claude_pid)" = "$zivy" ] && ok || ko "probuzeni-puvodni-zije: $o"
+{ kill $zivy; wait $zivy; } 2>/dev/null
+jq -e '.hooks.SessionStart | any(.matcher == "resume" and (.hooks[0] | .asyncRewake == true and (.command | endswith("/hooks/probuzeni.sh\""))))' "$hooks/hooks.json" >/dev/null && [ -x "$hooks/probuzeni.sh" ] && ok || ko "probuzeni-hooks-json"
+cp "$tmp/marker" "$proj/docs/.orchestrator-run"; handoff_s; rm -f "$pf"
 # SessionStart po /login neběží: totéž převzetí dělá UserPromptSubmit u prvního promptu (i obyčejného)
 cp "$tmp/marker" "$proj/docs/.orchestrator-run"; handoff_s
 o=$(DEV_PIPELINE_TRANSCRIPTS="$tr" jako_claude "$(ps $OTHER 'jak to jde?')" prompt-submit.sh "$zapis_pid"); c=$(ctx "$o")
@@ -1758,7 +1816,7 @@ chyba_api invalid_request; vrun vc-prepnuti-tah-dobehl on-stop.sh "$(vstop $VS 1
 rm -rf "$vtd"; mkdir -p "$vtd"; rm -f "$proj/docs/.dalkove/stav.json"
 kv 380000; vrun vc-ceka-zadny on-stop.sh "$(vstop $VS)" allow
            vrun vc-ceka-blok pre-compact.sh "$(vpc $VS)" deny
-           vrun vc-ceka-vyzva on-stop.sh "$(vstop $VS)" block "proběhne hned"
+           vrun vc-ceka-vyzva on-stop.sh "$(vstop $VS)" block "proběhne hned, nebo během další práce"
 sleep 1; echo "zapsáno" >> "$proj/docs/vize/test.md"; echo "$VS 380000" > "$proj/docs/.dalkove/vize-ulozeno"
            vrun vc-ceka-povoleno pre-compact.sh "$(vpc $VS)" allow
 rm -f "$proj/docs/.dalkove/vize-ulozeno"; kv 420000

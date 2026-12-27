@@ -69,6 +69,21 @@ stejny_proces() {
   [ $(( $(date +%s) - s )) -le $(( mt + 5 )) ]
 }
 
+# novy_proces <marker>: hook spustil jiný proces, než který nese marker, a ten původní už neběží (bloky a agenti na pozadí skončili
+# s ním). Kód 0 = nový proces, 1 = tentýž nebo nezjištěný (i marker bez PID), 2 = původní proces dál běží vedle. Volá se před přepsáním markeru, po
+# claude_proces. PID se po restartu stroje může opakovat: za původní platí jen proces starší než poslední zápis markeru.
+novy_proces() {
+  local mpid s mt
+  [ -n "$CLAUDE_PID_HOOKU" ] || return 1
+  mpid=$(marker_claude_pid "$1"); [ -n "$mpid" ] || return 1
+  [ "$mpid" != "$CLAUDE_PID_HOOKU" ] || return 1
+  s=$(bezi_sekund "$mpid"); [ -n "$s" ] || return 0
+  mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null)
+  case "$mt" in ''|*[!0-9]*) return 1 ;; esac
+  [ $(( $(date +%s) - s )) -le $(( mt + 5 )) ] && return 2
+  return 0
+}
+
 PREVZETI_RADEK=""
 prevezmi_v_procesu() {
   local marker=$1 proj=$2 sid=$3 plugin_root=$4

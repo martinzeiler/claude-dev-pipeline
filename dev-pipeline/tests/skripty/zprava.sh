@@ -6,6 +6,7 @@
 # údržby, sekce Údržba z docs/.vysledek-kolecko.json místo tabulky řezů, počet položek bez osudu). Sekce Zveřejnění z řádků
 # vize „za flag“ a řádek hlavičky o zkušebním slotu z docs/.dalkove/slot.json. Spusť: dev-pipeline/tests/skripty/zprava.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/zprava-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 proj="$tmp/proj"; mkdir -p "$proj/docs/vize" "$proj/docs/e2e"
@@ -122,7 +123,7 @@ prvni=$(grep -n '^### ' "$z" | head -1); printf '%s' "$prvni" | grep -q 'řez 02
 [ "$(grep -c '^### ' "$z")" = 2 ] && grep -q '^Proti vizi: ř. 366' "$z" && grep -q '^Hledal jsem ve vizi: §6 mantinel 10' "$z" && [ "$(grep -c '^Odpověď:$' "$z")" = 2 ] && ok || ko "otazky-tvar: $(grep -n '^###\|^Proti\|^Odpověď' "$z")"
 grep -q '^4 záznamů v docs/vize-spory.md (2 otázek v Rozhodni, 2 rozhodnutých majitelem, 0 uzavřených orchestrátorem, 0 pro informaci)' "$z" && grep -q 'fasety mají 404 místo 301 (rozhodnuto majitelem: „ano, 301“)' "$z" && ok || ko "spory-souhrn: $(grep -n 'záznamů\|fasety' "$z")"
 grep -q '^2 otevřených (rozhodnutí 1, oprava 1), 0 uzavřených' "$z" && grep -q '^- řez 01 · web: Majitel rozhodne' "$z" && ok || ko "follow-ups: $(grep -n 'otevřených\|Majitel' "$z")"
-grep -q '<!-- orchestrátor: Stav Cílů -->' "$z" && grep -q '<!-- orchestrátor: Rozhodni -->' "$z" && grep -q '^\[rozhodnutí\] pro majitele:' "$z" && ok || ko "sekce-orchestratora"
+grep -q '<!-- orchestrátor: Stav Cílů -->' "$z" && grep -q '<!-- orchestrátor: Rozhodni -->' "$z" && grep -q '^\[rozhodnutí\] pro majitele (položky běhu nešlo oddělit, výpis je z celého projektu):' "$z" && ok || ko "sekce-orchestratora"
 grep -q 'příští' "$z" && ko "dovetek-priste" || ok
 # vize bez řádků Zveřejnění a projekt bez docs/.dalkove/slot.json: zpráva bez sekce Zveřejnění a bez řádku o slotu
 ! grep -q -e '^## Zveřejnění' -e 'nasazeno na slot' -e 'přepnutí flagu' "$z" && [ "$(sed -n 5p "$z" | cut -c1-12)" = '<!-- kostru ' ] && ok || ko "bez-flagu-a-slotu: $(sed -n 1,6p "$z")"
@@ -238,7 +239,7 @@ o=$(zp --bez-cisel); rc=$?
 [ $rc -eq 0 ] && printf '%s' "$o" | grep -q 'čísla z minulé zprávy' && sed -n 3p "$z" | grep -q ' · větev `vize/v` · cesta lehká$' && [ "$(sed -n 3p "$z" | grep -o ' · cesta ' | wc -l | tr -d ' ')" = 1 ] && ok || ko "hlavicka-cesta-prevzata: rc=$rc $o $(sed -n 3p "$z")"
 # lehká cesta v projektu bez gitu a bez start_commit v markeru: sekce jako dnes a věta, že položky běhu nešlo oddělit
 grep -q '^2 otevřených\|^3 otevřených' "$z" && grep -q '^Položky vzniklé v běhu nešlo oddělit (docs/.orchestrator-run nenese start_commit (běh založil starší setup)); na lehké cestě se nálezy řezu neopravují a zůstávají mezi otevřenými položkami pro údržbový běh.$' "$z" && ok || ko "lehka-bez-start-commit: $(sed -n '/^## Follow-ups/,/^## Spory/p' "$z")"
-grep -q '^\[rozhodnutí\] pro majitele:' "$z" && grep -q '^\[rozhodnutí\] „rozhodne orchestrátor“: 1 (lehká cesta mini-řezy nemá, zůstávají pro údržbový běh)$' "$z" && ok || ko "lehka-sekce-jako-dnes: $(sed -n '/^## Follow-ups/,/^## Spory/p' "$z")"
+grep -q '^\[rozhodnutí\] pro majitele (položky' "$z" && grep -q '^\[rozhodnutí\] „rozhodne orchestrátor“: 1 (lehká cesta mini-řezy nemá, zůstávají pro údržbový běh)$' "$z" && ok || ko "lehka-sekce-jako-dnes: $(sed -n '/^## Follow-ups/,/^## Spory/p' "$z")"
 
 # 5c. (1.13.0, A4) lehká cesta v git repu s markerem se start_commit: sekce Follow-ups vypíše položky vzniklé v běhu
 # (i necommitnuté) s větou, že je vezme údržbový běh; starší položky jmenovitě ne
@@ -260,12 +261,22 @@ fus=$(sed -n '/^## Follow-ups/,/^## Spory/p' "$zl")
 printf '%s\n' "$fus" | grep -q '^5 otevřených (rozhodnutí 1, oprava 3, nápad 1), 0 uzavřených' && printf '%s\n' "$fus" | grep -qx 'Položky vzniklé v běhu (3): na lehké cestě se neopravují, vezme je údržbový běh.' && ok || ko "lehka-polozky-behu-hlava: $fus"
 printf '%s\n' "$fus" | grep -qxF -- '- řez 01 · web [oprava]: Nález review řezu v `apps/web/src/nastaveni.tsx`.' && printf '%s\n' "$fus" | grep -qxF -- '- řez 01 · E2E [oprava]: čitelnost: Nastavení: stav bez popisku' && printf '%s\n' "$fus" | grep -qxF -- '- řez 01 · api [nápad]: Necommitnutý nápad z uzavření.' && ok || ko "lehka-polozky-behu: $fus"
 printf '%s\n' "$fus" | grep -q 'Stará oprava' && ko "lehka-stare-polozky: $fus" || ok
-printf '%s\n' "$fus" | grep -q -- '- řez 01 · web: rozhodne majitel: staré rozhodnutí.' && ok || ko "lehka-rozhodnuti-majitele-jako-dnes: $fus"
+# rozhodnutí celé historie zpráva nevypisuje: jen položky běhu, starší počtem s příkazem
+printf '%s\n' "$fus" | grep -qx '\[rozhodnutí\] pro majitele z tohoto běhu: žádné.' && printf '%s\n' "$fus" | grep -q '^Starších \[rozhodnutí\] pro majitele: 1, .*--osud rozhodnutí --vse' && ! printf '%s\n' "$fus" | grep -q 'staré rozhodnutí' && ok || ko "lehka-rozhodnuti-behu: $fus"
 # po úklidu běhu (marker smazaný) se výčet položek běhu převezme z minulé verze zprávy, jako čísla běhu
 mv "$lp/docs/.orchestrator-run" "$tmp/marker-lehky.json"
 o=$(zpl); rc=$?; fus=$(sed -n '/^## Follow-ups/,/^## Spory/p' "$zl")
 [ $rc -eq 0 ] && printf '%s\n' "$fus" | grep -qx 'Položky vzniklé v běhu (3): na lehké cestě se neopravují, vezme je údržbový běh.' && [ "$(printf '%s\n' "$fus" | grep -c '^- řez 01 · .* \[')" = 3 ] && ! printf '%s' "$fus" | grep -q 'nešlo oddělit' && ok || ko "lehka-prevzeti-po-uklidu: rc=$rc $fus"
 mv "$tmp/marker-lehky.json" "$lp/docs/.orchestrator-run"
+# rozhodnutí vzniklé v běhu se vypíše na obou cestách a po úklidu běhu se převezme i s počtem starších
+cp "$lp/docs/follow-ups.md" "$tmp/fu-lehky.md"; cp "$lp/docs/handoff.md" "$tmp/ho-lehky.md"; cp "$zl" "$tmp/zl-lehky.md"
+printf '%s\n' '- [řez 01 · web] [rozhodnutí] rozhodne majitel: barva štítku.' >> "$lp/docs/follow-ups.md"; sed -i.bak 's/^cesta: lehká$/cesta: plná/' "$lp/docs/handoff.md"
+for kolo in s-markerem po-uklidu; do
+  o=$(zpl); fus=$(sed -n '/^## Follow-ups/,/^## Spory/p' "$zl")
+  printf '%s\n' "$fus" | grep -qx '\[rozhodnutí\] pro majitele z tohoto běhu (1):' && printf '%s\n' "$fus" | grep -qx -- '- řez 01 · web: rozhodne majitel: barva štítku.' && printf '%s\n' "$fus" | grep -q '^Starších \[rozhodnutí\] pro majitele: 1,' && ! printf '%s\n' "$fus" | grep -q 'staré rozhodnutí' && ok || ko "rozhodnuti-behu-$kolo: $fus"
+  mv "$lp/docs/.orchestrator-run" "$tmp/marker-lehky.json" 2>/dev/null
+done
+mv "$tmp/marker-lehky.json" "$lp/docs/.orchestrator-run"; mv "$tmp/fu-lehky.md" "$lp/docs/follow-ups.md"; mv "$tmp/ho-lehky.md" "$lp/docs/handoff.md"; mv "$tmp/zl-lehky.md" "$zl"
 # běh, který žádnou položku nezaložil
 git -C "$lp" add -A; git -C "$lp" commit -qm 'docs'; jq --arg c "$(git -C "$lp" rev-parse HEAD)" '.start_commit = $c' "$lp/docs/.orchestrator-run" > "$tmp/m.json" && mv "$tmp/m.json" "$lp/docs/.orchestrator-run"
 o=$(zpl); grep -qx 'Položky vzniklé v běhu: žádné.' "$zl" && ok || ko "lehka-zadne-polozky: $(sed -n '/^## Follow-ups/,/^## Spory/p' "$zl")"

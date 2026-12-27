@@ -8,6 +8,7 @@
 # settings.local.json a údržbový běh (--udrzba) včetně druhé strany: args-bloku.py kolecko a zprava.py nad jeho stavem.
 # Spusť: bash dev-pipeline/tests/skripty/orchestrate-setup.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/orchestrate-setup-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/home" "$tmp/cfg"
@@ -478,9 +479,16 @@ export DEV_PIPELINE_BEHU_NA_STROJI=2; setup docs/vize/w.md; unset DEV_PIPELINE_B
 # navázání na vlastní běh se na strop neptá, i když vedle něj běží jiný
 jq -n '{session_id:"sess-w2"}' > "$r/docs/.orchestrator-session"; setup docs/vize/w.md; [ $rc -eq 0 ] && printf '%s' "$o" | grep -q 'navázání' && ok || ko "strop-behu-navazani: rc=$rc $o"
 # stojící běh (čeká na připomínky, na slot, na uživatele) se nepočítá
-for s in 'zastaveno: čeká na připomínky ke slotu zk1' 'hotovo'; do
+za_dve() { python3 -I -c 'import datetime, sys; print((datetime.datetime.now().astimezone() + datetime.timedelta(minutes=int(sys.argv[1]))).isoformat(timespec=sys.argv[2]))' "$1" "$2"; }
+for s in 'zastaveno: čeká na připomínky ke slotu zk1' 'hotovo' 'zastaveno: limit účtu do 14:30 (obnova cronem)' "zastaveno: odklad řez 03 do $(za_dve 120 seconds) (obnova cronem)" \
+  "zastaveno: odklad řez 03 do 2099-01-01T06:00Z (obnova cronem)"; do
   rm -f "$r/docs/.orchestrator-run"; stav_hlavni "$s"; jq -n '{session_id:"sess-w3"}' > "$r/docs/.orchestrator-session"; setup docs/vize/w.md
   [ $rc -eq 0 ] && ok || ko "strop-behu-stojici „$s“: rc=$rc $o"
+done
+# krátký odklad, který se obnoví sám, místo drží: po obnově by jinak běžely dva běhy
+for s in 'zastaveno: hlavní větev není pushnutá (obnova cronem)' "zastaveno: odklad řez 03 do $(za_dve 30 seconds) (obnova cronem)" "zastaveno: odklad řez 03 do $(za_dve 30 minutes) (obnova cronem)" 'zastaveno: odklad řez 03 do večera (obnova cronem)'; do
+  rm -f "$r/docs/.orchestrator-run"; stav_hlavni "$s"; jq -n '{session_id:"sess-w3"}' > "$r/docs/.orchestrator-session"; setup docs/vize/w.md
+  [ $rc -eq 2 ] && printf '%s' "$o" | grep -qF "(stav běhu: $s)" && [ ! -e "$r/docs/.orchestrator-run" ] && ok || ko "strop-behu-odklad „$s“: rc=$rc $o"
 done
 # srovnání hotové vize vedle běžícího běhu strop jen ohlásí: lidé na ně čekají
 rm -f "$r/docs/.orchestrator-run"; stav_hlavni 'čeká: výběr prvního řezu'; sed -i '' 's/^stav běhu:.*/stav běhu: hotovo/' "$r/docs/handoff.md"; nova_session sess-w4; setup --srovnani

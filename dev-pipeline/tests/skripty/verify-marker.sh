@@ -4,6 +4,7 @@
 # sedí tree-hash.sh s markerem a změnil se jen ten jeden soubor.
 # Spusť: bash dev-pipeline/tests/skripty/verify-marker.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 vm="$plugin/scripts/verify-marker.sh"; th="$plugin/scripts/tree-hash.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/verify-marker-test.XXXXXX"); tmp=$(cd "$tmp" && pwd -P); trap 'rm -rf "$tmp"' EXIT

@@ -149,7 +149,8 @@ export function vychozi(label, prompt, opts, stav) {
     case 'fix': case 'fix-thermo': case 'fix-brana': case 'fix-e2e': case 'fix-security': return oprava({ opravene_ids: pridelene(prompt) })
     // Věrný agent brány vrací jako vystup_path cestu, kam mu zadání výstup uložit (blok ji smí předat E2E místo rep()).
     case 'verify': { const m = /ulož do (\S+?\.md)/.exec(S(prompt)); return zelenaBrana(m ? { vystup_path: m[1] } : {}) }
-    case 'doklad': return { ok: true, path: `${cwd}/docs/e2e/rez-${nn}-doklad-pred.md`, souhrn: 'stub' }
+    // Nově pořízený doklad nese commit, nad kterým vznikl (ze zadání).
+    case 'doklad': return { ok: true, path: `${cwd}/docs/e2e/rez-${nn}-doklad-pred.md`, commit: (/vzniká nad commitem řezu ([0-9a-f]+)/.exec(S(prompt)) || [])[1] || '', souhrn: 'stub' }
     case 'deploy': return {
       stav: 'success', commit: hash(`${label}#${stav ? stav.pocty[label] : 0}`), commit_zapisu: hash(`zápis ${label}`), kroky_po_nasazeni: [],
       infra: false, report_path: `${cwd}/docs/e2e/rez-${nn}-nasazeni.md`, security_commity: [], health: 'SUCCESS + /api/health build', url: 'https://sucho.example',

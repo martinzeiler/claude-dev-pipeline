@@ -90,6 +90,7 @@ STAV = os.path.join("docs", ".dalkove", "srovnani.json")
 VYSLEDEK = os.path.join("docs", ".dalkove", "vysledek-srovnani.json")   # píše závěr kolečka, pole overeno nese commit sloučení
 ODLOZENE = os.path.join("docs", ".dalkove", "srovnani-odlozene")
 SLOT = os.path.join("docs", ".dalkove", "slot.json")
+SLOT_OBNOVEN = "docs/.dalkove/slot-obnoven"   # čas poslední obnovy databáze slotu, čte ho blok stavby
 RUN_ARGS = os.path.join("docs", ".run-args.json")
 FOLLOW_UPS = "docs/follow-ups.md"
 UZAVRENE = "follow-ups-uzavrene.md"
@@ -581,12 +582,32 @@ class Dokumenty:
                     f.write(o)
             return self.r.git("merge-file", "-p", *volby, *cesty, ok=None)
 
+    @staticmethod
+    def oddel(slozene, *zdroje):
+        """Prázdný řádek mezi bloky, které vedle sebe postavilo až sloučení (nadpis pod odstavcem druhé strany, odstavec pod tabulkou):
+        jinak je formátovač projektu odmítne. Sousedství, které měla už některá strana, a bloky kódu zůstanou, jak jsou."""
+        def druh(x):
+            m = re.match(r"(#{1,6}\s)|(\s*(?:[-*+]|\d+[.)])\s)|(\s*\|)|(\s*>)|(\s*```)|(\s+\S)", x)
+            return m.lastindex if m else 0
+        mam = {p for o in zdroje for r in [text(o).splitlines()] for p in zip(r, r[1:])}
+        ven, kod = [], False
+        for x in text(slozene).splitlines(keepends=True):
+            ted = x.rstrip("\r\n")
+            pred = ven[-1].rstrip("\r\n") if ven else ""
+            if not kod and pred.strip() and ted.strip() and (pred, ted) not in mam and druh(ted) != 6 \
+                    and (druh(pred) != druh(ted) or druh(ted) in (1, 5)):
+                ven.append("\n")
+            kod ^= ted.lstrip().startswith("```")
+            ven.append(x)
+        return "".join(ven).encode()
+
     def sloucit_radky(self, a, z, b):
         """(obsah sloučený po řádcích, místa k posouzení). Kde obě strany změnily tytéž řádky, zůstanou obě znění pod sebou."""
         union, hunky = self.slij(a, z, b, "--union"), self.slij(a, z, b, "--diff3")
         if union.returncode or hunky.returncode < 0 or hunky.returncode > 127:
             raise Zastaveno(f"git merge-file: {text(union.stderr + hunky.stderr).strip()[:200]}")
-        vysledek = text(union.stdout).splitlines()
+        slozene = self.oddel(union.stdout, a, b)
+        vysledek = text(slozene).splitlines()
         mista = []
         for m in re.finditer(r"^<{7}[^\n]*\n(.*?)^\|{7}[^\n]*\n(.*?)^={7}\n(.*?)^>{7}[^\n]*\n", text(hunky.stdout), re.M | re.S):
             if m.group(2).strip():
@@ -598,7 +619,7 @@ class Dokumenty:
             return set(re.findall(r"^\s*(?:[-*]\s+|#+\s+)?(?:\*\*)?([A-Z]{1,3}\d+)\b", text(o), re.M))
         spolecna = (cisla(a) & cisla(b)) - cisla(z)
         mista += [f" číslo {c} přidaly obě strany, přečísluj to z větve" for c in sorted(spolecna)]
-        return union.stdout, mista
+        return slozene, mista
 
     # follow-ups po položkách
 
@@ -1203,7 +1224,8 @@ def over_klid(r):
             m = re.search(r"^[*_\s]*stav běhu[*_\s]*:[*_\s]*(.*)$", f.read(), re.M | re.I)
     except OSError:
         m = None
-    if m and m.group(1).lower().startswith("běží"):
+    # Vlastní stav srovnání („běží srovnání s hlavní větví“) smí tah skončit, zatímco skript běží na pozadí; jiný blok nebo agent ne.
+    if m and m.group(1).lower().startswith("běží") and not re.match(r"běží (?:agent )?srovnání\b", m.group(1), re.I):
         raise Zastaveno(f"handoff říká „{m.group(1).strip()[:80]}“: srovnává se, jen když žádný blok neběží")
     ab = modul("args-bloku")
     for druh in ("stavba", "kolecko"):
@@ -1356,7 +1378,9 @@ def cmd_dokonci(r, volby):
         raise Zastaveno("v indexu zůstal konflikt: " + ", ".join(sorted(v_konfliktu)[:5]))
     if "--bez-commitu" in volby:
         return konec("pripraveno", "konflikty vyřešené, strom je v indexu; po zelené kontrole dokonci bez --bez-commitu")
-    casti = [f"merge: srovnání s {HLAVNI} {zkr(z['main'])} ({z['slug']})"]
+    # Co z hlavní větve přišlo, říká předmět jejího posledního commitu s kódem; slug je běh, jehož dokumenty nese, a ten bývá starší.
+    prislo = (r.radek("log", "-1", "--first-parent", "--format=%s", f"{z['predek']}..{z['main']}", "--", ".", ":(exclude)docs") or "").strip()
+    casti = [f"merge: srovnání s {HLAVNI} {zkr(z['main'])}" + (f" ({prislo[:100]})" if prislo else "")]
     if z.get("konflikty"):
         casti.append("Konflikty: " + ", ".join(z["konflikty"]))
     if z.get("precislovano"):
@@ -1383,6 +1407,9 @@ def po_commitu(r, z):
             if kod:
                 raise Zastaveno(f"sloučení je commitnuté ({zkr(z['commit'])}), obnova slotu {slot} skončila {kod}: {radek}; zopakuj dokonci")
             print(f"slot {slot} obnoven: {radek}")
+            # Doklad před migrací z přerušeného bloku patří ke staré databázi: blok stavby ho podle tohoto času nepřevezme.
+            with open(os.path.join(r.cwd, SLOT_OBNOVEN), "w", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {slot}\n")
     if not z.get("dokonceno"):
         z["dokonceno"] = True
         zapis(cesta_stavu(r), z)

@@ -19,7 +19,9 @@
 # i prompt-submit.sh. Po /clear přijde SessionStart se source clear: převzetí proběhne hned a session dostane jednu větu,
 # že je orchestrátor a kde má stav (bez /clear v témže procesu hook u source clear mlčí jako u cizí session).
 # Orchestrátorská session: marker dostane claude_pid a config_dir procesu, ve kterém právě běží (po resume je to jiný
-# proces, po restartu hlídačem limitu i jiný účet); při resume navíc věta o preflightu nasazení a cronu.
+# proces, po restartu hlídačem limitu i jiný účet); při resume navíc věta o preflightu nasazení a cronu. Když minulý proces
+# skončil, dostane i pokyn obnovit přerušené bloky a běh, který nečeká na člověka, probudí hooks/probuzeni.sh (text mu nechává
+# tenhle hook); když pořád běží jinde, nesmí druhá session nic spustit.
 # Řízení na dálku: session, která vlastní složku docs/.dalkove/ (scripts/dalkove.py navazani --session), dostane při každém
 # zdroji (startup, resume, compact, clear) souhrn pro navázání: stav, otevřené otázky, poslední přijaté odpovědi, poslední
 # hlášení a držený slot. Připojí se k textu, který hook vkládá, a kde hook jinak mlčí (bez markeru, startup orchestrátora),
@@ -48,7 +50,7 @@ navazani() {
 vlastni_relaci "$proj" "$sid" "$(j '.agent_id')" "$src"
 if [ "$src" = compact ] && [ -n "$sid" ] && . "$plugin_root/hooks/vize-compact.sh" 2>/dev/null && vc_vize "$proj" "$sid"; then
   rm -f "$proj/docs/.dalkove/vize-ulozeno" 2>/dev/null; vc_smaz_ceka "$sid"
-  vize_po_compactu="Právě proběhl compact session vize. Než budeš pokračovat, přečti rozepsanou vizi a záznam session (docs/vize/, příloha zaznam-session.md), $plugin_root/skills/vize/SKILL.md a DALKOVE.md vedle něj; co v souborech je, na to se uživatele znovu neptej."
+  vize_po_compactu="Právě proběhl compact session vize. Než budeš pokračovat, přečti rozepsanou vizi a záznam session (docs/vize/, příloha zaznam-session.md), $plugin_root/skills/vize/SKILL.md a DALKOVE.md vedle něj; co v souborech je, na to se uživatele znovu neptej. Compact mohl přijít až uprostřed další práce: zprávy uživatele a rozhodnutí, které v záznamu ještě nejsou, do něj hned doplň."
 fi
 # konec bez vlastního textu hooku: jen souhrn dálkového řízení, když je
 ticho() {
@@ -86,11 +88,27 @@ if [ "$msid" != "$sid" ]; then
   fi
 fi
 
-# Orchestrátorská session. Nový proces (startup, resume) nemá cron kontroly stavu, ten zanikl s minulým procesem: razítko
-# docs/.cron-od se maže, Stop hook pak ve stavu „běží“ vyžádá nový cron. Compact proces nemění, razítko zůstává.
+# Obnovená session vedle původního procesu, který běh pořád vede: marker, razítko cronu ani proces se nemění a postup běhu
+# nedostane, jinak by dva orchestrátoři pustili tytéž bloky dvakrát.
+claude_proces
+novy_proces "$marker"; novy=$?
+# Původní proces může při obnovení session teprve dobíhat: než se session odstaví, dostane 12 kroků (DEV_PIPELINE_PROBUZENI_CEKANI, 1 s).
+stdir="${TMPDIR:-/tmp}"; stdir="${stdir%/}/dev-pipeline-kontext"
+if [ "$src" = resume ]; then
+  rm -f "$stdir/prompt-$sid" 2>/dev/null   # prompt, který přijde od téhle chvíle, probuzení ruší (prompt-submit.sh)
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    [ "$novy" = 2 ] || break
+    sleep "${DEV_PIPELINE_PROBUZENI_CEKANI:-1}"; novy_proces "$marker"; novy=$?
+  done
+fi
+if [ "$src" = resume ] && [ "$novy" = 2 ]; then
+  emit "dev-pipeline: ${co_bezi} vede jiný proces Claude Code (PID $(marker_claude_pid "$marker")) s touto session a pořád běží, nejspíš v jiném terminálu. Nic nespouštěj a na docs/handoff.md nesahej: řekni to uživateli a nech ho jeden z terminálů zavřít; když zavře původní, naváže tady příkazem \`${prompt_behu}\`."
+fi
+
+# Orchestrátorská session. Nový proces (startup, resume): cron kontroly stavu mohl s minulým zaniknout, a i když ho --resume obnovil,
+# jeho sedmidenní lhůta běží dál. Razítko docs/.cron-od se maže, Stop hook pak ve stavu „běží“ vyžádá výměnu cronu za nový. Compact proces nemění, razítko zůstává.
 case "$src" in startup|resume) rm -f "$proj/docs/.cron-od" 2>/dev/null ;; esac
 # Proces a účet session do markeru: bez zjištěného PID null (hlídač limitu pak session nerestartuje naslepo).
-claude_proces
 if [ "$(marker_claude_pid "$marker")" != "$CLAUDE_PID_HOOKU" ] || [ "$(jq -r '.config_dir // empty' "$marker" 2>/dev/null)" != "${CLAUDE_CONFIG_DIR:-}" ]; then
   # přes dočasný soubor mimo projekt: přerušený hook nenechá v docs/ soubor, který by rušil čistý strom
   mt=$(mktemp "${TMPDIR:-/tmp}/dp-marker.XXXXXX" 2>/dev/null) || mt=""
@@ -115,7 +133,22 @@ case "$src" in
     ;;
   resume)
     uvod="Pokračuješ v obnovené session."
-    po_resume="Po obnovení session zopakuj preflight nasazení a založ cron kontroly stavu (přihlášení nástrojů nasazení i cron mohly zaniknout s procesem); věta „preflight neopakuj“ v postupu níže platí jen po compactu. " ;;
+    po_resume="Po obnovení session zopakuj preflight nasazení (přihlášení nástrojů mohlo zaniknout s procesem) a vyměň cron kontroly stavu: úlohy CronCreate restart často přežijí, proto v CronList starý zruš, založ jeden nový a zapiš razítko; věta „preflight neopakuj“ v postupu níže platí jen po compactu. "
+    probudit="$stdir/probudit-$sid"; rm -f "$probudit" 2>/dev/null
+    if [ "$novy" = 0 ]; then
+      po_resume="${po_resume}Bloky a agenti na pozadí skončili s minulým procesem: stav „běží …“ v handoffu už neplatí a přerušené spusť znovu podle $plugin_root/skills/orchestrate/OBNOVA.md; u stavu „(obnova cronem)“ ověř v CronList jednorázovou úlohu a založ ji, jen když chybí. "
+      # Běh, který má pokračovat bez člověka, probudí hooks/probuzeni.sh; zastavený a hotový čeká dál.
+      stav=$(grep -m1 -iE '^[*_[:space:]]*stav běhu[*_[:space:]]*:' "$proj/docs/handoff.md" 2>/dev/null | sed -E 's/^[^:]*:[[:space:]]*//; s/[*_]+//g; s/[[:space:]]+$//')
+      budit=0
+      case "$stav" in
+        ''|[Hh]otovo*) ;;
+        [Zz]astaveno*) case "$stav" in *"(obnova cronem)"*) budit=1 ;; esac ;;
+        *) budit=1 ;;
+      esac
+      if [ "$budit" = 1 ] && [ ! -e "$stdir/prompt-$sid" ] && mkdir -p "$stdir" 2>/dev/null; then
+        printf '%s\n' "dev-pipeline: proces Claude Code se restartoval a s ním skončily bloky a agenti na pozadí. Stav běhu v docs/handoff.md: „${stav}“. Běh spustil uživatel příkazem ${prompt_behu} a má jet bez něj; navázání po restartu je jeho součást, nic nového se tím neschvaluje. Na uživatele proto nečekej a naváž teď podle textu ze startu session (preflight, cron, co-dela.sh, přerušený blok podle OBNOVA.md). Nese-li stav čas, který ještě nenastal, blok neobnovuj a jen ověř jeho jednorázovou úlohu v CronList. Jestli už po restartu pokračuješ, nic nespouštěj podruhé." > "$probudit" 2>/dev/null
+      fi
+    fi ;;
   *) [ -n "$prevzato" ] && emit "dev-pipeline: ${prevzato}Jsi orchestrátor: ${co_bezi}; stav běhu je v docs/handoff.md, postup po ztrátě kontextu v $plugin_root/skills/orchestrate/PO-COMPACTU.md."
      ticho ;;
 esac

@@ -6,6 +6,7 @@
 # (rovnou, nebo za flag se jménem flagu a datem „zmizet do“) a počet funkcí za flagem v souhrnu.
 # Spusť: dev-pipeline/tests/skripty/vize-check.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/vize-check-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 pass=0; fail=0

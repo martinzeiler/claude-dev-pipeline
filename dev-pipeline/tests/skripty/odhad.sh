@@ -4,6 +4,7 @@
 # (bez plánu, údržba, po závěrečné zprávě). Řádek vize-check.py drží testy vize-check.sh.
 # Spusť: bash dev-pipeline/tests/skripty/odhad.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/odhad-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 pass=0; fail=0

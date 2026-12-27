@@ -3,6 +3,7 @@
 # jmenovaný a klíče rozhraní (stav.json, pole slot stálých args) jsou tytéž jako v kódu. Čtenář rozhraní (bot) čte README, ne kód.
 # Spusť: bash dev-pipeline/tests/skripty/dokumentace.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd); readme="$plugin/../README.md"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/dokumentace-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 pass=0; fail=0

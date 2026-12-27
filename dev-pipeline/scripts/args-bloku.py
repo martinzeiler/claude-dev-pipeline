@@ -777,7 +777,7 @@ def over_podminky(v):
 
 def over_hypotezy(v, odkud, kolecko=False):
     """hypotezy.nasazeni jde do zadání deploye doslova: řetězec pod stropem, jinak chyba (ne tiché useknutí). Kolečko zná jen
-    {text, nasazeni}, ostatní tvary (ve stavbě a v PRD platné) by jeho blok zahodil."""
+    {text, nasazeni}, ostatní tvary (ve stavbě a v PRD platné) by jeho blok zahodil; pole vět v text (tvar stavby) spojí do řetězce."""
     if kolecko and not prazdne(v):
         ukazka = 'v kolečku je hypotezy objekt {"text": "<co ověřit přednostně>", "nasazeni": "<pokyn k nasazení>"}, obojí nepovinné'
         if not isinstance(v, dict):
@@ -786,8 +786,10 @@ def over_hypotezy(v, odkud, kolecko=False):
         if cizi:
             chyba(2, f"{odkud}: hypotezy nese neznámé pole {', '.join(cizi)}; {ukazka}")
         t = v.get("text")
+        if isinstance(t, list) and all(isinstance(x, str) for x in t):
+            t = v["text"] = "; ".join(x.strip().rstrip(";") for x in t if x.strip())
         if t is not None and not isinstance(t, str):
-            chyba(2, f"{odkud}: hypotezy.text musí být řetězec; {ukazka}")
+            chyba(2, f"{odkud}: hypotezy.text musí být řetězec nebo pole řetězců; {ukazka}")
         if t and len(t) > HYPOTEZY_TEXT_MAX:
             chyba(2, f"{odkud}: hypotezy.text má {len(t)} znaků, strop je {HYPOTEZY_TEXT_MAX}; delší nález zapiš do "
                      "docs/reviews/ a v textu na něj odkaž")

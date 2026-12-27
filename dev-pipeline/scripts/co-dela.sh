@@ -1051,15 +1051,29 @@ def vysledek_bloku(wf, st):
     rt = restarty_text(restarty_hotove(wf, st), s_casem=False)
     return f"✓ {jmeno} {detail}".rstrip() + (f" ({', '.join(extra)})" if extra else "") + (f" · {rt}" if rt else "")
 
+def schvalena_prd():
+    """{klíč řezu: runId} z docs/.prd-schvalene.json; prázdné, když soubor chybí nebo nejde přečíst."""
+    p = os.path.join(os.getcwd(), "docs", ".prd-schvalene.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        return {rez_klic(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
 def nezpracovane():
     """[(blok, soubor s výsledkem)] doběhlých Workflow, které stav běhu v handoffu pořád vede jako běžící: notifikace se
     ztratila. Výsledek je v poli result souboru …/tasks/<id>.output ve složce úloh session; po restartu stroje, který ji
-    maže, v témže poli stavového souboru běhu."""
+    maže, v témže poli stavového souboru běhu. Blok PRD řezu, který docs/.prd-schvalene.json vede jako schválený, zpracovaný je:
+    v projektu se slotem se handoff během stavby nepíše a řádek stavu ho nese až do jejího konce. Totéž dřívější
+    bloky téhož řezu (PRD se přepracovalo); blok, který doběhl až po schváleném (nové zapracování), zpracovaný není."""
     stav = (ctx or {}).get("stav") or ""
     if not stav.startswith("běží workflow"):
         return []
     out = []
-    for _, wf, st in sorted(finished, key=lambda x: x[0]):
+    schvalene = schvalena_prd()
+    konce = {wf: konec for konec, wf, _ in finished}
+    for konec, wf, st in sorted(finished, key=lambda x: x[0]):
         tid = str(st.get("taskId") or "")
         if not any(i and re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", stav) for i in (tid, wf)):
             continue
@@ -1068,6 +1082,9 @@ def nezpracovane():
         stavove = [os.path.join(k, "workflows", wf + ".json") for k in koreny]
         soubor = next((p for p in ulohy + stavove if os.path.exists(p)), None)
         args = st.get("args") if isinstance(st.get("args"), dict) else {}
+        klic = rez_klic(args.get("rez"))
+        if "blok-prd" in str(st.get("workflowName") or "") and klic in schvalene and konec <= konce.get(schvalene[klic], 0):
+            continue
         if soubor:
             # stavový soubor pod cestou, kterou orchestrátorovi pustí guard-run.sh (projects účtu bývá odkaz do ~/.claude)
             out.append((blok_jmeno(st.get("workflowName") or "workflow", args.get("rez")), os.path.realpath(soubor)))

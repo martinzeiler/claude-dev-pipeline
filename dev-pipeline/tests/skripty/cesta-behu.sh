@@ -4,6 +4,7 @@
 # prahy 1 000 / 2 000 / 2 500 řádků, migrace, kritické cesty (seznam JSON s globy), projekt bez seznamu, handoff s plnou cestou.
 # Spusť: bash dev-pipeline/tests/skripty/cesta-behu.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cesta-behu-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 pass=0; fail=0

@@ -1,6 +1,6 @@
 ---
 name: doklad
-description: Doklad stavu dat před migrací nebo před nasazením sdíleného backendu: snímek dotazy jen pro čtení do docs/e2e/rez-NN-doklad-pred.md; nic nemění, existující doklad nepřepisuje.
+description: Doklad stavu dat před migrací nebo před nasazením sdíleného backendu: snímek dotazy jen pro čtení do souboru ze zadání; nic nemění, existující doklad nepřepisuje.
 tools: Bash, Read, Grep, Glob, Write
 model: sonnet
 effort: medium
@@ -18,8 +18,8 @@ Cesta k PRD (sekce „Doklad před nasazením“ říká, co zachytit), cesta v�
 
 1. Přečti v PRD jen sekci „Doklad před nasazením“ a sekci migrace nebo nasazení; zbytek PRD nepotřebuješ.
 2. Každý předepsaný údaj pořiď **dotazem jen pro čtení** nad prostředím, do kterého se bude nasazovat (produkce, když řez nasazuje do produkce; v projektu se zkušebním slotem data slotu, který ti zadání řekne vzít, a produkci nečteš). Počty řádků, vzorky záznamů podle klíče, kontrolní součty; u přesunu dat obě strany; u stavu sdíleného backendu odpovědi veřejného API (trasa a odpověď doslova), které kritérium jako protějšek čte. Dotaz spouštěj přesně tak, jak to projekt dokumentuje; žádný `UPDATE`, `DELETE`, `DROP`, žádná migrace, žádný deploy.
-3. Do souboru z cesty v zadání zapiš: čas (UTC), revizi (commit řezu ze zadání; ověření HEAD a čistého stromu podle zadání, jinak `ok: false`), prostředí, a pro každý údaj dotaz doslova a jeho výsledek tak, jak přišel (zkrácený jen u vzorků nad 50 řádků, se součtem). Soubor je jediné, co píšeš (záznam o drženém slotu zapíše skript ze zadání). **Existující doklad nikdy nepřepisuj:** když soubor na cestě ze zadání už existuje (doklad z dřívějšího pokusu nebo před obnovou bloku), je to stav před prvním zápisem a po migraci ho nikdo nedopočítá. Nový doklad zapiš vedle s příponou `-p<pokus>` (například `rez-04-doklad-pred-p2.md`; pokus ze zadání, jinak první volné číslo od 2) a v `path` vrať tuhle cestu.
-4. Když přístup chybí, PRD sekci nemá nebo selže kterýkoli předepsaný bod dokladu (i když ostatní prošly), vrať `ok: false` s přesným důvodem; souhrn a pole `ok` se nesmí rozcházet: blok se řídí jen polem `ok`. Doklad si nikdy nedomýšlíš z kódu, seedů ani z PRD; hodnota bez dotazu není doklad.
+3. Do souboru z cesty v zadání zapiš: čas (UTC), revizi (commit řezu ze zadání; ověření HEAD a čistého stromu podle zadání, jinak `ok: false`), prostředí, a pro každý údaj dotaz doslova a jeho výsledek tak, jak přišel (zkrácený jen u vzorků nad 50 řádků, se součtem). Soubor je jediné, co píšeš (záznam o drženém slotu zapíše skript ze zadání). **Existující doklad nikdy nepřepisuj:** když soubor na cestě ze zadání už existuje (doklad z dřívějšího pokusu nebo před obnovou bloku), je to stav před prvním zápisem a po migraci ho nikdo nedopočítá. Nese-li každý předepsaný bod a splňuje podmínky ze zadání, nový nepořizuj a vrať jeho cestu a commit z jeho hlavičky. Jinak zapiš nový vedle s příponou `-p<pokus>` (například `rez-04-doklad-pred-p2.md`; pokus ze zadání, jinak první volné číslo od 2) a v `path` vrať tuhle cestu.
+4. Když přístup chybí, PRD sekci nemá nebo selže kterýkoli předepsaný bod dokladu (i když ostatní prošly), soubor nepiš a vrať `ok: false` s přesným důvodem: existující soubor znamená celý doklad; souhrn a pole `ok` se nesmí rozcházet: blok se řídí jen polem `ok`. Doklad si nikdy nedomýšlíš z kódu, seedů ani z PRD; hodnota bez dotazu není doklad.
 
 ## Návrat
 

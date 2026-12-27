@@ -2,6 +2,7 @@
 # Testy scripts/xprotectd.py: prahy rady na restart, čtení sloupce mem z top, sledování session podle poměru,
 # a že co-dela.sh řádek ukáže i za zkrácením dlouhého výpisu. Spusť: dev-pipeline/tests/skripty/xprotectd.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/xprotectd-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 pass=0; fail=0

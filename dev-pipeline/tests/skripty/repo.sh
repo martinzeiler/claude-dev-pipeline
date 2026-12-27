@@ -3,6 +3,7 @@
 # Výjimka jsou rozbory docs/analyza*, ty se přidávají schválně. Mimo git (nainstalovaná kopie) není co měřit.
 # Spusť: bash dev-pipeline/tests/skripty/repo.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/repo-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 pass=0; fail=0

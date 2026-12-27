@@ -9,6 +9,7 @@
 # vyhodnotí; plán, otázka a zápis sdílí zámek kroku. Svolení je soubor odpovědi doručený `dalkove.py odpoved`.
 # Spusť: bash dev-pipeline/tests/skripty/povyseni.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/povyseni-test.XXXXXX"); tmp=$(cd "$tmp" && pwd); trap 'rm -rf "$tmp"' EXIT
 pass=0; fail=0

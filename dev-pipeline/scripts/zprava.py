@@ -13,7 +13,7 @@ vědět (Změny plánu z handoffu a záznamy vize-spory s řádkem „**Měl bys
 s řádkem „**Uzavřel orchestrátor:**“, jeden řádek na záznam, spojené duplicity vynechá), tabulku řezů z docs/handoff.md
 (řez, název, stav, pokusy z výsledků bloků, Dveře · Dosah ze zápisů nasazení docs/e2e/rez-NN-nasazeni*.md, poznámka),
 čísla běhu z `co-dela.sh --zprava` (cena, délka, agenti, restarty, compacty orchestrátora, předávky, bloky, zamítnuté
-dialogy), follow-ups podle osudu s [rozhodnutí] pro majitele (scripts/follow-ups.py;
+dialogy), follow-ups podle osudu s [rozhodnutí] pro majitele vzniklými v běhu, starší počtem (scripts/follow-ups.py;
 položky „rozhodne orchestrátor:“ jen počtem; na lehké cestě navíc položky vzniklé v běhu, `follow-ups.py --beh`, s větou, že
 je vezme údržbový běh, a když marker běhu start_commit nenese, větu, že je oddělit nešlo) a seznam všech záznamů vize-spory.
 Přechod z lehké cesty na plnou je záznam ve Změnách plánu handoffu, takže ho nese sekce Měl bys vědět.
@@ -338,11 +338,15 @@ def radek_slotu(cwd, vetev):
             "větev se v běhu do main neslučuje")
 
 
-def polozky_behu_z_minule(sekce):
-    """Odstavec „Položky vzniklé v běhu (N): …“ s odrážkami (nebo „…: žádné.“) ze sekce Follow-ups minulé verze zprávy."""
+POLOZKY_BEHU = "Položky vzniklé v běhu"
+ROZHODNUTI_BEHU = "[rozhodnutí] pro majitele z tohoto běhu"
+
+
+def polozky_behu_z_minule(sekce, zacatek=POLOZKY_BEHU):
+    """Odstavec „<zacatek> (N): …“ s odrážkami (nebo „…: žádné.“) ze sekce Follow-ups minulé verze zprávy."""
     out = []
     for l in sekce.splitlines():
-        if not out and not re.match(r"^Položky vzniklé v běhu(?: \(\d+\))?: ", l):
+        if not out and not re.match(rf"^{re.escape(zacatek)}(?: \(\d+\))?:", l):
             continue
         if out and not l.strip():
             break
@@ -458,8 +462,9 @@ def main(argv):
         cisla = spust(prikaz, cwd)
     fu_skript = [sys.executable, "-I", os.path.join(root, "scripts", "follow-ups.py"), cwd]
     fu = spust(fu_skript + ["--json"], cwd) or {}
-    # Lehká cesta nálezy řezu neopravuje: zpráva vypíše položky vzniklé v běhu (start_commit z markeru čte follow-ups.py --beh).
-    fu_behu, fu_behu_chyba = spust_s_chybou(fu_skript + ["--beh", "--json"], cwd) if lehka and fu else (None, None)
+    # Položky vzniklé v běhu (start_commit z markeru čte follow-ups.py --beh): rozhodnutí pro majitele vypisuje zpráva jen z nich,
+    # otevřená rozhodnutí celého projektu by otázky běhu utopila. Lehká cesta vypíše i ostatní, nálezy řezu neopravuje.
+    fu_behu, fu_behu_chyba = spust_s_chybou(fu_skript + ["--beh", "--json"], cwd) if fu else (None, None)
     dd = dvere_dosah(cwd)
     spory = vize_spory(cwd)
     vystup = opt["vystup"] if os.path.isabs(opt["vystup"]) else os.path.join(cwd, opt["vystup"])
@@ -645,12 +650,23 @@ def main(argv):
         rozh = [p for p in fu.get("polozky", []) if p.get("osud") == "rozhodnutí"]
         orch_rozh = [p for p in rozh if re.match(r"\s*rozhodne orchestrátor\b", p.get("text") or "", re.I)]
         maj_rozh = [p for p in rozh if p not in orch_rozh]
-        if maj_rozh:
+        z_minule = polozky_behu_z_minule(stare_sekce.get("Follow-ups", ""), ROZHODNUTI_BEHU) if fu_behu is None else []
+        if z_minule:
+            # po úklidu běhu marker chybí: výčet i s počtem starších se převezme z minulé verze zprávy, jako čísla běhu
+            out += ["", *z_minule]
+        elif maj_rozh:
+            z_behu = maj_rozh
+            if fu_behu is not None:
+                z_behu = [p for p in fu_behu.get("polozky") or [] if p.get("osud") == "rozhodnutí"
+                          and not re.match(r"\s*rozhodne orchestrátor\b", p.get("text") or "", re.I)]
             out.append("")
-            out.append("[rozhodnutí] pro majitele:")
-            for p in maj_rozh:
+            out.append("[rozhodnutí] pro majitele (položky běhu nešlo oddělit, výpis je z celého projektu):" if fu_behu is None
+                       else f"{ROZHODNUTI_BEHU} ({len(z_behu)}):" if z_behu else f"{ROZHODNUTI_BEHU}: žádné.")
+            for p in z_behu:
                 hlava = "kolečko" if p.get("rez") == "kolecko" else f"řez {p.get('rez')}"
                 out.append(f"- {hlava} · {p.get('oblast')}: {p.get('text')}")
+            if len(maj_rozh) > len(z_behu):
+                out.append(f"Starších [rozhodnutí] pro majitele: {len(maj_rozh) - len(z_behu)}, vypíše je týž příkaz s `--osud rozhodnutí --vse`.")
         if orch_rozh:
             out.append("")
             out.append(f"[rozhodnutí] „rozhodne orchestrátor“: {len(orch_rozh)} "
@@ -672,7 +688,7 @@ def main(argv):
                         out.append(f"- {hlava} · {p.get('oblast')} [{p.get('osud')}]: {p.get('text')}")
                 else:
                     out.append("Položky vzniklé v běhu: žádné.")
-            elif polozky_behu_z_minule(stare_sekce.get("Follow-ups", "")):
+            elif polozky_behu_z_minule(stare_sekce.get("Follow-ups", "")):   # výchozí odstavec POLOZKY_BEHU
                 # po úklidu běhu marker chybí: výčet se převezme z minulé verze zprávy, jako čísla běhu
                 out.extend(polozky_behu_z_minule(stare_sekce["Follow-ups"]))
             else:

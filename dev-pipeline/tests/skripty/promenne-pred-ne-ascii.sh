@@ -3,6 +3,7 @@
 # ne-ASCII bajt do jména proměnné (pod set -u pak „zprava\xe2: unbound variable“). Správný tvar je ${jméno}.
 # Spusť: bash dev-pipeline/tests/skripty/promenne-pred-ne-ascii.sh
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); plugin=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ne-ascii-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 pass=0; fail=0

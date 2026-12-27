@@ -1,8 +1,8 @@
 # Srovnání s hlavní větví
 
-Mezitím se povýšil jiný běh a větev jeho commit nemá: brána projektu ji nepustí na slot ani na produkci. Srovnáváš sám a bez ptaní, když `args-bloku.py` skončí kódem 7, blok vrátí `faze: "srovnat-main"`, skončí kolo připomínek nebo přijde prompt `srovnani`. Dokud běh na připomínky čeká, nesrovnávej: lidem by se výsledek na slotu změnil pod rukama.
+Mezitím se povýšil jiný běh a bez jeho commitu brána projektu větev nikam nepustí. Srovnáváš sám bez ptaní, když `args-bloku.py` skončí kódem 7, blok vrátí `faze: "srovnat-main"`, skončí kolo připomínek nebo přijde prompt `srovnani`. Dokud běh na připomínky čeká, nesrovnávej: lidem by se výsledek na slotu změnil pod rukama.
 
-Skript `python3 <plugin_root>/scripts/srovnani.py <stav|zacni|dokonci|zahod> <cwd>` (mimo sandbox, `--help`) složí `docs/` a přes nástroj projektu přečísluje migrace; ručně na ně nesahá nikdo, jen na místa, která sám vypíše k posouzení. `zacni` a `dokonci` commitují přes bránu projektu, pouštěj je na pozadí; dokud `zacni` běží, do `docs/` nepiš. Kde srovnání stojí, řekne `stav`, i po compactu.
+Skript `python3 <plugin_root>/scripts/srovnani.py <stav|zacni|dokonci|zahod> <cwd>` (mimo sandbox, `--help`) složí `docs/` a přes nástroj projektu přečísluje migrace; ručně na ně nesahá nikdo, jen na místa, která vypíše k posouzení. `zacni` a `dokonci` commitují přes bránu projektu, pouštěj je na pozadí (`stav běhu: běží srovnání s hlavní větví`); dokud `zacni` běží, do `docs/` nepiš. Kde srovnání stojí, řekne `stav`, i po compactu.
 
 ## Prompt `srovnani` po konci běhu
 

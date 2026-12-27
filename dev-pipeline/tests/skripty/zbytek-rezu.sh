@@ -3,6 +3,7 @@
 # Pokrývá review 1.6.0 N7 (diakritika, mezery, přidaný a dál upravený soubor, přejmenování, ověření git status) a N8
 # (binární a nad 1 MB netrackované soubory zůstávají ve stromu mimo patch).
 set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../spolecne.sh"
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); skript="$here/../../scripts/zbytek-rezu.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/zbytek-rezu-test.XXXXXX"); trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 pass=0; fail=0

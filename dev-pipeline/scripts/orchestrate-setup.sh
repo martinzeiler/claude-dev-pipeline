@@ -191,11 +191,26 @@ if [ "$srovnani" = 0 ] && ! git show-ref --verify --quiet "refs/heads/$branch"; 
 fi
 # Strop souběžných běhů na tomto počítači (DEV_PIPELINE_BEHU_NA_STROJI, výchozí 1): živé markery v ostatních pracovních složkách
 # téhož repozitáře. Běh, který stojí (zastaveno, čeká na připomínky) nebo skončil, se nepočítá, navázání na vlastní běh se neptá.
+# Zastavení, které se za chvíli obnoví samo („(obnova cronem)“: nepushnutá hlavní větev, výpadek platformy), místo drží dál: po
+# obnově by jinak běžely dva. Limit účtu a odklad nasazení na víc než hodinu místo pouští.
 # Běhy jiných projektů odtud vidět nejsou, stroj před nimi drží jen fronta těžkých příkazů. Srovnání hotové vize se jen ohlásí:
 # lidé na ně čekají a nic velkého nestaví. Od počítání po zápis markeru a handoffu drží setup zámek společný všem složkám
 # (flock na deskriptoru 9, po pádu ho pustí jádro), jinak by dva souběžné starty strop přešly oba.
 strop_behu=${DEV_PIPELINE_BEHU_NA_STROJI:-1}
 case "$strop_behu" in ''|0|*[!0-9]*) strop_behu=1 ;; esac
+stoji_beh() { # $1 = text stavu běhu; 0 = místo ve stropu nedrží
+  case "$1" in [Hh]otovo*) return 0 ;; [Zz]astaveno*) ;; *) return 1 ;; esac
+  case "$1" in *'(obnova cronem)'*) ;; *) return 0 ;; esac
+  case "$1" in *'limit účtu'*) return 0 ;; esac
+  python3 -I -c '
+import datetime, re, sys
+m = re.search(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:\.\d+)?(Z|[+-]\d\d:?\d\d)?", sys.argv[1])
+if not m:
+    sys.exit(1)
+zona = (m.group(1) or "").replace("Z", "+0000").replace(":", "")
+kdy = datetime.datetime.strptime(m.group(0)[:16] + zona, "%Y-%m-%dT%H:%M" + ("%z" if zona else "")).timestamp()
+sys.exit(0 if kdy > datetime.datetime.now().timestamp() + 3600 else 1)' "$1" 2>/dev/null
+}
 if [ "$navazani" = 0 ]; then
   if { exec 9>"$(git rev-parse --git-common-dir)/dev-pipeline-setup.zamek"; } 2>/dev/null; then
     zamceno=1
@@ -214,7 +229,7 @@ sys.exit(1)' || die "v jiné pracovní složce projektu běží setup déle než
     [ "$slozka" -ef "$proj" ] && continue
     [ -f "$slozka/docs/.orchestrator-run" ] || continue
     stav_jineho=$(grep -m1 -iE "$STAV_RE" "$slozka/docs/handoff.md" 2>/dev/null | sed -E 's/^[^:]*:[[:space:]*_]*//')
-    case "$stav_jineho" in [Zz]astaveno*|[Hh]otovo*) continue ;; esac
+    stoji_beh "$stav_jineho" && continue
     behu=$((behu + 1)); bezi="$bezi
 $(jq -r '.slug // "?"' "$slozka/docs/.orchestrator-run" 2>/dev/null) ve složce $slozka (stav běhu: ${stav_jineho:-neuveden})"
   done < <(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')

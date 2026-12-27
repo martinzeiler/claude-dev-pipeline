@@ -47,7 +47,7 @@ export default {
     // Sběr čitelnosti: skript s --text, jen položky od začátku textu, novější řez dřív, místo dohledá agent.
     const s1 = k.jeden('dluh:kolečko:čitelnost'), s2 = k.jeden('dluh:kolečko:čitelnost:2'), so = k.jeden('dluh:kolečko')
     k.agent(s1, 'general-purpose', 'sonnet', 'medium')
-    for (const t of [`python3 ${PLUGIN}/scripts/follow-ups.py ${CWD} --osud oprava --text 'čitelnost:' --json`, 'jejichž text (pole text výstupu) začíná „čitelnost:“', 'Jdi od novějšího řezu ke staršímu', 'rg viditelného textu', 'Položku, jejíž místo nenajdeš, vynech, spočítej v bez_mista', 'prvních nejvýš 40 položek s nalezeným místem', 'dej jim id D1, D2', 'disjunktních množinách souborů', 'nic neopravuješ, nic neškrtáš']) k.obsahuje(s1, t)
+    for (const t of [`python3 ${PLUGIN}/scripts/follow-ups.py ${CWD} --osud oprava --text 'čitelnost:' --json`, 'jejichž text (pole text výstupu) začíná „čitelnost:“', 'Jdi od novějšího řezu ke staršímu', 'rg viditelného textu', 'Položku, jejíž místo nenajdeš, vynech, spočítej v bez_mista', 'prvních nejvýš 40 položek s nalezeným místem', 'dej jim id D1, D2', 'disjunktních množinách souborů', 'i s testy, které opravovaný text drží (rg textu v testech)', 'nic neopravuješ, nic neškrtáš']) k.obsahuje(s1, t)
     k.pole(s1, ['balicky', 'celkem', 'bez_mista', 'bez_mista_radky', 'chyba'], 'sběr čitelnosti')
     const pol = s1 ? s1.schema.properties.balicky.items.properties.polozky.items : {}
     k.ok(pol.required && pol.required.includes('radek') && pol.properties && pol.properties.misto, `položka sběru: ${JSON.stringify(pol.required)}`)
@@ -59,7 +59,7 @@ export default {
     // Várka 1: dva balíčky po souborech, zadání dluhu s místem a větou o zúžení; cizí položka (slovo až uvnitř textu) vyřazená.
     const f1 = k.jeden('fix:kolečko:dluh čitelnost:1'), f2 = k.jeden('fix:kolečko:dluh čitelnost:2')
     k.agent(f1, 'dev-pipeline:fix', 'opus', 'medium'); k.soubezne(f1, f2)
-    for (const t of ['oprav dluh z docs/follow-ups.md', 'tvoje nálezy: D1, D2', `D1: ${C1} [místo: ${MISTO}]`, `D2: ${C2}`, 'Sahej jen do souborů: apps/web/prehled.tsx', 'Položky jsou vady čitelnosti z E2E: oprav je zúžením (text, popisek, formát hodnoty, jednotka, rozložení); novou funkci ani změnu rozhodovací logiky nedělej.', 'vrať v uz_vyreseno_ids', 'Ve follow-ups nic neškrtej']) k.obsahuje(f1, t)
+    for (const t of ['oprav dluh z docs/follow-ups.md', 'tvoje nálezy: D1, D2', `D1: ${C1} [místo: ${MISTO}]`, `D2: ${C2}`, 'Sahej jen do souborů: apps/web/prehled.tsx', 'Test, který opravovaný text drží doslova, a větu PRD nebo scénáře, která ho cituje, srovnej s opravou', 'i když nejsou v seznamu souborů', 'Položky jsou vady čitelnosti z E2E: oprav je zúžením (text, popisek, formát hodnoty, jednotka, rozložení); novou funkci ani změnu rozhodovací logiky nedělej.', 'vrať v uz_vyreseno_ids', 'Ve follow-ups nic neškrtej']) k.obsahuje(f1, t)
     k.obsahuje(f2, 'tvoje nálezy: D3'); k.obsahuje(f2, 'Sahej jen do souborů: apps/web/export.tsx')
     k.ok(!volani.some(x => /^fix:/.test(x.label) && x.prompt.includes('CIZI-248')), 'položka bez začátku „čitelnost:“ nejde do opravy')
     jeLog(/^dluh čitelnost: 1 položek, jejichž text nezačíná „čitelnost:“, vyřazeno/, 'log vyřazení cizí položky')
