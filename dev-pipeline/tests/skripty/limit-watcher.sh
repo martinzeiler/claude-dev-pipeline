@@ -135,6 +135,8 @@ case "${1:-} ${2:-}" in
         else zapis "send $h příkaz: $t"; printf '%s\n' "$t" > "$d/fifo-$h"; fi ;;
     esac ;;
   "terminal create")
+    [ -e "$d/create-selze" ] && exit 1
+    [ -e "$d/create-cesta-selze" ] && ma --worktree "$@" && exit 1
     zapis "terminal create $(arg --worktree "$@")$(ma --keep-open "$@" && echo ' --keep-open') příkaz: $(arg --command "$@")"
     bash "$STUB_BIN/novy-terminal" term_novy; printf '%s\n' "$(arg --command "$@")" > "$d/fifo-term_novy"
     echo '{"result":{"terminal":{"handle":"term_novy"}}}' ;;
@@ -202,7 +204,7 @@ vyckava() { # id účtu [sekund do resetu] → stavový soubor účtů
 hl() { # další argumenty hlídače → $o, $rc, $volani (volání stubu orca)
   o=$(cd "$p" && stub_env env TZ=UTC DEV_PIPELINE_UCTY="$sd/stav-ucty.json" \
       DEV_PIPELINE_HLIDAC_KROK=0.05 DEV_PIPELINE_HLIDAC_KROK_OVERENI=0.1 DEV_PIPELINE_HLIDAC_PAUZA=0 DEV_PIPELINE_HLIDAC_PRUCHODU="${PRUCHODU:-1}" \
-      DEV_PIPELINE_HLIDAC_RESET_S="${RESET_S:-18000}" gtimeout 120 bash "$skript" "$p" --interval "${INTERVAL:-0}" "$@" 2>&1); rc=$?
+      DEV_PIPELINE_HLIDAC_RESET_S="${RESET_S:-18000}" DEV_PIPELINE_HLIDAC_KLID_S="${KLID_S:-0}" gtimeout 120 bash "$skript" "$p" --interval "${INTERVAL:-0}" "$@" 2>&1); rc=$?
   volani=$(cat "$sd/volani" 2>/dev/null)
 }
 # Akce na pozadí za běhu hlídače, navázaná na jeho stav místo na čas: „start“ = hlídač ověřil terminál a hlídá,
@@ -385,6 +387,10 @@ novy terminal-zanikl; : > "$sd/send-selze"; az start umre
 INTERVAL=1 PRUCHODU=3 hl --terminal orca:term_s
 [ $rc -eq 0 ] && printf '%s\n' "$volani" | grep -qxF "terminal create path:$p --keep-open příkaz: cd $p && CLAUDE_CONFIG_DIR=$sd/ucet-b claude --resume sess-hl --dangerously-skip-permissions --autocompact 400k 'pokračuj'" && printf '%s' "$o" | grep -qF 'session běží v novém term_novy' && printf '%s' "$o" | grep -qF 'restart ověřen' && ok || ko "orca-terminal-zanikl: rc=$rc $volani | $o"
 
+# session spuštěná s promptem za „--“ (bot): prompt ani „--“ se nepřenesou
+novy prompt-za-pomlckami; jq '.claude_args = "claude --dangerously-skip-permissions --effort xhigh --plugin-dir /neni/Application Support/orca-agent-view -- /dev-pipeline:orchestrate docs/vize/v.md"' "$p/docs/.orchestrator-run" > "$sd/m" && mv "$sd/m" "$p/docs/.orchestrator-run"
+limit rate_limit "$HLASKA"; hl
+[ "$(cat "$sd/claude")" = "účet=$sd/ucet-b argumenty=--resume sess-hl --dangerously-skip-permissions --effort xhigh pokračuj" ] && ok || ko "orca-prompt-za-pomlckami: $(cat "$sd/claude" 2>&1) | $o"
 # přepínače z claude_args: program, --resume s hodnotou, --continue a prompt nejdou dál; hodnota přepínače ano
 novy argumenty; jq '.claude_args = "/opt/x/claude --resume stare-id -c --model fable --permission-mode=plan --dangerously-skip-permissions dokonči to"' "$p/docs/.orchestrator-run" > "$sd/m" && mv "$sd/m" "$p/docs/.orchestrator-run"
 limit rate_limit "$HLASKA"; hl --terminal orca:term_s
@@ -777,6 +783,39 @@ printf '%s\n' "$(( $(date +%s) - 1500 ))" > "$p/docs/.hlidac"; bz
 printf '%s\n' "$(( $(date +%s) - 600 ))" > "$p/docs/.hlidac"; bz; [ $rc -eq 1 ] && [ "$o" = 'hlídač limitu: neběží (razítko před 10 min)' ] && ok || ko "bezi-prave-10-min: rc=$rc $o"
 echo 'včera' > "$p/docs/.hlidac"; bz; [ $rc -eq 1 ] && [ "$o" = 'hlídač limitu: neběží' ] && ok || ko "bezi-necitelne: rc=$rc $o"
 [ ! -e "$sd/volani" ] && ok || ko "bezi-nic-nespousti: $(cat "$sd/volani")"
+
+# --spust: hlídač v novém terminálu Orcy začne hlídat; běžící nechá být; razítko mrtvého procesu mu nebrání
+spust() { hl --spust "$@"; hpid=$(sed -n 's/^pid=//p' "$p/docs/.hlidac" 2>/dev/null); [ -z "$hpid" ] || echo "$hpid" >> "$tmp/procesy"; }
+novy spust; printf '%s\npid=%s\n' "$(date +%s)" 999999 > "$p/docs/.hlidac"; PRUCHODU=0 INTERVAL=60 spust --ucty id-a,id-b
+[ $rc -eq 0 ] && [ "$o" = "hlídač limitu: spuštěn (pid $hpid)" ] && kill -0 "$hpid" 2>/dev/null && ok || ko "spust-spusten: rc=$rc pid=$hpid $o"
+[ "$volani" = "terminal create path:$p --keep-open příkaz: bash $skript $p --ucty id-a,id-b --cekej 60 && orca terminal close --terminal \"\$ORCA_TERMINAL_HANDLE\" --tab" ] && ok || ko "spust-prikaz: $volani"
+rm -f "$sd/volani"; prvni=$hpid; spust
+[ $rc -eq 0 ] && [ "$o" = "hlídač limitu: běží (pid $prvni)" ] && [ ! -e "$sd/volani" ] && ok || ko "spust-bezi: rc=$rc $o $volani"
+zabij "$prvni"
+# limit zapsaný před spuštěním: hlídač spuštěný hookem ho vyřídí a session přepne na další účet
+novy spust-limit; limit rate_limit "$HLASKA"; PRUCHODU=1 INTERVAL=60 spust
+i=0; while [ ! -s "$sd/claude" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+[ $rc -eq 0 ] && grep -qF "účet=$sd/ucet-b argumenty=--resume sess-hl" "$sd/claude" && ok || ko "spust-prepne: rc=$rc $o $(cat "$sd/claude" "$p/docs/.hlidac.log" 2>/dev/null)"
+[ -z "$hpid" ] || zabij "$hpid"
+# čerstvý záznam limitu patří Orce: hlídač do konce klidu nezasáhne, potom ano
+novy klid; limit rate_limit "$HLASKA"; KLID_S=60 hl
+[ $rc -eq 0 ] && [ ! -e "$sd/claude" ] && ! grep -q '^send' "$sd/volani" 2>/dev/null && ok || ko "klid-nezasahne: rc=$rc $o $volani"
+novy klid-potom; limit rate_limit "$HLASKA"; KLID_S=2 PRUCHODU=2 hl
+[ $rc -eq 0 ] && grep -qF "účet=$sd/ucet-b" "$sd/claude" && ok || ko "klid-potom: rc=$rc $o $volani"
+# --cekej: marker nese zaniklý proces (session přesouvá Orca), nový proces ho za chvíli přepíše; bez --cekej kód 2 hned
+novy cekej; stary=$pid; proces term_s; novy_pid=$pid; zabij "$stary"; marker_pid "$stary"
+hl; [ $rc -eq 2 ] && printf '%s' "$o" | grep -qF 'terminál session nejde určit' && ok || ko "cekej-bez: rc=$rc $o"
+( sleep 1; marker_pid "$novy_pid" ) & hl --cekej 100
+[ $rc -eq 0 ] && printf '%s' "$o" | grep -qF 'Hlídám session v terminálu Orcy term_s' && ok || ko "cekej-nasel: rc=$rc $o"
+marker_pid "$stary"; hl --cekej 2; [ $rc -eq 2 ] && ok || ko "cekej-vycerpan: rc=$rc $o"
+# projekt, který Orca podle cesty nezná: druhý pokus bez selektoru; bez terminálu a bez běhu kód 1 s důvodem
+novy spust-podslozka; : > "$sd/create-cesta-selze"; PRUCHODU=0 INTERVAL=60 spust
+[ $rc -eq 0 ] && [ "$volani" = "terminal create  --keep-open příkaz: bash $skript $p --cekej 60 && orca terminal close --terminal \"\$ORCA_TERMINAL_HANDLE\" --tab" ] && ok || ko "spust-bez-selektoru: rc=$rc $o $volani"
+[ -z "$hpid" ] || zabij "$hpid"
+novy spust-selze; : > "$sd/create-selze"; spust
+[ $rc -eq 1 ] && [ "$(printf '%s\n' "$o" | tail -1)" = 'hlídač limitu: nespuštěn (orca terminal create neprošel)' ] && grep -qF 'nespustil' "$p/docs/.hlidac.log" && ok || ko "spust-selze: rc=$rc $o"
+rm -f "$sd/create-selze" "$p/docs/.orchestrator-run"; spust
+[ $rc -eq 1 ] && [ "$(printf '%s\n' "$o" | tail -1)" = 'hlídač limitu: nespuštěn (v projektu není docs/.orchestrator-run)' ] && ok || ko "spust-bez-behu: rc=$rc $o"
 # neznámá volba, složka, která není, a --terminal s neznámým ovladačem končí kódem 2
 o=$(bash "$skript" "$p" --neni 2>&1); [ $? -eq 2 ] && ok || ko "volba-neznama: $o"
 o=$(bash "$skript" "$T/neni/slozka" 2>&1); [ $? -eq 2 ] && printf '%s' "$o" | grep -qF 'neexistuje' && ok || ko "slozka-neni: $o"

@@ -40,7 +40,7 @@
 #   7. vypíše mapu sekcí vize (řádky) pro orchestrátora, stav nastavení Claude Code, na kterém běh závisí
 #      (autoContinueAtUsageLimit, zápis do ~/dev-pipeline-feedback.md ze sandboxu; autocompact jen jako informace,
 #      varuje nad 400k; do ~/.claude nezapisuje, jen hlásí), varování o velikosti souborů a řádek
-#      „hlídač limitu: bash <plugin_root>/scripts/limit-watcher.sh <cwd>“ (příkaz hlídače limitu účtu pro tento běh).
+#      „hlídač limitu: …“ (jestli se při vyčerpaném limitu účtu spustí sám).
 # Návratové kódy: 0 ok · 2 chybí předpoklad (zpráva na stderr) · 3 vize nemá sekci Plán řezů (u --udrzba nenastane).
 # Poslední řádek stdout je vždy „hotovo: rc=<kód>“ (úspěch, die, kód 3 i neočekávaný konec): orchestrátor pouští setup
 # samotný na pozadí a výsledek čte odtud; notifikace úlohy nese kód posledního členu složeného příkazu, ne skriptu.
@@ -617,9 +617,10 @@ if [ -f turbo.json ] && ! grep -qE '"envMode"[[:space:]]*:[[:space:]]*"loose"' t
     [ -n "$nepropousti" ] && echo "varování: turbo.json nepropouští $nepropousti (turbo 2 předává úlohám jen deklarované proměnné), takže strop forků z fronty těžkých příkazů se k vitestu nedostane a suita poběží s plným počtem workerů; doplň $nepropousti do \"globalPassThroughEnv\" v turbo.json (Vitest 3 čte VITEST_MAX_FORKS, Vitest 4 VITEST_MAX_WORKERS)"
   fi
 fi
-# Hlídač limitu účtu běží mimo session (spouští ho bot nebo člověk v jiném terminálu); orchestrátor řádek předá dál.
-plugin_root=$(cd "$here/.." && pwd)
-uv() { case "$1" in *[!A-Za-z0-9_@%+=:,./-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; *) printf '%s' "$1" ;; esac; }
-echo "hlídač limitu: bash $(uv "$plugin_root/scripts/limit-watcher.sh") $(uv "$proj")"
+# Hlídač limitu účtu spouští hook on-stop-failure.sh při prvním vyčerpaném limitu (tytéž podmínky jako tam).
+nespusti=""
+if [ "${DEV_PIPELINE_HLIDAC:-}" = ne ]; then nespusti="DEV_PIPELINE_HLIDAC=ne"; elif [ -z "${ORCA_TERMINAL_HANDLE:-}" ]; then nespusti="session neběží v terminálu Orcy"; fi
+if [ -n "$nespusti" ]; then echo "hlídač limitu: nespustí se ($nespusti), vyčerpaný limit účtu běh zastaví do resetu"
+else echo "hlídač limitu: spustí se sám při prvním vyčerpaném limitu účtu"; fi
 echo "marker: docs/.orchestrator-run (session $sid, start $started)"
 exit $rc   # řádek „hotovo: rc=…“ tiskne konec() při výstupu

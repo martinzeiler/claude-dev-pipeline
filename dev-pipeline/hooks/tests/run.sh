@@ -954,6 +954,23 @@ mkdir -p "$tmp/sf-bez/docs"; o=$(sfrun "$(sf $SID rate_limit '' "$HLASKA")" "$tm
 [ $rc -eq 0 ] && [ -z "$o" ] && [ ! -e "$tmp/sf-bez/docs/.limit" ] && ok || ko "sf-bez-markeru: rc=$rc"
 o=$(sfrun 'nejde o json'); rc=$?; [ $rc -eq 0 ] && [ ! -e "$proj/docs/.limit" ] && ok || ko "sf-necitelny-vstup: rc=$rc $o"
 jq -e '.hooks.StopFailure[0].hooks[0].command | endswith("/hooks/on-stop-failure.sh\"")' "$hooks/hooks.json" > /dev/null && ok || ko "sf-hooks-json"
+# limit účtu session běhu v terminálu Orcy spustí hlídač (stub orca zapíše založení terminálu); mimo Orcu, s vypínačem, u jiné chyby
+# a v cizí session nic
+mkdir -p "$tmp/orca-bin"; printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 1\n' "$tmp/orca-volani" > "$tmp/orca-bin/orca"; chmod +x "$tmp/orca-bin/orca"
+sforca() { # vstup [proměnná=hodnota…] → počet pokusů o terminál hlídače (první pokus s cestou projektu, druhý bez ní)
+  local v=$1 i=0; shift; rm -f "$tmp/orca-volani" "$proj/docs/.limit" "$proj/docs/.hlidac.log"
+  printf '%s' "$v" | env PATH="$tmp/orca-bin:$PATH" CLAUDE_CONFIG_DIR="$tmp/ucet a" CLAUDE_PROJECT_DIR="$proj" "$@" bash "$hooks/on-stop-failure.sh"
+  while [ $i -lt "${CEKEJ:-10}" ] && ! command grep -q 'nespustil' "$proj/docs/.hlidac.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  volani=$(cat "$tmp/orca-volani" 2>/dev/null)
+}
+CEKEJ=100 sforca "$(sf $SID rate_limit '' "$HLASKA")" ORCA_TERMINAL_HANDLE=term_t
+printf '%s\n' "$volani" | head -1 | grep -qF "terminal create --worktree path:$proj --title hlídač limitu --keep-open --json --command bash " && printf '%s\n' "$volani" | head -1 | grep -qF "limit-watcher.sh $proj --cekej 60 && orca terminal close " \
+  && [ "$(printf '%s\n' "$volani" | wc -l | tr -d ' ')" = 2 ] && [ -f "$proj/docs/.limit" ] && ok || ko "sf-hlidac-spusten: $volani $(cat "$proj/docs/.hlidac.log" 2>/dev/null)"
+sforca "$(sf $SID rate_limit '' "$HLASKA")"; [ -z "$volani" ] && [ -f "$proj/docs/.limit" ] && ok || ko "sf-hlidac-mimo-orcu: $volani"
+sforca "$(sf $SID rate_limit '' "$HLASKA")" ORCA_TERMINAL_HANDLE=term_t DEV_PIPELINE_HLIDAC=ne; [ -z "$volani" ] && ok || ko "sf-hlidac-vypnuty: $volani"
+sforca "$(sf $SID server_error overloaded '')" ORCA_TERMINAL_HANDLE=term_t; [ -z "$volani" ] && ok || ko "sf-hlidac-jina-chyba: $volani"
+sforca "$(sf $OTHER rate_limit '' "$HLASKA")" ORCA_TERMINAL_HANDLE=term_t; [ -z "$volani" ] && ok || ko "sf-hlidac-cizi-session: $volani"
+rm -f "$proj/docs/.limit" "$proj/docs/.hlidac.log"
 # --- převzetí běhu po změně session: cizí session dostane pokyn, tentýž proces claude s jiným ID běh převezme sám
 cp "$tmp/marker" "$proj/docs/.orchestrator-run"; rm -f "$proj/docs/.kontext.jsonl"
 handoff_s() { printf '# Běh vize test\nstav běhu: běží workflow blok-stavby řez 01\nbranch: vize/test · vize: docs/vize/test.md · start: 2026-09-16\nsession: %s\n\n| řez | stav |\n' "$SID" > "$proj/docs/handoff.md"; }

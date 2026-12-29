@@ -1,21 +1,26 @@
 #!/usr/bin/env bash
-# dev-pipeline limit-watcher: hlídač limitu účtu. Běží mimo session běhu (spouští ho bot nebo člověk v jiném terminálu),
+# dev-pipeline limit-watcher: hlídač limitu účtu. Běží mimo session běhu (spouští ho hook StopFailure při prvním vyčerpaném
+# limitu účtu, nebo člověk v jiném terminálu),
 # model nevolá. Když session běhu narazí na vyčerpaný limit účtu, přepne ji na další účet a pustí dál; když žádný
 # použitelný účet není, dá vědět do Slacku a po resetu limitu session nakopne.
 #
 #   limit-watcher.sh <cwd> [--terminal orca:<handle> | tmux:<session>] [--ucty <id,…>] [--slack <kanál nebo vlákno>]
-#                          [--interval 60] [--zkouska]
+#                          [--interval 60] [--cekej <pokusů>] [--zkouska]
+#                                      --cekej: když terminál session při startu nejde určit, zkouší to znovu po sekundě
 #   limit-watcher.sh <cwd> --bezi      nic nespouští: podle razítka docs/.hlidac vypíše „hlídač limitu: běží (razítko před
 #                                      N s)“ a skončí 0 (razítko mladší 10 minut), jinak „hlídač limitu: neběží“ nebo
 #                                      „hlídač limitu: neběží (razítko před N min)“ a skončí 1
+#   limit-watcher.sh <cwd> --spust [--ucty …] [--slack …]   když nad projektem hlídač neběží (proces z razítka nežije),
+#                                      založí mu v Orce vlastní terminál a počká, až začne hlídat. Poslední řádek „hlídač
+#                                      limitu: běží (pid N)“ nebo „hlídač limitu: spuštěn (pid N)“ a kód 0, jinak
+#                                      „hlídač limitu: nespuštěn (důvod)“ a kód 1. Volá ho hook on-stop-failure.sh.
 #   limit-watcher.sh --je-limit < text kód 0, když text nese hlášku vyčerpaného limitu, jinak 1 (tutéž funkci volá smyčka
 #                                      ovladače tmux)
 #   limit-watcher.sh [session] [interval-s]   starší tvar: tmux session (výchozí pipeline) v aktuálním adresáři, interval 300
 #
-# Spuštění botem z Orcy: terminál založený z workeru Orcy zaniká s koncem workeru, hlídač proto potřebuje --keep-open:
-#   orca terminal create --worktree path:<cwd> --title "hlídač limitu" --keep-open \
-#     --command "bash <plugin_root>/scripts/limit-watcher.sh <cwd> --ucty <id,…> --slack <kanál nebo vlákno>"
-# (příkaz hlídače vypisuje setup běhu na řádku „hlídač limitu:“). Člověk ho pustí v jiném terminálu Orcy, než je session.
+# Terminál založený z workeru Orcy zaniká s koncem workeru, --spust proto předává --keep-open. Příkaz v terminálu končí
+# zavřením vlastní záložky: po konci běhu zmizí, po chybě zůstane s hláškou. Člověk pustí hlídač přes --spust, nebo přímo
+# v jiném terminálu Orcy, než je session.
 #
 # Ovladač orca: (terminál Orcy). Pravidlo pro každý zásah: session se přerušuje, restartuje nebo nakopává jen s kladným
 # důkazem, že stojí na limitu a že cílový terminál je její. V pochybnosti hlídač nic neposílá a dá vědět (log, Slack):
@@ -46,7 +51,8 @@
 #      dostává s každým tahem cronu nový záznam.
 #   3. Účet, pod kterým session běží (config_dir z docs/.limit nebo z markeru), zapíše jako vyčerpaný do stavového souboru
 #      ~/.claude/dev-pipeline-ucty.json (DEV_PIPELINE_UCTY ho přesměruje; zápis pod zámkem): čas vyčerpání a čas resetu
-#      z hlášky, jinak 5 h. Další účet bere v pořadí z --ucty (id nebo e-mail z `orca account list --agent claude`,
+#      z hlášky, jinak 5 h. Prvních 30 s od záznamu limitu nezasahuje: session bez práce na pozadí v té době přesune Orca
+#      sama a hlídač by jí psal do terminálu, který zrovna zaniká. Další účet bere v pořadí z --ucty (id nebo e-mail z `orca account list --agent claude`,
 #      system = přihlášení mimo Orcu; výchozí pořadí z Orcy, system poslední), účet právě vybraný v Orce ale první: Orca
 #      s automatickým přepínáním volí sama a dvě volby by se přetahovaly. Session s cronem nebo s blokem na pozadí Orca
 #      nepřesune (vede ji jako pracující), proto běh přepíná hlídač. Přeskočí účty ve vyčkávání, účty, jejichž
@@ -93,7 +99,7 @@
 # nad týmž projektem se podle něj nespustí. Čekání z razítka přebírá nový hlídač jen pro tutéž session; novější záznam
 # limitu téže session čekání ruší a vyřídí se jako nový.
 # Prahy jdou změnit prostředím: DEV_PIPELINE_HLIDAC_PRACE_S (600), DEV_PIPELINE_HLIDAC_POKUSU (5),
-# DEV_PIPELINE_HLIDAC_DLOUHY (300), DEV_PIPELINE_HLIDAC_NASAZENI_S (1800).
+# DEV_PIPELINE_HLIDAC_DLOUHY (300), DEV_PIPELINE_HLIDAC_NASAZENI_S (1800), DEV_PIPELINE_HLIDAC_KLID_S (30).
 set -uo pipefail
 
 # Hlášky vyčerpaného limitu: „You've hit your weekly limit · resets …“, „You've hit your limit · resets …“,
@@ -105,7 +111,7 @@ je_limit() { grep -Eqi "$LIMIT_PATTERN"; }   # text na stdin
 
 if [ "${1:-}" = "--je-limit" ]; then je_limit; exit $?; fi
 
-CWD=""; TERMINAL=""; UCTY=""; SLACK=""; INTERVAL=""; ZKOUSKA=0; BEZI=0; P1=""; P2=""; POZIC=0
+CWD=""; TERMINAL=""; UCTY=""; SLACK=""; INTERVAL=""; ZKOUSKA=0; BEZI=0; SPUST=0; CEKEJ=0; P1=""; P2=""; POZIC=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --terminal) TERMINAL=${2:-}; shift ;;
@@ -114,6 +120,8 @@ while [ $# -gt 0 ]; do
     --interval) INTERVAL=${2:-}; shift ;;
     --zkouska) ZKOUSKA=1 ;;
     --bezi) BEZI=1 ;;
+    --spust) SPUST=1 ;;
+    --cekej) CEKEJ=${2:-}; shift ;;
     -h|--help) awk 'NR > 1 && /^set /{exit} NR > 1' "$0"; exit 0 ;;
     --*) echo "limit-watcher: neznámá volba $1" >&2; exit 2 ;;
     *) POZIC=$((POZIC + 1)); if [ "$POZIC" = 1 ]; then P1=$1; elif [ "$POZIC" = 2 ]; then P2=$1; else echo "limit-watcher: nadbytečný argument $1" >&2; exit 2; fi ;;
@@ -130,6 +138,8 @@ else
   CWD=.; TERMINAL=${TERMINAL:-tmux:${P1:-pipeline}}; INTERVAL=${INTERVAL:-${P2:-300}}
 fi
 case "$INTERVAL" in ''|*[!0-9.]*) echo "limit-watcher: interval čeká sekundy, dostal ${INTERVAL}" >&2; exit 2 ;; esac
+JA=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/limit-watcher.sh   # před cd: cesta ke skriptu smí být relativní
+case "$CEKEJ" in ''|*[!0-9]*) echo "limit-watcher: --cekej čeká celé číslo, dostal ${CEKEJ}" >&2; exit 2 ;; esac
 cd "$CWD" || { echo "limit-watcher: nelze vstoupit do $CWD" >&2; exit 2; }
 PROJ=$(pwd)
 
@@ -166,13 +176,19 @@ razitko() {
   } > "$RAZITKO" 2>/dev/null
   return 0
 }
+# PID živého hlídače z razítka; bez něj kód 1 (razítko po pádu nebo restartu stroje zůstává, PID mohl dostat jiný proces).
+zivy_hlidac() {
+  local pid
+  pid=$(sed -n 's/^pid=\([0-9][0-9]*\)$/\1/p' "$RAZITKO" 2>/dev/null | head -1)
+  [ -n "$pid" ] && [ "$pid" != "$$" ] && kill -0 "$pid" 2>/dev/null || return 1
+  case "$(ps -o args= -p "$pid" 2>/dev/null)" in *limit-watcher*) printf '%s' "$pid" ;; *) return 1 ;; esac
+}
 # Stav po předchozím hlídači a pojistka proti druhému hlídači nad týmž projektem.
 nacti_razitko() {
-  local l pid=""
+  local l pid
   [ -f "$RAZITKO" ] || return 0
   while IFS= read -r l || [ -n "$l" ]; do
     case "$l" in
-      pid=*) pid=${l#pid=} ;;
       limit=*) VYR_LIMIT=${l#limit=} ;;
       text=*) VYR_TEXT=${l#text=} ;;
       ceka_do=*) CEKA_DO=${l#ceka_do=}; case "$CEKA_DO" in ''|*[!0-9]*) CEKA_DO=0 ;; esac ;;
@@ -181,8 +197,7 @@ nacti_razitko() {
       nevyrizen=*) P_SID=${l#nevyrizen=}; P_OZNAMEN=1 ;;
     esac
   done < "$RAZITKO"
-  case "$pid" in ''|*[!0-9]*) return 0 ;; esac
-  if [ "$pid" != "$$" ] && kill -0 "$pid" 2>/dev/null && ps -o args= -p "$pid" 2>/dev/null | grep -q 'limit-watcher'; then
+  if pid=$(zivy_hlidac); then
     echo "limit-watcher: nad $PROJ už hlídač běží (pid $pid), druhý nespouštím" >&2; exit 3
   fi
 }
@@ -231,6 +246,7 @@ POKUSU=${DEV_PIPELINE_HLIDAC_POKUSU:-5}                # neúspěšných ověře
 PRACE_S=${DEV_PIPELINE_HLIDAC_PRACE_S:-600}            # s běžícího tahu bez postupu session, než dá vědět
 DLOUHY=${DEV_PIPELINE_HLIDAC_DLOUHY:-300}              # s mezi ověřeními nevyřízeného záznamu poté, co dal vědět
 NASAZENI_S=${DEV_PIPELINE_HLIDAC_NASAZENI_S:-1800}     # s, po které od založení docs/.deploy-unlocked odkládá restart
+KLID=${DEV_PIPELINE_HLIDAC_KLID_S:-30}                 # s od záznamu limitu, po které nechává přesun session na Orce
 if [ "$ZKOUSKA" = 1 ]; then UCTY_STAV=${DEV_PIPELINE_UCTY:-${TMPDIR:-/tmp}/dev-pipeline-ucty-zkouska.json}
 else UCTY_STAV=${DEV_PIPELINE_UCTY:-$HOME/.claude/dev-pipeline-ucty.json}; fi
 T_ZADANY=${TERMINAL#orca:}; T_HANDLE=""; T_PID=""; T_KOREN=""; T_SEZNAM=""; T_MAPA=""; T_ZKRACEN=""; VLASTNI=""
@@ -245,6 +261,23 @@ m() { jq -r "$1 // empty" docs/.orchestrator-run 2>/dev/null; }
 fyz() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
 # Uvozovky podle bajtů: v UTF-8 locale patří do rozsahu a-z i písmena s diakritikou a výsledek by závisel na stroji.
 uv() { local LC_ALL=C; case "$1" in *[!A-Za-z0-9_@%+=:,./-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;; '') printf "''" ;; *) printf '%s' "$1" ;; esac; }
+
+if [ "$SPUST" = 1 ]; then
+  nespusten() { log "hlídač se nespustil: $1"; echo "hlídač limitu: nespuštěn ($1)"; exit 1; }
+  if pid=$(zivy_hlidac); then echo "hlídač limitu: běží (pid $pid)"; exit 0; fi
+  [ -f docs/.orchestrator-run ] || nespusten "v projektu není docs/.orchestrator-run"
+  command -v orca >/dev/null 2>&1 || nespusten "příkaz orca není na PATH"
+  zaloz() { orca terminal create "$@" --title "hlídač limitu" --keep-open --json \
+    --command "bash $(uv "$JA") $(uv "$PROJ")${UCTY:+ --ucty $(uv "$UCTY")}${SLACK:+ --slack $(uv "$SLACK")} --cekej 60 && orca terminal close --terminal \"\$ORCA_TERMINAL_HANDLE\" --tab" >/dev/null 2>&1; }
+  # projekt v podsložce Orca podle cesty nezná: bez selektoru bere worktree terminálu, ze kterého se volá
+  zaloz --worktree "path:$PROJ" || zaloz || nespusten "orca terminal create neprošel"
+  i=0
+  while [ "$i" -lt 60 ]; do
+    if pid=$(zivy_hlidac); then echo "hlídač limitu: spuštěn (pid $pid)"; exit 0; fi
+    sleep "${DEV_PIPELINE_HLIDAC_KROK:-1}"; i=$((i + 1))
+  done
+  nespusten "terminál založen, hlídač v něm nezačal hlídat; důvod ukazuje terminál"
+fi
 stav_behu() { grep -m1 -iE '^[*_[:space:]]*stav běhu[*_[:space:]]*:' docs/handoff.md 2>/dev/null | sed -E 's/[[:space:]]+$//'; }
 
 # Vykreslená obrazovka terminálu session. Selže, když ji Orca nevrátí: pole source jiné než screen znamená proud výstupu
@@ -553,6 +586,7 @@ argumenty_claude() {
     if [ "$slozka" = 1 ]; then slozka=0; case "$w" in -*) ;; *) [ -d "$w" ] && out="$out --plugin-dir $(uv "$w")"; continue ;; esac; fi
     if [ "$preskoc" = 1 ]; then preskoc=0; case "$w" in -*) ;; *) continue ;; esac; fi
     case "$w" in
+      --) break ;;   # za „--“ je jen počáteční prompt (session spuštěná botem)
       --resume|-r|--session-id) preskoc=1; hodnota=0; zacalo=1 ;;
       --resume=*|--session-id=*|--continue|-c|--fork-session|-p|--print) hodnota=0; zacalo=1 ;;
       --plugin-dir) slozka=1; hodnota=0; zacalo=1 ;;
@@ -952,10 +986,14 @@ Hláška byla na obrazovce už při startu hlídače."
 command -v orca >/dev/null 2>&1 || die "příkaz orca není na PATH (ovladač orca:); pro tmux předej --terminal tmux:<session>"
 [ -f docs/.orchestrator-run ] || die "v $PROJ není docs/.orchestrator-run, běh vize tu neběží"
 nacti_razitko
-if ! over_terminal; then
+# Hlídač spuštěný hookem startuje ve chvíli, kdy session možná zrovna přesouvá Orca: marker nese PID zaniklého procesu,
+# dokud ho nová session nepřepíše. Razítko píše hned, ať druhý pokus o spuštění pozná, že tu hlídač už je.
+[ "$CEKEJ" = 0 ] || razitko
+while ! over_terminal; do
+  if [ "$CEKEJ" -gt 0 ]; then CEKEJ=$((CEKEJ - 1)); sleep "$KROK"; continue; fi
   oznam "hlídač limitu se nespustil: terminál session nejde určit" "důvod: ${DUVOD}"
   die "terminál session nejde určit: ${DUVOD}"
-fi
+done
 if [ -n "$T_ZADANY" ] && [ "$T_ZADANY" != "$T_HANDLE" ]; then
   oznam "hlídač limitu se nespustil: proces claude z markeru běží pod terminálem ${T_HANDLE}, ne pod zadaným ${T_ZADANY}"
   die "proces claude z markeru běží pod terminálem ${T_HANDLE}, ne pod zadaným ${T_ZADANY}"
@@ -1005,6 +1043,7 @@ TEXT_START=$(hlaska_obrazovky "$(orca_obrazovka 2>/dev/null)")
 log "Hlídám session v terminálu Orcy ${T_HANDLE} (projekt ${PROJ}, interval ${INTERVAL}s${SLACK:+, Slack ${SLACK}}). Konec: Ctrl+C nebo docs/.vize-done."
 pruchod=0; neoveren_pid=""
 while true; do
+  pauza=$INTERVAL
   if [ -f docs/.vize-done ] && [ ! -f docs/.orchestrator-run ]; then
     log "Běh je dokončený (.vize-done bez .orchestrator-run) — končím."
     exit 0
@@ -1019,7 +1058,8 @@ while true; do
     if [ "$CEKA_DO" -gt 0 ]; then
       [ "$(ted)" -ge "$CEKA_DO" ] && po_cekani
     elif zaznam_limitu; then
-      posud 0
+      stari=$(cas_zaznamu "$L_AT"); case "$stari" in ''|*[!0-9]*) stari=$KLID ;; *) stari=$(( $(ted) - stari )) ;; esac
+      if [ "$stari" -lt "$KLID" ]; then pauza=$((KLID - stari)); else posud 0; fi
     else
       zaloha_obrazovky
     fi
@@ -1027,5 +1067,5 @@ while true; do
   fi
   pruchod=$((pruchod + 1))
   [ "$PRUCHODU" -gt 0 ] && [ "$pruchod" -ge "$PRUCHODU" ] && exit 0
-  sleep "$INTERVAL"
+  sleep "$pauza"
 done

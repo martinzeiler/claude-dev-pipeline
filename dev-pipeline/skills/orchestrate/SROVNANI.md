@@ -6,7 +6,7 @@ Skript `python3 <plugin_root>/scripts/srovnani.py <stav|zacni|dokonci|zahod> <cw
 
 ## Prompt `srovnani` po konci běhu
 
-Místo Setupu skillu: `bash <plugin_root>/scripts/orchestrate-setup.sh --srovnani` samotný na pozadí, pak přečti handoff a z vize Cíle a Rozhodnutí, založ cron a ověř hlídač limitu (bod 7). Stálé args zůstaly na disku. Pak `stav`: `nic` → krok 7 `FINALE.md`, `neovereno` → ověření, jinak Postup.
+Místo Setupu skillu: `bash <plugin_root>/scripts/orchestrate-setup.sh --srovnani` samotný na pozadí, pak přečti handoff a z vize Cíle a Rozhodnutí, založ cron (bod 7). Stálé args zůstaly na disku. Pak `stav`: `nic` → krok 7 `FINALE.md`, `neovereno` → ověření, jinak Postup.
 
 ## Postup
 

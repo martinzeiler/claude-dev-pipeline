@@ -206,14 +206,14 @@ jq 'del(.start_commit)' "$r/docs/.orchestrator-run" > "$r/m.json" && mv "$r/m.js
 [ $rc -eq 0 ] && [ -z "$(m .start_commit)" ] && printf '%s' "$o" | grep -qF 'pozor: start běhu se nepodařilo určit' && ok || ko "start-commit-neurcen: rc=$rc marker=$(m .start_commit) $o"
 
 # hlídač limitu účtu: marker nese claude_args, claude_pid a config_dir ze souboru identity; docs/.limit, docs/.hlidac
-# a docs/.hlidac.log jsou v .gitignore a čistý strom neruší; setup vypíše příkaz hlídače
+# a docs/.hlidac.log jsou v .gitignore a čistý strom neruší; setup řekne, jestli se hlídač při limitu spustí sám
 novy_repo hlidac
 jq -n '{session_id:"sess-setup", at:"2026-12-17T08:00:00Z", claude_args:"claude --dangerously-skip-permissions --autocompact 400k", claude_pid:4242, config_dir:"/ucty/druhy ucet/home"}' > "$r/docs/.orchestrator-session"
 echo '{}' > "$r/docs/.limit"; date +%s > "$r/docs/.hlidac"; echo x > "$r/docs/.hlidac.log"; setup
 [ $rc -eq 0 ] && [ "$(jq -c '[.claude_args, .claude_pid, .config_dir]' "$r/docs/.orchestrator-run")" = '["claude --dangerously-skip-permissions --autocompact 400k",4242,"/ucty/druhy ucet/home"]' ] && ok || ko "hlidac-marker: rc=$rc $(cat "$r/docs/.orchestrator-run") $o"
 for e in docs/.limit docs/.hlidac docs/.hlidac.log; do grep -qxF "$e" "$r/.gitignore" && ok || ko "hlidac-gitignore: $e"; done
 [ -z "$(git -C "$r" status --porcelain)" ] && [ -f "$r/docs/.hlidac.log" ] && ok || ko "hlidac-cisty-strom: $(git -C "$r" status --porcelain)"
-printf '%s\n' "$o" | grep -qxF "hlídač limitu: bash $plugin/scripts/limit-watcher.sh $(cd "$r" && pwd -P)" && ok || ko "hlidac-radek: $(printf '%s\n' "$o" | grep 'hlídač')"
+printf '%s\n' "$o" | grep -qxF 'hlídač limitu: nespustí se (session neběží v terminálu Orcy), vyčerpaný limit účtu běh zastaví do resetu' && ok || ko "hlidac-radek-mimo-orcu: $(printf '%s\n' "$o" | grep 'hlídač')"
 printf '%s' "$o" | grep -qF 'nastavení: autocompact 400k (claude --autocompact)' && ok || ko "hlidac-autocompact-z-identity: $o"
 # práh jen v nastavení projektu (session z Orcy přepínač nemá): platí před uživatelským; dřív setup hlásil „autocompact CHYBÍ“
 setup_bez_prahu() { o=$(cd "$r" && env -u CLAUDE_PID -u CLAUDE_CODE_AUTO_COMPACT_WINDOW HOME="$tmp/home" CLAUDE_CONFIG_DIR="$tmp/cfg" bash "$plugin/scripts/orchestrate-setup.sh" docs/vize/v.md 2>&1); rc=$?; }
@@ -230,9 +230,11 @@ printf '%s\n' "$o" | grep '^nastaveni_chybi:' | grep -q 'autocompact (spusť cla
 # identita ze starší verze hooku (jen session_id): pole v markeru jsou, PID null
 novy_repo hlidac-stara-identita; setup
 [ "$(jq -c '[.claude_args, .claude_pid, .config_dir]' "$r/docs/.orchestrator-run")" = '["",null,""]' ] && ok || ko "hlidac-marker-bez-identity: $(cat "$r/docs/.orchestrator-run")"
-# cesta projektu s mezerou jde do příkazu hlídače v uvozovkách
-novy_repo "s mezerou"; setup
-[ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF "hlídač limitu: bash $plugin/scripts/limit-watcher.sh '$(cd "$r" && pwd -P)'" && ok || ko "hlidac-radek-mezera: rc=$rc $(printf '%s\n' "$o" | grep 'hlídač')"
+# v terminálu Orcy (a v cestě s mezerou) se hlídač spustí sám, s DEV_PIPELINE_HLIDAC=ne ne
+novy_repo "s mezerou"; ORCA_TERMINAL_HANDLE=term_t setup
+[ $rc -eq 0 ] && printf '%s\n' "$o" | grep -qxF 'hlídač limitu: spustí se sám při prvním vyčerpaném limitu účtu' && ok || ko "hlidac-radek-orca: rc=$rc $(printf '%s\n' "$o" | grep 'hlídač')"
+novy_repo hlidac-vypnuty; ORCA_TERMINAL_HANDLE=term_t DEV_PIPELINE_HLIDAC=ne setup
+printf '%s\n' "$o" | grep -qxF 'hlídač limitu: nespustí se (DEV_PIPELINE_HLIDAC=ne), vyčerpaný limit účtu běh zastaví do resetu' && ok || ko "hlidac-radek-vypnuty: rc=$rc $(printf '%s\n' "$o" | grep 'hlídač')"
 
 # navázání z jiné session (restart, jiný účet): staré ID do predchozi_session, řádek session: v handoffu, běhy Workflow
 # staré session propojené do adresáře nové (journal běžícího bloku, doběhlý blok se stavovým souborem a skriptem),
@@ -361,7 +363,7 @@ session: sess-setup
 
 (prázdné)'
 [ "$(cat "$r/docs/handoff.md")" = "$HU" ] && ok || ko "udrzba-handoff: $(cat "$r/docs/handoff.md")"
-for radek in 'větev: udrzba/2026-12-17' 'cesta běhu: údržba (údržbový běh)' 'commit: běh: start údržby udrzba-2026-12-17 (gitignore dokument údržby)' 'sekce dokumentu údržby docs/udrzba.md (řádky od-do; orchestrátor čte celý dokument):' '  3-7  ## Cíle' '  18-21  ## Provozní poznámky' "hlídač limitu: bash $plugin/scripts/limit-watcher.sh $(cd "$r" && pwd -P)"; do
+for radek in 'větev: udrzba/2026-12-17' 'cesta běhu: údržba (údržbový běh)' 'commit: běh: start údržby udrzba-2026-12-17 (gitignore dokument údržby)' 'sekce dokumentu údržby docs/udrzba.md (řádky od-do; orchestrátor čte celý dokument):' '  3-7  ## Cíle' '  18-21  ## Provozní poznámky' "hlídač limitu: nespustí se (session neběží v terminálu Orcy), vyčerpaný limit účtu běh zastaví do resetu"; do
   printf '%s\n' "$o" | grep -qxF -- "$radek" && ok || ko "udrzba-vystup: chybí řádek „${radek}“ v: $o"
 done
 printf '%s\n' "$o" | grep -qE '^handoff: nový, [0-9]+ B, údržbový běh bez tabulky plánu$' && ! printf '%s' "$o" | grep -qE 'PLÁN NENALEZEN|sekce vize|Cesta běhu nemá' && ok || ko "udrzba-vystup-handoff: $o"
