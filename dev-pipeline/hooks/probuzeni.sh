@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dev-pipeline SessionStart hook (matcher resume, asyncRewake): po restartu procesu probudí orchestrátora, aby běh navázal sám.
 #
-# Bloky a agenti na pozadí končí s procesem Claude Code (úlohy CronCreate obnoví --resume). Session po `claude --resume` má text k navázání (session-start-handoff.sh),
+# Bloky a agenti na pozadí končí s procesem Claude Code (úlohy CronCreate obnoví --resume, po „Exit and stop tasks“ ne). Session po `claude --resume` má text k navázání (session-start-handoff.sh),
 # ale první tah začne až s promptem: po restartu počítače tak běh stál, dokud někdo nenapsal „pokračuj“. Hook běží na pozadí
 # (asyncRewake), start session nezdržuje a kódem 2 pošle modelu text ze stderr jako systémovou zprávu.
 # Jestli se má budit, rozhoduje session-start-handoff.sh (zná marker, proces i stav běhu): text nechá v dočasném souboru

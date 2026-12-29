@@ -47,7 +47,9 @@
 #   3. Účet, pod kterým session běží (config_dir z docs/.limit nebo z markeru), zapíše jako vyčerpaný do stavového souboru
 #      ~/.claude/dev-pipeline-ucty.json (DEV_PIPELINE_UCTY ho přesměruje; zápis pod zámkem): čas vyčerpání a čas resetu
 #      z hlášky, jinak 5 h. Další účet bere v pořadí z --ucty (id nebo e-mail z `orca account list --agent claude`,
-#      system = přihlášení mimo Orcu; výchozí pořadí z Orcy, system poslední) a přeskočí účty ve vyčkávání, účty, jejichž
+#      system = přihlášení mimo Orcu; výchozí pořadí z Orcy, system poslední), účet právě vybraný v Orce ale první: Orca
+#      s automatickým přepínáním volí sama a dvě volby by se přetahovaly. Session s cronem nebo s blokem na pozadí Orca
+#      nepřesune (vede ji jako pracující), proto běh přepíná hlídač. Přeskočí účty ve vyčkávání, účty, jejichž
 #      .claude.json nemá schválený směr přenosu z účtu session (approvedAccountMoves; dialog o cizím účtu by restart
 #      zastavil), a účty, pod kterými není vidět přepis session.
 #   4. Restart ukončí i bloky na pozadí, proto ho odkládá, dokud může běžet nasazovací příkaz: dokud je
@@ -56,9 +58,10 @@
 #      jeden řádek na odklad. Starší marker restart nedrží (jen leží do uzavření řezu, po spadlém bloku napořád): hlídač
 #      přepne běžnou cestou a do logu napíše, že běh byl ve fázi nasazení nebo E2E a stav nasazení ověří obnova běhu.
 #      Nakopnutí pod vlastním účtem se neodkládá.
-#      Přepne: `orca account select` (pro nově spouštěné agenty), v terminálu session přerušení a /exit, počká, až proces
-#      claude skončí (strop 60 s), ověří, že v terminálu čeká shell (pod kořenem terminálu neběží claude ani jiný
-#      program; jinak příkaz nepíše), a napíše
+#      Přepne: v terminálu session přerušení a /exit; dialog „Background work is running“ (session s blokem na pozadí nebo
+#      s cronem) potvrdí, jen když kurzor stojí na „Exit and stop tasks“. Počká, až proces claude skončí (strop 60 s), pak
+#      `orca account select` (pro nově spouštěné agenty; účet, který už je v Orce vybraný, nevolí), ověří, že v terminálu
+#      čeká shell (pod kořenem terminálu neběží claude ani jiný program; jinak příkaz nepíše), a napíše
 #      cd <cwd> && CLAUDE_CONFIG_DIR=<složka účtu> claude --resume <session_id> <přepínače z claude_args markeru> 'pokračuj'
 #   5. Do 5 minut ověří restart: nepřibyl nový docs/.limit a session žije (změnil se docs/handoff.md, model odpověděl,
 #      nebo obrazovka ukazuje běžící tah). Další účet zkusí jen s kladným důkazem neúspěchu. Nový docs/.limit: účet
@@ -374,8 +377,12 @@ stoji_na_limitu() {
 # ---------- účty ----------
 # Řádky id, e-mail, složka (oddělené 0x1f) v pořadí z Orcy, poslední system (přihlášení mimo Orcu).
 UCTY_SEZNAM=""
+AKTIVNI_ID=""   # účet, který má Orca vybraný pro nově spouštěné agenty
 nacti_ucty() {
-  UCTY_SEZNAM=$(orca account list --agent claude --json 2>/dev/null | jq -r '
+  local s
+  s=$(orca account list --agent claude --json 2>/dev/null)
+  AKTIVNI_ID=$(printf '%s' "$s" | jq -r '.result.activeAccountId // empty' 2>/dev/null)
+  UCTY_SEZNAM=$(printf '%s' "$s" | jq -r '
     (.result // {}) as $r
     | (($r.accounts // [])[] | [.id, (.email // ""), (.home // "")] | join("\u001f")),
       (if ($r.systemDefaultHome // "") != "" then ["system", ($r.systemDefaultEmail // ""), $r.systemDefaultHome] | join("\u001f") else empty end)' 2>/dev/null) || UCTY_SEZNAM=""
@@ -386,8 +393,9 @@ ucet_jmeno() { # id → e-mail účtu; účet session mimo účty Orcy (klíč d
   case "$1" in dir:*) printf 'účet session (%s)' "${1#dir:}"; return 0 ;; esac
   r=$(ucet_radek "$1"); r=${r#*$'\037'}; r=${r%%$'\037'*}; printf '%s' "${r:-$1}"
 }
-# pořadí účtů (id po řádcích): z --ucty, jinak z Orcy
-poradi_uctu() {
+# pořadí účtů (id po řádcích): z --ucty, jinak z Orcy; účet vybraný v Orce jde první, když v pořadí je
+poradi_uctu() { seznam_poradi | awk -v a="$AKTIVNI_ID" '{ r[NR] = $0; if (a != "" && $0 == a) je = 1 } END { if (je) print a; for (i = 1; i <= NR; i++) if (!je || r[i] != a) print r[i] }'; }
+seznam_poradi() {
   local u r
   if [ -n "$UCTY" ]; then
     printf '%s\n' "$UCTY" | tr ',' '\n' | while IFS= read -r u; do
@@ -536,15 +544,18 @@ EOF
 }
 
 # Přepínače pro nový start z příkazové řádky v markeru: bez programu, --resume, --continue a počátečního promptu;
-# přepínač smí nést jednu hodnotu. Příkazová řádka z `ps` nemá uvozovky, hodnota s mezerou se nepřenese celá.
+# přepínač smí nést jednu hodnotu. Příkazová řádka z `ps` nemá uvozovky, hodnota s mezerou se nepřenese celá: --plugin-dir
+# se proto přenáší, jen když jeho složka existuje (složku Orcy pod „Application Support“ přidá její terminál znovu sám).
 argumenty_claude() {
-  local w out="" hodnota=0 preskoc=0 zacalo=0
+  local w out="" hodnota=0 preskoc=0 zacalo=0 slozka=0
   set -f
   for w in $1; do
+    if [ "$slozka" = 1 ]; then slozka=0; case "$w" in -*) ;; *) [ -d "$w" ] && out="$out --plugin-dir $(uv "$w")"; continue ;; esac; fi
     if [ "$preskoc" = 1 ]; then preskoc=0; case "$w" in -*) ;; *) continue ;; esac; fi
     case "$w" in
       --resume|-r|--session-id) preskoc=1; hodnota=0; zacalo=1 ;;
       --resume=*|--session-id=*|--continue|-c|--fork-session|-p|--print) hodnota=0; zacalo=1 ;;
+      --plugin-dir) slozka=1; hodnota=0; zacalo=1 ;;
       --dangerously-skip-permissions|--allow-dangerously-skip-permissions|--verbose|--debug|--ide|--chrome|--no-chrome|--strict-mcp-config)
         out="$out $(uv "$w")"; hodnota=0; zacalo=1 ;;
       -*) out="$out $(uv "$w")"; zacalo=1; case "$w" in *=*) hodnota=0 ;; *) hodnota=1 ;; esac ;;
@@ -554,6 +565,28 @@ argumenty_claude() {
   set +f
   printf '%s' "${out# }"
 }
+
+# Dialog po /exit u session s prací na pozadí. Potvrzuje jen volbu „Exit and stop tasks“ pod kurzorem: bloky na pozadí
+# stojí na témž limitu a obnova běhu je spustí znovu, cron založí orchestrátor po navázání.
+potvrd_ukonceni() {
+  local o
+  o=$(orca_obrazovka) || return 0
+  printf '%s\n' "$o" | grep -qF 'Background work is running' || return 0
+  if printf '%s\n' "$o" | grep -Eq '❯ *[0-9]+\. *Exit and stop tasks'; then orca_enter; [ "$POTVRZENO" = 1 ] || { POTVRZENO=1; log "session měla práci na pozadí: ukončení potvrzeno (Exit and stop tasks)"; }; fi
+}
+# Přerušení a /exit, po 30 krocích podruhé; čeká, dokud platí podmínka (příkaz z argumentů). 1 = do stropu neskončil.
+POTVRZENO=0
+ukonci_claude() {
+  local i=0
+  POTVRZENO=0
+  while "$@"; do
+    [ "$i" -lt 60 ] || return 1
+    if [ "$i" = 0 ] || [ "$i" = 30 ]; then orca_prerus; sleep "$KROK"; orca_posli "/exit"; else potvrd_ukonceni; fi
+    sleep "$KROK"; i=$((i + 1)); razitko
+  done
+}
+zije() { kill -0 "$1" 2>/dev/null; }
+claude_pod_korenem() { [ -n "$(claude_v_terminalu "$1")" ]; }
 
 # Ukončí claude session v jejím terminálu a spustí ho pod vybraným účtem s --resume. 0 = příkaz odeslán, jinak DUVOD.
 # Přerušuje jen proces z markeru, který právě ověřil pod kořenem terminálu, a proces, který do téhož terminálu sám
@@ -570,23 +603,16 @@ prepni_a_restartuj() {
     x=$(cizi_v_terminalu "$T_KOREN")
     [ -z "$x" ] || { DUVOD="v terminálu ${T_HANDLE} běží ${x}, příkaz restartu do něj nepíšu"; log "$DUVOD"; return 1; }
   fi
-  orca account select --agent claude --account "$VYBRANY_ID" --json >/dev/null 2>&1 \
-    || log "orca account select $(ucet_jmeno "$VYBRANY_ID") selhal; session dostane účet proměnnou CLAUDE_CONFIG_DIR, nově spouštění agenti Orcy ne"
   if je_claude "$pid"; then
-    i=0
-    while kill -0 "$pid" 2>/dev/null; do
-      if [ "$i" = 0 ] || [ "$i" = 30 ]; then orca_prerus; sleep "$KROK"; orca_posli "/exit"; fi
-      [ "$i" -lt 60 ] || { DUVOD="claude (pid $pid) po přerušení a /exit do stropu neskončil"; log "${DUVOD}, session nerestartuji"; return 1; }
-      sleep "$KROK"; i=$((i + 1)); razitko
-    done
-  elif [ "$RESTART_POSLAN" = 1 ] && [ -n "$(claude_v_terminalu "$T_KOREN")" ]; then
+    ukonci_claude zije "$pid" || { DUVOD="claude (pid $pid) po přerušení a /exit do stropu neskončil"; log "${DUVOD}, session nerestartuji"; return 1; }
+  elif [ "$RESTART_POSLAN" = 1 ]; then
     # claude z předchozího pokusu, o kterém marker neví (zůstal stát dřív, než hook zapsal PID)
-    i=0
-    while [ -n "$(claude_v_terminalu "$T_KOREN")" ]; do
-      if [ "$i" = 0 ] || [ "$i" = 30 ]; then orca_prerus; sleep "$KROK"; orca_posli "/exit"; fi
-      [ "$i" -lt 60 ] || { DUVOD="claude z předchozího pokusu po přerušení a /exit do stropu neskončil"; log "${DUVOD}, session nerestartuji"; return 1; }
-      sleep "$KROK"; i=$((i + 1)); razitko
-    done
+    ukonci_claude claude_pod_korenem "$T_KOREN" || { DUVOD="claude z předchozího pokusu po přerušení a /exit do stropu neskončil"; log "${DUVOD}, session nerestartuji"; return 1; }
+  fi
+  # až po konci session: změna účtu v Orce smí restartovat session, které stojí, a tuhle restartuje hlídač
+  if [ "$VYBRANY_ID" != "$AKTIVNI_ID" ]; then
+    if orca account select --agent claude --account "$VYBRANY_ID" --json >/dev/null 2>&1; then AKTIVNI_ID=$VYBRANY_ID
+    else log "orca account select $(ucet_jmeno "$VYBRANY_ID") selhal; session dostane účet proměnnou CLAUDE_CONFIG_DIR, nově spouštění agenti Orcy ne"; fi
   fi
   # v terminálu musí čekat shell: děti ukončeného claude smí chvíli dobíhat
   i=0

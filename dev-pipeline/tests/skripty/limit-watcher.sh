@@ -125,8 +125,10 @@ case "${1:-} ${2:-}" in
     if ma --interrupt "$@"; then zapis "send $h přerušení"; exit 0; fi
     t=$(arg --text "$@"); bezi=$(claude_pod "$h")
     case "$t" in
-      $'\r') zapis "send $h Enter" ;;
-      /exit) zapis "send $h /exit"; [ -e "$d/exit-ignoruj" ] || [ -z "$bezi" ] || kill $bezi 2>/dev/null ;;
+      $'\r') zapis "send $h Enter"; [ ! -e "$d/exit-dialog" ] || [ -z "$bezi" ] || { rm "$d/exit-dialog"; printf '> \n' > "$d/obrazovka"; kill $bezi 2>/dev/null; } ;;
+      /exit) zapis "send $h /exit"
+        if [ -e "$d/exit-dialog" ]; then cp "$d/exit-dialog" "$d/obrazovka"   # práce na pozadí: dialog místo konce
+        else [ -e "$d/exit-ignoruj" ] || [ -z "$bezi" ] || kill $bezi 2>/dev/null; fi ;;
       *)
         case "$t" in *"claude --resume"*) [ -e "$d/send-selze" ] && exit 1 ;; esac
         if [ -n "$bezi" ]; then zapis "send $h text: $t"
@@ -223,9 +225,9 @@ prikaz() { echo "send ${2:-term_s} příkaz: cd $p && CLAUDE_CONFIG_DIR=$sd/ucet
 PRED=$(printf '%s\n' 'send term_s přerušení' 'send term_s /exit')
 obrazovka() { printf '%s\n' "$@" > "$sd/obrazovka"; }
 
-# pořadí volání: výběr účtu, přerušení a /exit, příkaz s --resume <id> a složkou dalšího účtu, „pokračuj“; restart ověřen
+# pořadí volání: přerušení a /exit, výběr účtu, příkaz s --resume <id> a složkou dalšího účtu, „pokračuj“; restart ověřen
 novy poradi; limit rate_limit "429 | $HLASKA"; puvodni=$pid; hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && ok || ko "orca-poradi: rc=$rc volání: $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ok || ko "orca-poradi: rc=$rc volání: $volani | $o"
 [ "$(cat "$sd/claude")" = "účet=$sd/ucet-b argumenty=--resume sess-hl --dangerously-skip-permissions --autocompact 400k pokračuj" ] && ok || ko "orca-claude: $(cat "$sd/claude" 2>&1)"
 kill -0 "$puvodni" 2>/dev/null && ko "orca-exit: proces claude po /exit žije" || ok
 r=$(reset_uctu id-a); [ -n "$r" ] && [ "$(TZ=UTC date -r "$r" +%H:%M)" = 15:00 ] && [ "$r" -gt "$(date +%s)" ] && [ -z "$(reset_uctu id-b)" ] && [ ! -d "$sd/stav-ucty.json.lock" ] && ok || ko "orca-stav-uctu: $(cat "$sd/stav-ucty.json" 2>&1)"
@@ -240,22 +242,22 @@ printf '%s\n' "  ⎿  You've hit your limit · resets 3pm" '> pokračuj' '⏺ Po
 
 # účet ve vyčkávání se přeskočí
 novy vyckavani; vyckava id-b; limit rate_limit "$HLASKA"; hl --terminal orca:term_s
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-c' "$PRED" "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'účet b@x.test: ve vyčkávání do' && ok || ko "orca-vyckavani: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-c' "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'účet b@x.test: ve vyčkávání do' && ok || ko "orca-vyckavani: rc=$rc $volani | $o"
 # účet bez schváleného směru přenosu z účtu session se přeskočí
 novy bez-smeru; jq 'del(.approvedAccountMoves["login:u-a:o-a>login:u-b:o-b"])' "$sd/ucet-b/.claude.json" > "$sd/j" && mv "$sd/j" "$sd/ucet-b/.claude.json"
 limit rate_limit "$HLASKA"; hl --terminal orca:term_s
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-c' "$PRED" "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'účet b@x.test: přenos session z účtu id-a není schválený' && ok || ko "orca-bez-smeru: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-c' "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'účet b@x.test: přenos session z účtu id-a není schválený' && ok || ko "orca-bez-smeru: rc=$rc $volani | $o"
 # složka účtu s mezerou (Orca je drží pod „Application Support“): do příkazu jde v uvozovkách a claude ji dostane celou
 novy mezera; mv "$sd/ucet-b" "$sd/ucet b"; jq --arg h "$sd/ucet b" '(.result.accounts[] | select(.id == "id-b") | .home) = $h' "$sd/ucty.json" > "$sd/j" && mv "$sd/j" "$sd/ucty.json"
 limit rate_limit "$HLASKA"; hl --terminal orca:term_s
 [ "$(printf '%s\n' "$volani" | tail -1)" = "send term_s příkaz: cd $p && CLAUDE_CONFIG_DIR='$sd/ucet b' claude --resume sess-hl --dangerously-skip-permissions --autocompact 400k 'pokračuj'" ] && [ "$(cat "$sd/claude")" = "účet=$sd/ucet b argumenty=--resume sess-hl --dangerously-skip-permissions --autocompact 400k pokračuj" ] && ok || ko "orca-mezera: $volani | $(cat "$sd/claude" 2>&1)"
 # pořadí z --ucty (id i e-mail), účet mimo seznam se nebere
 novy ucty-volba; limit rate_limit "$HLASKA"; hl --terminal orca:term_s --ucty 'id-a, c@x.test'
-[ "$volani" = "$(printf '%s\n' 'account select id-c' "$PRED" "$(prikaz c)")" ] && ok || ko "orca-ucty-volba: $volani"
+[ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-c' "$(prikaz c)")" ] && ok || ko "orca-ucty-volba: $volani"
 # účet, pod kterým není vidět přepis session, se přeskočí
 novy bez-prepisu; rm "$sd/ucet-b/projects"; mkdir -p "$sd/ucet-b/projects"
 limit rate_limit "$HLASKA"; hl --terminal orca:term_s
-[ "$volani" = "$(printf '%s\n' 'account select id-c' "$PRED" "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'účet b@x.test: pod jeho složkou není vidět přepis session' && ok || ko "orca-bez-prepisu: $volani | $o"
+[ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-c' "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'účet b@x.test: pod jeho složkou není vidět přepis session' && ok || ko "orca-bez-prepisu: $volani | $o"
 
 # všechny účty vyčerpané: žádný restart, jedna zpráva na místo z --slack, s webhookem i curl, osascript a log;
 # po resetu účtu session hlídač ověří, že pořád stojí, pošle Enter a „pokračuj“ a druhou zprávu
@@ -307,7 +309,7 @@ novy d1-jen-synteticka; limit rate_limit "$HLASKA" "$sd/ucet-a" 2026-12-17T09:00
 jq -cn '{type:"assistant", timestamp:"2026-12-17T08:30:00.000Z", message:{model:"claude-opus-5-5", content:[{type:"text", text:"Dřív."}]}}' >> "$sd/ucet-a/projects/-p/sess-hl.jsonl"
 jq -cn '{type:"assistant", timestamp:"2026-12-17T09:40:00.000Z", message:{model:"<synthetic>", content:[{type:"text", text:"limit"}]}}' >> "$sd/ucet-a/projects/-p/sess-hl.jsonl"
 hl --terminal orca:term_s
-[ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && ok || ko "d1-jen-synteticka: $volani | $o"
+[ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ok || ko "d1-jen-synteticka: $volani | $o"
 
 # druhý účet je vyčerpaný taky (nový docs/.limit po restartu): zapíše se do vyčkávání a zkusí se další, jednou
 novy druhy-vycerpany; limit rate_limit "$HLASKA" "$sd/ucet-a" 2026-12-17T09:00:00Z
@@ -318,19 +320,19 @@ case "$CLAUDE_CONFIG_DIR" in
 esac
 AKCE
 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)" 'account select id-c' "$PRED" "$(prikaz c)")" ] && ok || ko "orca-druhy-vycerpany: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)" "$PRED" 'account select id-c' "$(prikaz c)")" ] && ok || ko "orca-druhy-vycerpany: rc=$rc $volani | $o"
 r=$(reset_uctu id-b); [ -n "$r" ] && [ "$(TZ=UTC date -r "$r" +%H:%M)" = 22:00 ] && [ -z "$(reset_uctu id-c)" ] && grep -qxF 'limit=2026-12-17T09:01:00Z' "$p/docs/.hlidac" && [ ! -e "$sd/slack-1.txt" ] && ok || ko "orca-druhy-vycerpany-stav: $(cat "$sd/stav-ucty.json") $(cat "$p/docs/.hlidac")"
 # D7: restart se do 5 minut neověřil a session pod novým účtem běží (čeká na blok, handoff ani obrazovka se nehnuly):
 # druhý pokus se nedělá, session se nepřerušuje, jde jen zpráva
 novy d7-neovereno; limit rate_limit "$HLASKA"; : > "$sd/claude-akce"; hl --terminal orca:term_s --slack '#beh'
 nove=$(jq -r .claude_pid "$p/docs/.orchestrator-run")
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)" 'slack post #beh')" ] && kill -0 "$nove" 2>/dev/null && ok || ko "d7-neovereno: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)" 'slack post #beh')" ] && kill -0 "$nove" 2>/dev/null && ok || ko "d7-neovereno: rc=$rc $volani | $o"
 grep -qF 'restart pod účtem b@x.test se do 5 minut neověřil, session běží; hlídač dál nezasahuje' "$sd/slack-1.txt" && ! grep -q '^ceka_do=' "$p/docs/.hlidac" && [ -z "$(reset_uctu id-b)" ] && ok || ko "d7-neovereno-zprava: $(cat "$sd/slack-1.txt" 2>&1) $(cat "$p/docs/.hlidac")"
 # D7: kladný důkaz neúspěchu pustí druhý pokus: claude po příkazu neběží (resume selhal, hook se nespustil)
 novy d7-resume-selhal; limit rate_limit "$HLASKA"; : > "$sd/bez-hooku"
 printf '%s\n' 'case "$CLAUDE_CONFIG_DIR" in */ucet-b) exit 1 ;; *) printf "# Běh vize v\nstav běhu: běží workflow blok-stavby řez 02\n" > docs/handoff.md ;; esac' > "$sd/claude-akce"
 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)" 'account select id-c' "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'restart pod účtem b@x.test selhal: claude po příkazu restartu neběží' && ok || ko "d7-resume-selhal: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)" 'account select id-c' "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'restart pod účtem b@x.test selhal: claude po příkazu restartu neběží' && ok || ko "d7-resume-selhal: rc=$rc $volani | $o"
 # D7: dialog o cizím účtu na obrazovce (claude stojí, hook nezapsal PID): druhý pokus ten proces ukončí a zkusí další účet
 novy d7-dialog; limit rate_limit "$HLASKA"; : > "$sd/bez-hooku"
 cat > "$sd/claude-akce" <<'AKCE'
@@ -340,11 +342,29 @@ case "$CLAUDE_CONFIG_DIR" in
 esac
 AKCE
 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)" 'account select id-c' "$PRED" "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'restart pod účtem b@x.test selhal: dialog o cizím účtu' && ok || ko "d7-dialog: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)" "$PRED" 'account select id-c' "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'restart pod účtem b@x.test selhal: dialog o cizím účtu' && ok || ko "d7-dialog: rc=$rc $volani | $o"
 
 # claude po /exit neskončí: příkaz restartu se do běžící session nepíše
 novy exit-ignorovan; : > "$sd/exit-ignoruj"; limit rate_limit "$HLASKA"; hl --terminal orca:term_s --ucty id-a,id-b
 [ $rc -eq 0 ] && ! printf '%s' "$volani" | grep -q 'claude --resume' && [ "$(printf '%s\n' "$volani" | grep -c '/exit')" = 2 ] && kill -0 "$pid" 2>/dev/null && printf '%s' "$o" | grep -qF 'do stropu neskončil, session nerestartuji' && ok || ko "orca-exit-ignorovan: rc=$rc $volani | $o"
+# session s blokem na pozadí nebo s cronem: /exit otevře dialog, hlídač potvrdí ukončení a restartuje
+dialog() { printf '%s\n' '❯ /exit' '  Background work is running' '  The following will stop when you exit:' '  workflow · blok stavby řezu' "$@" '  enter to confirm · esc to cancel' > "$sd/exit-dialog"; }
+novy exit-dialog; dialog '  ❯ 1. Exit and stop tasks' '    2. Move to background and exit' '    3. Stay'; limit rate_limit "$HLASKA"; hl --terminal orca:term_s
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'send term_s Enter' 'account select id-b' "$(prikaz b)")" ] && ! kill -0 "$pid" 2>/dev/null && printf '%s' "$o" | grep -qF 'ukončení potvrzeno (Exit and stop tasks)' && printf '%s' "$o" | grep -qF 'restart ověřen' && ok || ko "orca-exit-dialog: rc=$rc $volani | $o"
+# kurzor stojí na jiné volbě: hlídač nic nepotvrdí, session nerestartuje a účet v Orce nemění
+novy exit-dialog-jinde; dialog '    1. Exit and stop tasks' '    2. Move to background and exit' '  ❯ 3. Stay'; limit rate_limit "$HLASKA"; hl --terminal orca:term_s --ucty id-a,id-b
+[ $rc -eq 0 ] && ! printf '%s' "$volani" | grep -qE 'Enter|claude --resume|account select' && kill -0 "$pid" 2>/dev/null && printf '%s' "$o" | grep -qF 'do stropu neskončil, session nerestartuji' && ok || ko "orca-exit-dialog-jinde: rc=$rc $volani | $o"
+# účet, který si Orca mezitím vybrala sama, jde první a znovu se nevolí; mimo --ucty se nebere
+aktivni() { jq --arg a "$1" '.result.activeAccountId = $a' "$sd/ucty.json" > "$sd/j" && mv "$sd/j" "$sd/ucty.json"; }
+novy aktivni-prvni; aktivni id-c; limit rate_limit "$HLASKA"; hl --terminal orca:term_s
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" "$(prikaz c)")" ] && ok || ko "orca-aktivni-prvni: rc=$rc $volani | $o"
+novy aktivni-mimo; aktivni id-c; limit rate_limit "$HLASKA"; hl --terminal orca:term_s --ucty id-a,id-b
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ok || ko "orca-aktivni-mimo: rc=$rc $volani | $o"
+# --plugin-dir: existující složka se přenese; cesta s mezerou, kterou `ps` rozdělil, se vynechá i se zbytkem
+novy plugin-dir; mkdir -p "$sd/plugin"
+jq --arg x "$sd/plugin" --arg y "$sd/neni/Application Support/orca-agent-view" '.claude_args = "claude --dangerously-skip-permissions --plugin-dir " + $x + " --effort xhigh /dev-pipeline:orchestrate docs/vize/v.md --plugin-dir " + $y' "$p/docs/.orchestrator-run" > "$sd/m" && mv "$sd/m" "$p/docs/.orchestrator-run"
+limit rate_limit "$HLASKA"; hl --terminal orca:term_s
+[ "$(cat "$sd/claude")" = "účet=$sd/ucet-b argumenty=--resume sess-hl --dangerously-skip-permissions --plugin-dir $sd/plugin --effort xhigh pokračuj" ] && ok || ko "orca-plugin-dir: $(cat "$sd/claude" 2>&1) | $o"
 # session spadla za běhu hlídače (terminál ověřil, dokud běžela) a v terminálu čeká shell: bez přerušení a /exit rovnou
 # příkaz restartu
 novy mrtva-session; umre() { zabij "$pid"; sleep 0.2; limit rate_limit "$HLASKA"; }; az start umre
@@ -373,10 +393,10 @@ limit rate_limit "$HLASKA"; hl --terminal orca:term_s
 novy system; vyckava id-b; vyckava id-c; limit rate_limit "$HLASKA"; ln -s "$sd/ucet-a/projects" "$T/home/.claude/projects"
 jq '.approvedAccountMoves = {"login:u-a:o-a>login:u-s:o-s":true}' "$T/home/.claude.json" > "$sd/j" && cp "$sd/j" "$T/home/.claude.json"; hl --terminal orca:term_s
 jq '.approvedAccountMoves = {}' "$T/home/.claude.json" > "$sd/j" && cp "$sd/j" "$T/home/.claude.json"; rm "$T/home/.claude/projects"
-[ "$volani" = "$(printf '%s\n' 'account select system' "$PRED" "send term_s příkaz: cd $p && env -u CLAUDE_CONFIG_DIR claude --resume sess-hl --dangerously-skip-permissions --autocompact 400k 'pokračuj'")" ] && [ "$(cat "$sd/claude")" = "účet=<bez CLAUDE_CONFIG_DIR> argumenty=--resume sess-hl --dangerously-skip-permissions --autocompact 400k pokračuj" ] && ok || ko "orca-system: $volani | $(cat "$sd/claude" 2>&1) | $o"
+[ "$volani" = "$(printf '%s\n' "$PRED" 'account select system' "send term_s příkaz: cd $p && env -u CLAUDE_CONFIG_DIR claude --resume sess-hl --dangerously-skip-permissions --autocompact 400k 'pokračuj'")" ] && [ "$(cat "$sd/claude")" = "účet=<bez CLAUDE_CONFIG_DIR> argumenty=--resume sess-hl --dangerously-skip-permissions --autocompact 400k pokračuj" ] && ok || ko "orca-system: $volani | $(cat "$sd/claude" 2>&1) | $o"
 # session pod výchozím ~/.claude (marker i docs/.limit s prázdným config_dir): vyčerpaný je system, směr z něj má účet a
 novy ze-systemu ""; limit rate_limit "$HLASKA" ""; hl --terminal orca:term_s
-[ "$(printf '%s\n' "$volani" | head -1)" = 'account select id-a' ] && [ -n "$(reset_uctu system)" ] && ok || ko "orca-ze-systemu: $volani $(cat "$sd/stav-ucty.json" 2>&1) | $o"
+[ "$volani" = "$(printf '%s\n' "$PRED" "$(prikaz a)")" ] && [ -n "$(reset_uctu system)" ] && ok || ko "orca-ze-systemu: $volani $(cat "$sd/stav-ucty.json" 2>&1) | $o"
 
 # jiná chyba API v docs/.limit není limit; ani když detail nese slova „limit reached“ z textu modelu (D6)
 novy jina-chyba; limit server_error 'overloaded'; hl --terminal orca:term_s
@@ -391,7 +411,7 @@ novy d6-prechodna-429; limit unknown '429 Rate limit reached for requests'; hl -
 novy d6-pracuje; limit rate_limit "$HLASKA"; printf '%s\n' '✻ Přemýšlím… (esc to interrupt)' > "$sd/obrazovka"; hl --terminal orca:term_s
 [ $rc -eq 0 ] && [ -z "$volani" ] && kill -0 "$pid" 2>/dev/null && [ -z "$(reset_uctu id-a)" ] && ! grep -q '^limit=' "$p/docs/.hlidac" && ok || ko "d6-pracuje: $volani | $o"
 az start obrazovka "  ⎿  $HLASKA" '> '; INTERVAL=1 PRUCHODU=3 hl --terminal orca:term_s
-[ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && ok || ko "d6-pracuje-pak-stoji: $volani | $o"
+[ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ok || ko "d6-pracuje-pak-stoji: $volani | $o"
 # záznam limitu, po kterém se změnil handoff (session pokračovala): jen se zapíše jako vyřízený
 novy d6-handoff; limit rate_limit "$HLASKA"; touch -t "$(date -v-8M +%Y%m%d%H%M)" "$p/docs/.limit"; hl --terminal orca:term_s
 [ $rc -eq 0 ] && [ -z "$volani" ] && printf '%s' "$o" | grep -qF 'docs/handoff.md se po záznamu limitu změnil, session pokračovala; nezasahuji' && grep -q '^limit=' "$p/docs/.hlidac" && ok || ko "d6-handoff: $volani | $o"
@@ -405,7 +425,7 @@ novy d12-zdroj; limit rate_limit "$HLASKA"; echo screen-unavailable > "$sd/zdroj
 [ $rc -eq 0 ] && [ "$volani" = 'slack post #beh' ] && kill -0 "$pid" 2>/dev/null && grep -qF 'hlídač limitu nezasáhl: nejde ověřit, že session stojí na limitu' "$sd/slack-1.txt" && grep -qF 'nevrátil vykreslenou obrazovku' "$sd/slack-1.txt" && [ -z "$(reset_uctu id-a)" ] && ok || ko "d12-zdroj: rc=$rc $volani | $(cat "$sd/slack-1.txt" 2>&1)"
 grep -qx 'nevyrizen=sess-hl' "$p/docs/.hlidac" && ! grep -q '^limit=' "$p/docs/.hlidac" && [ "$(grep -c 'zkusím znovu v dalších průchodech' "$p/docs/.hlidac.log")" = 1 ] && ok || ko "d12-zdroj-nevyrizen: $(cat "$p/docs/.hlidac") | $o"
 rm "$sd/zdroj"; : > "$sd/volani"; hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && ! grep -q '^nevyrizen=' "$p/docs/.hlidac" && ok || ko "d12-zdroj-pak-prepne: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ! grep -q '^nevyrizen=' "$p/docs/.hlidac" && ok || ko "d12-zdroj-pak-prepne: rc=$rc $volani | $o"
 
 # D5: záložní čtení obrazovky jen oznamuje. Celá hláška vyčerpání od začátku řádku v posledních řádcích, která při startu
 # hlídače na obrazovce nebyla, u session nečinné ve dvou čteních po sobě: jedna zpráva, žádný zásah, účet se neznačí
@@ -458,7 +478,7 @@ novy bez-uctu; echo '{"ok":false}' > "$sd/ucty.json"; limit rate_limit 'Claude u
 # D2 a D3: terminál session se určuje procesem claude z markeru pod kořenovým procesem terminálu, ne složkou projektu.
 # Bez --terminal mezi dvěma terminály téže složky najde ten s procesem session
 novy dohledani; terminal term_hlidac; limit rate_limit "$HLASKA"; hl
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && ok || ko "orca-dohledani: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ok || ko "orca-dohledani: rc=$rc $volani | $o"
 # D2: session běží mimo Orcu a jediný terminál složky je cizí (terminál hlídače, dev server): konec s hláškou
 # a oznámením, do terminálu nejde nic
 novy d2-mimo-orcu; zabij "$pid"; mimo_orcu; marker_pid "$pid"; limit rate_limit "$HLASKA"; hl --slack '#beh'
@@ -486,7 +506,7 @@ novy d9-jiny-proces; zabij "$pid"; proces term_s vim; marker_pid "$pid"; limit r
 novy d3-jiny-terminal; terminal term_2; stary=$pid
 presun() { zabij "$stary"; proces term_2; marker_pid "$pid"; limit rate_limit "$HLASKA"; }; az start presun
 INTERVAL=1 PRUCHODU=3 hl --terminal orca:term_s
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' 'send term_2 přerušení' 'send term_2 /exit' "$(prikaz b term_2)")" ] && printf '%s' "$o" | grep -qF 'session běží v terminálu term_2, ne v term_s: hlídám term_2' && ok || ko "d3-jiny-terminal: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'send term_2 přerušení' 'send term_2 /exit' 'account select id-b' "$(prikaz b term_2)")" ] && printf '%s' "$o" | grep -qF 'session běží v terminálu term_2, ne v term_s: hlídám term_2' && ok || ko "d3-jiny-terminal: rc=$rc $volani | $o"
 # D3: nový proces session běží mimo Orcu (navázání ve Warpu): při limitu žádný zásah do starého terminálu, zpráva
 novy d3-mimo-orcu; stary=$pid; ven() { zabij "$stary"; mimo_orcu; marker_pid "$pid"; limit rate_limit "$HLASKA"; }; az start ven
 DEV_PIPELINE_HLIDAC_POKUSU=2 INTERVAL=1 PRUCHODU=4 hl --terminal orca:term_s --slack '#beh'
@@ -506,7 +526,7 @@ DVE_ZPRAVY=$(printf '%s\n' 'slack post #beh' 'slack post #beh')
 
 # E1: záznam limitu z doby před startem hlídače se posuzuje jako čerstvý. Session na něm stojí 20 minut: hlídač přepne
 novy e1-stary-stoji; limit rate_limit "$HLASKA"; zestarni 20; obrazovka '⏺ Pokračuji řezem 04.' "  ⎿  $HLASKA" '> '; hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && ok || ko "e1-stary-stoji: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ok || ko "e1-stary-stoji: rc=$rc $volani | $o"
 # session po starém záznamu pokračovala (handoff je novější): záznam se zahodí bez zásahu
 novy e1-stary-pokracovala; limit rate_limit "$HLASKA"; touch -t "$(date -v-20M +%Y%m%d%H%M)" "$p/docs/.limit"; hl --terminal orca:term_s --slack '#beh'
 [ $rc -eq 0 ] && [ -z "$volani" ] && printf '%s' "$o" | grep -qF 'session pokračovala; nezasahuji' && grep -q '^limit=' "$p/docs/.hlidac" && ok || ko "e1-stary-pokracovala: rc=$rc $volani | $o"
@@ -519,7 +539,7 @@ novy e1-stary-nevim; limit rate_limit "$HLASKA"; zestarni 20; echo screen-unavai
 # práci, hlídač přepne běžnou cestou
 novy e2-pracuje-dlouho; limit rate_limit "$HLASKA"; zestarni 11; obrazovka "  ⎿  $HLASKA" "$PRACUJE"; az "$sd/slack-1.txt" obrazovka "  ⎿  $HLASKA" '> '
 DEV_PIPELINE_HLIDAC_DLOUHY=2 INTERVAL=1 PRUCHODU=5 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'slack post #beh' 'account select id-b' "$PRED" "$(prikaz b)")" ] && ok || ko "e2-pracuje-dlouho: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'slack post #beh' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ok || ko "e2-pracuje-dlouho: rc=$rc $volani | $o"
 grep -qF 'dev-pipeline: session od záznamu limitu nepostoupila a obrazovka ukazuje běžící tah; hlídač nezasahuje a ověřuje dál' "$sd/slack-1.txt" && grep -qF "$HLASKA" "$sd/slack-1.txt" && ok || ko "e2-pracuje-dlouho-zprava: $(cat "$sd/slack-1.txt" 2>&1)"
 # do 10 minut od záznamu jen zkouší další průchody, bez zprávy
 novy e2-pracuje-kratce; limit rate_limit "$HLASKA"; zestarni 8; obrazovka "$PRACUJE"; PRUCHODU=3 hl --terminal orca:term_s --slack '#beh'
@@ -572,11 +592,11 @@ jina_chyba; vyckava id-a -5; sed -i '' "s/^ceka_do=.*/ceka_do=$(( $(date +%s) - 
 # bez zprávy. Obrazovka není k přečtení:
 novy e4-obrazovka; limit rate_limit "$HLASKA"; echo screen-unavailable > "$sd/zdroj"; az 'log:zkusím znovu' rm "$sd/zdroj"
 INTERVAL=1 PRUCHODU=4 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && printf '%s' "$o" | grep -qF 'nevrátil vykreslenou obrazovku); zkusím znovu v dalších průchodech' && ok || ko "e4-obrazovka: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && printf '%s' "$o" | grep -qF 'nevrátil vykreslenou obrazovku); zkusím znovu v dalších průchodech' && ok || ko "e4-obrazovka: rc=$rc $volani | $o"
 # Orca nevrací terminály:
 novy e4-terminaly; nejde() { : > "$sd/pamet-selze"; limit rate_limit "$HLASKA"; }; az start nejde; az 'log:zkusím znovu' rm "$sd/pamet-selze"
 INTERVAL=1 PRUCHODU=5 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && printf '%s' "$o" | grep -qF 'nevrátil terminály (běží Orca?); zkusím znovu v dalších průchodech' && ok || ko "e4-terminaly: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && printf '%s' "$o" | grep -qF 'nevrátil terminály (běží Orca?); zkusím znovu v dalších průchodech' && ok || ko "e4-terminaly: rc=$rc $volani | $o"
 
 # E5: seznam terminálů si říká o 1000 řádků (stub bez --limit vrací zkrácený prázdný seznam, na tom stojí všechny
 # scénáře); zkrácený seznam bez terminálu session jmenuje hláška; nezapisovatelný terminál session se nebere
@@ -590,7 +610,7 @@ novy e5-nezapisovatelny; jq '.result.terminals[0].writable = false' "$sd/termina
 # jednou a do logu jde jeden řádek; po zmizení markeru hlídač přepne
 novy e8-odklad; limit rate_limit "$HLASKA"; : > "$p/docs/.deploy-unlocked"; az 'log:odkládám' rm "$p/docs/.deploy-unlocked"
 INTERVAL=1 PRUCHODU=4 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && [ "$(grep -c 'limit účtu a@x.test' "$p/docs/.hlidac.log")" = 1 ] && ok || ko "e8-odklad: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && [ "$(grep -c 'limit účtu a@x.test' "$p/docs/.hlidac.log")" = 1 ] && ok || ko "e8-odklad: rc=$rc $volani | $o"
 printf '%s' "$o" | grep -qE 'běží nasazení \(docs/\.deploy-unlocked před [0-9]+ s\): restart session odkládám, dokud marker nezmizí nebo nezestárne na 30 min' && ! printf '%s' "$o" | grep -qF 'restart proběhl s docs/.deploy-unlocked' && ok || ko "e8-odklad-log: $o"
 # čerstvý marker, který nemizí: po celou dobu žádné přerušení, restart ani zpráva, záznam zůstává nevyřízený
 novy f1-cerstvy-drzi; limit rate_limit "$HLASKA"; : > "$p/docs/.deploy-unlocked"; INTERVAL=1 PRUCHODU=3 hl --terminal orca:term_s --slack '#beh'
@@ -598,13 +618,13 @@ novy f1-cerstvy-drzi; limit rate_limit "$HLASKA"; : > "$p/docs/.deploy-unlocked"
 # F3: marker starší než NASAZENI_S restart nedrží (nasazovací příkaz doběhl, marker jen leží do uzavření řezu nebo po
 # spadlém bloku): hlídač přepne hned a do logu napíše, že běh byl ve fázi nasazení nebo E2E
 novy f1-stary-marker; limit rate_limit "$HLASKA"; touch -t "$(date -v-40M +%Y%m%d%H%M)" "$p/docs/.deploy-unlocked"; hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && printf '%s' "$o" | grep -qF 'restart proběhl s docs/.deploy-unlocked starším než 30 min: běh byl ve fázi nasazení nebo E2E, stav nasazení ověří obnova běhu' && ! printf '%s' "$o" | grep -qF 'odkládám' && ok || ko "f1-stary-marker: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && printf '%s' "$o" | grep -qF 'restart proběhl s docs/.deploy-unlocked starším než 30 min: běh byl ve fázi nasazení nebo E2E, stav nasazení ověří obnova běhu' && ! printf '%s' "$o" | grep -qF 'odkládám' && ok || ko "f1-stary-marker: rc=$rc $volani | $o"
 # F1: nový záznam limitu během odkladu (cron stojící session) odklad neprodlouží: řídí ho stáří markeru. Markeru
 # zbývá do 30 minut 8 s, nový záznam přijde hned po prvním odkladu: restart přijde, jakmile marker zestárne, a v logu
 # je jeden řádek o odkladu
 novy f1-novy-zaznam; limit rate_limit "$HLASKA"; cerstvy_jeste 8; az 'log:odkládám' limit rate_limit "$HLASKA"
 INTERVAL=1 PRUCHODU=11 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && [ "$(grep -c 'odkládám' "$p/docs/.hlidac.log")" = 1 ] && printf '%s' "$o" | grep -qF 'restart proběhl s docs/.deploy-unlocked starším než 30 min' && ok || ko "f1-novy-zaznam: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && [ "$(grep -c 'odkládám' "$p/docs/.hlidac.log")" = 1 ] && printf '%s' "$o" | grep -qF 'restart proběhl s docs/.deploy-unlocked starším než 30 min' && ok || ko "f1-novy-zaznam: rc=$rc $volani | $o"
 # nové nasazení (touch markeru po opravě po E2E) odklad obnoví: marker, kterému zbývalo 6 s, po touch restart drží dál
 novy f1-touch-obnovi; limit rate_limit "$HLASKA"; cerstvy_jeste 6; az 'log:odkládám' touch "$p/docs/.deploy-unlocked"
 INTERVAL=1 PRUCHODU=9 hl --terminal orca:term_s --slack '#beh'
@@ -613,13 +633,13 @@ INTERVAL=1 PRUCHODU=9 hl --terminal orca:term_s --slack '#beh'
 # výběr účtu je v logu celý: řádek „přeskakuji“ je v logu dvakrát (první průchod odkladu a průchod s restartem)
 novy g4-po-zestarnuti; limit rate_limit "$HLASKA"; cerstvy_jeste 5
 INTERVAL=1 PRUCHODU=9 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && [ "$(grep -c 'odkládám' "$p/docs/.hlidac.log")" = 1 ] && [ "$(grep -c 'účet a@x.test: ve vyčkávání' "$p/docs/.hlidac.log")" = 2 ] && ok || ko "g4-po-zestarnuti: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && [ "$(grep -c 'odkládám' "$p/docs/.hlidac.log")" = 1 ] && [ "$(grep -c 'účet a@x.test: ve vyčkávání' "$p/docs/.hlidac.log")" = 2 ] && ok || ko "g4-po-zestarnuti: rc=$rc $volani | $o"
 # odklad platí i po resetu: po resetu účtu b by hlídač restartoval pod b, čerstvý marker restart drží (čekání trvá),
 # po jeho zmizení přepne a pošle druhou zprávu
 novy f1-po-resetu; vyckava id-b 4; vyckava id-c 9000; vyckava system 9000; limit rate_limit "$HLASKA"
 nasad() { : > "$p/docs/.deploy-unlocked"; }; az "$sd/slack-1.txt" nasad; az 'log:odkládám' rm "$p/docs/.deploy-unlocked"
 INTERVAL=1 PRUCHODU=9 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'slack post #beh' 'account select id-b' "$PRED" "$(prikaz b)" 'slack post #beh')" ] && grep -qF 'běh pokračuje po resetu limitu účtu' "$sd/slack-2.txt" && grep -qF 'účet: b@x.test' "$sd/slack-2.txt" && [ "$(grep -c 'odkládám' "$p/docs/.hlidac.log")" = 1 ] && ok || ko "f1-po-resetu: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'slack post #beh' "$PRED" 'account select id-b' "$(prikaz b)" 'slack post #beh')" ] && grep -qF 'běh pokračuje po resetu limitu účtu' "$sd/slack-2.txt" && grep -qF 'účet: b@x.test' "$sd/slack-2.txt" && [ "$(grep -c 'odkládám' "$p/docs/.hlidac.log")" = 1 ] && ok || ko "f1-po-resetu: rc=$rc $volani | $o"
 # --zkouska s čerstvým markerem nečeká: řekne, že by restart odložila, a skončí kódem 1
 novy zkouska-nasazeni; : > "$p/docs/.deploy-unlocked"; hl --terminal orca:term_s --zkouska --slack '#zkouska'
 [ $rc -eq 1 ] && [ -z "$volani" ] && [ "$(printf '%s\n' "$o" | tail -1 | cut -c12-)" = 'zkouška: restart by se odložil kvůli čerstvému docs/.deploy-unlocked (běží nasazení); nic se neposlalo' ] && [ ! -e "$p/docs/.limit" ] && ok || ko "zkouska-nasazeni: rc=$rc $volani | $o"
@@ -671,13 +691,13 @@ case "${CLAUDE_CONFIG_DIR:-}" in
 esac
 AKCE
 hl --terminal orca:term_s --slack '#beh'; doma_zpet
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)" 'account select id-c' "$PRED" "$(prikaz c)" 'account select system' "$PRED" "$(SYS)")" ] && ok || ko "e9-treti-ucet: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)" "$PRED" 'account select id-c' "$(prikaz c)" "$PRED" 'account select system' "$(SYS)")" ] && ok || ko "e9-treti-ucet: rc=$rc $volani | $o"
 [ -n "$(reset_uctu id-b)" ] && [ -n "$(reset_uctu id-c)" ] && [ -z "$(reset_uctu system)" ] && [ ! -e "$sd/slack-1.txt" ] && printf '%s' "$o" | grep -qF 'restart ověřen: běh pokračuje pod účtem s@x.test' && ok || ko "e9-treti-ucet-stav: $(cat "$sd/stav-ucty.json" 2>&1) | $o"
 # neúspěch jiného druhu (claude po příkazu neběží) smí být dvakrát: třetí účet se nezkouší a jde zpráva
 novy e9-dva-neuspechy; limit rate_limit "$HLASKA"; : > "$sd/bez-hooku"; doma
 printf '%s\n' 'case "${CLAUDE_CONFIG_DIR:-}" in */ucet-b|*/ucet-c) exit 1 ;; *) printf "# Běh vize v\nstav běhu: běží workflow blok-stavby řez 02\n" > docs/handoff.md ;; esac' > "$sd/claude-akce"
 hl --terminal orca:term_s --slack '#beh'; doma_zpet
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)" 'account select id-c' "$(prikaz c)" 'slack post #beh')" ] && ok || ko "e9-dva-neuspechy: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)" 'account select id-c' "$(prikaz c)" 'slack post #beh')" ] && ok || ko "e9-dva-neuspechy: rc=$rc $volani | $o"
 grep -qF 'přepnutí neprošlo: b@x.test: restart selhal (claude po příkazu restartu neběží); c@x.test: restart selhal (claude po příkazu restartu neběží)' "$sd/slack-1.txt" && ok || ko "e9-dva-neuspechy-zprava: $(cat "$sd/slack-1.txt" 2>&1)"
 
 # E10: restart, po kterém claude běží a na obrazovce nečinné session stojí hláška limitu bez záznamu hooku, je kladný
@@ -690,7 +710,7 @@ case "$CLAUDE_CONFIG_DIR" in
 esac
 AKCE
 hl --terminal orca:term_s --slack '#beh'
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)" 'account select id-c' "$PRED" "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'restart pod účtem b@x.test selhal: hláška limitu na obrazovce' && ok || ko "e10-hlaska-po-restartu: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)" "$PRED" 'account select id-c' "$(prikaz c)")" ] && printf '%s' "$o" | grep -qF 'restart pod účtem b@x.test selhal: hláška limitu na obrazovce' && ok || ko "e10-hlaska-po-restartu: rc=$rc $volani | $o"
 # odpověď modelu po záznamu: přepis session leží jen pod ~/.claude (složka účtu z markeru ho nenese)
 novy e10-prepis-doma "$T/bez-prepisu"; mkdir -p "$T/bez-prepisu" "$T/home/.claude/projects/-p"
 limit rate_limit "$HLASKA" "$T/bez-prepisu" 2026-12-17T09:00:00Z; odpoved 2026-12-17T09:30:00.000Z "$T/home/.claude/projects/-p/sess-hl.jsonl"; hl --terminal orca:term_s
@@ -711,11 +731,11 @@ hl --terminal orca:term_s
 novy e10-orez-bez; limit rate_limit "$HLASKA" "$sd/ucet-a" 2026-12-17T09:00:00Z; odpoved 2026-12-17T08:00:00.000Z
 head -c 500000 /dev/zero | tr '\0' x | jq -Rc '{type:"user", timestamp:"2026-12-17T08:10:00.000Z", message:{content:.}}' >> "$sd/ucet-a/projects/-p/sess-hl.jsonl"
 hl --terminal orca:term_s
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && ok || ko "e10-orez-bez: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ok || ko "e10-orez-bez: rc=$rc $volani | $o"
 
 # D11: stavový soubor účtů se zapisuje pod zámkem; zámek po spadlém hlídači se po 5 s přebere a nezůstane
 novy d11-zamek; mkdir "$sd/stav-ucty.json.lock"; limit rate_limit "$HLASKA"; hl --terminal orca:term_s
-[ $rc -eq 0 ] && [ -n "$(reset_uctu id-a)" ] && [ ! -d "$sd/stav-ucty.json.lock" ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && ok || ko "d11-zamek: rc=$rc $(cat "$sd/stav-ucty.json" 2>&1) $(ls "$sd" | grep lock) | $o"
+[ $rc -eq 0 ] && [ -n "$(reset_uctu id-a)" ] && [ ! -d "$sd/stav-ucty.json.lock" ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && ok || ko "d11-zamek: rc=$rc $(cat "$sd/stav-ucty.json" 2>&1) $(ls "$sd" | grep lock) | $o"
 
 # druhý hlídač nad týmž projektem se nespustí (razítko nese pid živého hlídače); bez markeru konec s hláškou
 novy druhy-hlidac; bash -c 'exec -a "bash /p/scripts/limit-watcher.sh /x" sleep 300' > /dev/null 2>&1 & h2=$!; echo $h2 >> "$tmp/procesy"; disown $h2 2>/dev/null; az_proces "$h2" 'bash /p/scripts/limit-watcher.sh'
@@ -730,7 +750,7 @@ novy konec; : > "$p/docs/.vize-done"; az start rm "$p/docs/.orchestrator-run"; P
 # --zkouska: zkušební docs/.limit, jeden průchod s restartem, vlastní stavový soubor účtů, razítko nepíše, po sobě uklidí
 novy zkouska
 o=$(cd "$p" && stub_env env TMPDIR="$sd" DEV_PIPELINE_HLIDAC_KROK=0.05 DEV_PIPELINE_HLIDAC_KROK_OVERENI=0.1 gtimeout 60 bash "$skript" "$p" --terminal orca:term_s --zkouska 2>&1); rc=$?; volani=$(cat "$sd/volani")
-[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' 'account select id-b' "$PRED" "$(prikaz b)")" ] && [ "$(printf '%s\n' "$o" | tail -1 | cut -c12-)" = 'zkouška: session restartována pod dalším účtem a restart ověřen' ] && ok || ko "orca-zkouska: rc=$rc $volani | $o"
+[ $rc -eq 0 ] && [ "$volani" = "$(printf '%s\n' "$PRED" 'account select id-b' "$(prikaz b)")" ] && [ "$(printf '%s\n' "$o" | tail -1 | cut -c12-)" = 'zkouška: session restartována pod dalším účtem a restart ověřen' ] && ok || ko "orca-zkouska: rc=$rc $volani | $o"
 [ -n "$(jq -r '.ucty["id-a"].reset // empty' "$sd/dev-pipeline-ucty-zkouska.json" 2>/dev/null)" ] && [ ! -e "$T/home/.claude/dev-pipeline-ucty.json" ] && [ ! -e "$p/docs/.limit" ] && [ ! -e "$p/docs/.hlidac" ] && ok || ko "orca-zkouska-stav: $(ls -a "$sd" "$p/docs")"
 # D10: druhý průchod zkoušky se všemi účty vyčerpanými říká pravdu o zprávě: odeslána a čím (kód 0), nebo neodešla (kód 4)
 posledni() { printf '%s\n' "$o" | tail -1 | cut -c12-; }
